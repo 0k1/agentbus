@@ -189,6 +189,44 @@ func (q *Queue) AddAutomation(team string, n NewAutomation, record func(key stri
 	return err
 }
 
+// AutomationOn is an on that starts an automation, live or not: Off is when it
+// ended, zero while it lives, and Why why, as the record's on.removed says.
+type AutomationOn struct {
+	On
+	Off time.Time
+	Why string
+}
+
+const automationOnsSQL = `SELECT ` + onCols + `, COALESCE(off, 0), COALESCE(off_why, '') FROM ons
+	WHERE team = ? AND action IS NOT NULL AND json_extract(action, '$.automation') IN (SELECT value FROM json_each(?)) ORDER BY created, id`
+
+// AutomationOns are the ons made with the automations of ids, by automation, in one
+// read: its schedule's and its event's, those that ended too.
+func (q *Queue) AutomationOns(team string, ids []string) (map[string][]AutomationOn, error) {
+	out := map[string][]AutomationOn{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	list, _ := json.Marshal(ids)
+	rows, err := q.rd.Query(automationOnsSQL, team, string(list))
+	if err != nil {
+		return nil, fmt.Errorf("queue: read an automation's ons: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var x AutomationOn
+		var off int64
+		if x.On, err = scanOn(rows, &off, &x.Why); err != nil {
+			return nil, fmt.Errorf("queue: read an automation's ons: %w", err)
+		}
+		if off != 0 {
+			x.Off = time.Unix(0, off).UTC()
+		}
+		out[x.Action.Automation] = append(out[x.Action.Automation], x)
+	}
+	return out, rows.Err()
+}
+
 // EndAutomation takes the ons of automation id off, ends its key, and has record
 // write its end last in the same write, asked by ref. key is "" for one that has
 // none. It is safe to repeat.

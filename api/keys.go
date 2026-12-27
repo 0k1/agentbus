@@ -629,7 +629,7 @@ func (a *API) getKeyMade(w http.ResponseWriter, r *http.Request, id string) {
 			out.GoesOn.Turns = append(out.GoesOn.Turns, OpenTurn{ID: j.Turn, Session: turnSession(j), Agent: j.Spec.AgentID, State: queue.TurnState(j.State), Asked: j.Created})
 		}
 	}
-	writeJSON(w, http.StatusOK, out)
+	a.writeShown(w, c, http.StatusOK, &out, "listOns")
 }
 
 func (a *API) updateKey(w http.ResponseWriter, r *http.Request, id string) {

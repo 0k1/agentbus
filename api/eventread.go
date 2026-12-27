@@ -38,21 +38,22 @@ type eventReader struct {
 	// caller's policy applies to its next request.
 	sessions map[string]bool
 	keys     map[string]string
-	// turns are the sessions of turns, and runs the automations of runs, found once
-	// and never changed.
+	// turns are the sessions of turns, and runs the names of the automations of runs,
+	// and of automations by their ids, found once and never changed.
 	turns, runs map[string]string
-	// left are the fields shows left out, by their JSON names.
-	left []string
+	// sent are the fields shows changed, by their JSON names: a text as it is told,
+	// "" for one left out.
+	sent map[string]string
 }
 
 // eventsFor is c's reads of the events a route serves; action is the route's.
 func (a *API) eventsFor(c *caller, action string) *eventReader {
-	return &eventReader{a: a, c: c, action: action, all: policy.Everything(c.Chain) && c.Direct(), sessions: map[string]bool{}, keys: map[string]string{}, turns: map[string]string{}, runs: map[string]string{}}
+	return &eventReader{a: a, c: c, action: action, all: policy.Everything(c.Chain) && c.Direct(), sessions: map[string]bool{}, keys: map[string]string{}, turns: map[string]string{}, runs: map[string]string{}, sent: map[string]string{}}
 }
 
 // serves is the event data holds as the caller is sent it, ok false when it may
-// not read it: as the record holds it, less a field its guard left out (by). One
-// that cannot be read is served to a caller that holds everything alone.
+// not read it: as the record holds it, less a field its guard left out (by), and
+// its error with words for the ids they may not read. One that cannot be read is served to a caller that holds everything alone.
 func (r *eventReader) serves(data []byte) (out []byte, ok bool) {
 	if r.all {
 		return data, true
@@ -70,19 +71,21 @@ func (r *eventReader) serves(data []byte) (out []byte, ok bool) {
 	if json.Unmarshal(data, &e) != nil {
 		return nil, false
 	}
-	r.left = nil
+	clear(r.sent)
 	if guard := eventGuards[e.Kind]; guard == nil || !guard(r, &e) {
 		return nil, false
 	}
-	if len(r.left) == 0 {
+	if len(r.sent) == 0 {
 		return data, true
 	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(data, &fields) != nil {
 		return nil, false
 	}
-	for _, name := range r.left {
-		delete(fields, name)
+	for name, text := range r.sent {
+		if delete(fields, name); text != "" {
+			fields[name], _ = json.Marshal(text)
+		}
 	}
 	out, err := json.Marshal(fields)
 	return out, err == nil
@@ -318,6 +321,17 @@ func (r *eventReader) run(id string) bool {
 func (r *eventReader) turn(action, id string) bool {
 	session := found(r.turns, id, func(id string) (string, error) { return r.a.sessionOfTurn(id, "") })
 	return session != "" && r.c.keepsIn(action, session)
+}
+
+// automationCalled is the name of automation id, "" for none.
+func (r *eventReader) automationCalled(id string) string {
+	return found(r.runs, id, func(id string) (string, error) {
+		evs, err := r.a.cfg.Store.EventsByID(automationAddedID(id))
+		if err != nil || len(evs) == 0 {
+			return "", err
+		}
+		return evs[0].Automation.Name, nil
+	})
 }
 
 // automation says the caller reads the automation of this name, there or not.

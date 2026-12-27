@@ -189,7 +189,7 @@ var (
 )
 
 // streamDoc is the one description of the event stream's framing.
-const byDoc = "by is absent from an on's or an automation's event when nobody is recorded, and when the reader may not read who it was. "
+const byDoc = "by is absent from an on's or an automation's event when nobody is recorded, and when the reader may not read who it was. Its error has words in place of the id of a thing they may not read, such as: a key you may not read. "
 
 const streamDoc = "Server-sent events. Every stored event after the cursor, in order, then new ones as they land. " +
 	"Without store and after it starts with new events only. Each message is `id: <store>/<seq>`, " +

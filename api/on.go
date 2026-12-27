@@ -224,7 +224,8 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
-	writeJSON(w, http.StatusCreated, onView(on))
+	v := onView(on)
+	a.writeShown(w, c, http.StatusCreated, &v, "registerOn")
 }
 
 // reportToOpener registers the on over a session a turn opened that delivers
@@ -337,7 +338,7 @@ func (a *API) listOns(w http.ResponseWriter, r *http.Request) {
 	}
 	out := OnList{Ons: []OnView{}}
 	if a.cfg.Queue == nil {
-		writeJSON(w, http.StatusOK, out)
+		a.writeShown(w, callerOf(r), http.StatusOK, &out, "listOns")
 		return
 	}
 	ons, err := a.cfg.Queue.ListOns(queue.DefaultTeam)
@@ -363,7 +364,7 @@ func (a *API) listOns(w http.ResponseWriter, r *http.Request) {
 			out.Ons = append(out.Ons, v)
 		}
 	}
-	writeJSON(w, http.StatusOK, out)
+	a.writeShown(w, callerOf(r), http.StatusOK, &out, "listOns")
 }
 
 // DELETE /api/v0/ons/{id}

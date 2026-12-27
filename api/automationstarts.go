@@ -502,7 +502,7 @@ func (w *answer) refusal() (why string, err error) {
 	if w.status == 0 || w.status >= 500 || json.Unmarshal(w.body.Bytes(), &e) != nil || e.Error == "" {
 		return "", errTimerFault
 	}
-	return e.Error, nil
+	return queue.KeyEndedByID(e.Error), nil
 }
 
 // mendStarts removes what control left half added as it stopped, between the

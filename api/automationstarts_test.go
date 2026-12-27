@@ -623,7 +623,7 @@ func TestAKeptSessionAfterAStop(t *testing.T) {
 	if _, err := y.store.AppendOnce(event.Event{ID: sessionKeptID(v.ID, "scan"), Kind: event.AutomationSessionKept, Time: y.at, Automation: &event.Automation{ID: v.ID, Name: "gap_scan", Session: "s_gone"}}); err != nil {
 		t.Fatal(err)
 	}
-	if r := y.view(t, y.run(t, token, "gap_scan", `{}`)); r.State != "failed" || !strings.Contains(r.Error, "in the session s_gone") || !strings.Contains(r.Error, "no such session") {
+	if r := y.view(t, y.run(t, token, "gap_scan", `{}`)); r.State != "failed" || !strings.Contains(r.Error, "in the session that keep_session goes on in: ") || !strings.Contains(r.Error, "no such session") {
 		t.Errorf("%+v", r)
 	}
 }

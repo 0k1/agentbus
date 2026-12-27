@@ -69,10 +69,78 @@ type AutomationFacts struct {
 	On      *packages.AutomationStarts `json:"on" doc:"What starts it. You run it only with call."`
 	Added   time.Time                  `json:"added"`
 	// The rest saves a page of them a read for each.
-	LastRun    *RunFacts  `json:"last_run,omitempty" doc:"The run that started last. Absent when it has not run since it was added, and when runs_hidden."`
-	RunsHidden bool       `json:"runs_hidden,omitempty" doc:"True when your key may not read its runs (getRun): last_run is then absent whether it has run or not."`
-	Due        *time.Time `json:"due,omitempty" doc:"When its schedule is next due, in UTC. Absent without one, and when your key may not read its ons (listOns)."`
-	Skipped    *OnSkip    `json:"skipped,omitempty" doc:"The last start its schedule or its event skipped, and why. Absent once that one has started a run since, and when your key may not read its ons."`
+	LastRun    *RunFacts `json:"last_run,omitempty" doc:"The run that started last. Absent when it has not run since it was added, and when runs_hidden."`
+	RunsHidden bool      `json:"runs_hidden,omitempty" doc:"True when your key may not read its runs (getRun): last_run is then absent whether it has run or not."`
+	OwnStarts
+}
+
+// OwnStarts is what starts an automation by itself, as it stands now.
+type OwnStarts struct {
+	Due     *time.Time `json:"due,omitempty" doc:"When its schedule is next due, in UTC. Absent without a schedule, once that ended (ended_starts), and when your key may not read its ons (listOns)."`
+	Skipped *OnSkip    `json:"skipped,omitempty" doc:"The last start its schedule or its event skipped, and why. Absent once that one has started a run since or has ended, and when your key may not read its ons."`
+	// Ended is told to whoever may read the automation: its file says what starts it.
+	Ended []EndedStart `json:"ended_starts,omitempty" doc:"What its file says starts it by itself and no longer does: its schedule, its event or both. Nothing starts them again: remove the automation and add it again. Absent while all of them live, and for one that only a call starts."`
+}
+
+// EndedStart is a schedule or an event that starts an automation no more.
+type EndedStart struct {
+	Start  string     `json:"start" doc:"schedule or event."`
+	Reason string     `json:"reason,omitempty" doc:"Why: key_ended (the key it asks with, or one above it, was revoked), withdrawn (its on was removed) or run_stopped (a run it was added below was stopped). Absent when that is not known."`
+	Ended  *time.Time `json:"ended,omitempty" doc:"When, in UTC. Absent when that is not known."`
+}
+
+// startsOf is what starts m by itself, of the ons made with it, as see's caller may
+// read them.
+func startsOf(see *eventReader, m automation, ons []queue.AutomationOn) (out OwnStarts) {
+	if m.file.On == nil {
+		return out
+	}
+	of := map[string]*queue.AutomationOn{}
+	var at time.Time
+	for i, on := range ons {
+		start := byEvent
+		if on.Timer != nil {
+			start = bySchedule
+		}
+		of[start] = &ons[i]
+		if !on.Off.IsZero() {
+			continue
+		}
+		v, seen := see.onSeen(on.On)
+		if !seen {
+			continue
+		}
+		if v.Due != nil {
+			out.Due = v.Due
+		}
+		if v.Skipped != nil && !on.Skipped.At.Before(at) {
+			out.Skipped, at = v.Skipped, on.Skipped.At
+		}
+	}
+	for start, has := range map[string]bool{bySchedule: m.file.On.Schedule != nil, byEvent: m.file.On.Event != nil} {
+		switch on := of[start]; {
+		case !has:
+		case on == nil:
+			out.Ended = append(out.Ended, EndedStart{Start: start})
+		case !on.Off.IsZero():
+			out.Ended = append(out.Ended, EndedStart{Start: start, Reason: on.Why, Ended: &on.Off})
+		}
+	}
+	slices.SortFunc(out.Ended, func(x, y EndedStart) int { return strings.Compare(y.Start, x.Start) })
+	return out
+}
+
+// automationView is m whole, as c may read it.
+func (a *API) automationView(c *caller, m automation) (AutomationView, error) {
+	v := AutomationView{ID: m.ID, Digest: m.Digest, Added: m.added, File: m.file, With: m.With, Key: m.KeyID}
+	if a.cfg.Queue == nil {
+		return v, nil
+	}
+	ons, err := a.cfg.Queue.AutomationOns(queue.DefaultTeam, []string{m.ID})
+	if err == nil {
+		v.OwnStarts = startsOf(a.seenBy(c), m, ons[m.ID])
+	}
+	return v, err
 }
 
 // AutomationList is the answer to GET /api/v0/automations.
@@ -88,6 +156,7 @@ type AutomationView struct {
 	File   packages.Package `json:"package" doc:"Its file, as control reads it."`
 	With   json.RawMessage  `json:"with,omitempty" doc:"The inputs given as it was added."`
 	Key    string           `json:"key,omitempty" doc:"When a schedule or an event starts it: the id of its own key, which those runs ask with. GET /api/v0/keys/{id} shows its lines."`
+	OwnStarts
 }
 
 const (
@@ -250,7 +319,9 @@ func (a *API) addAutomation(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		a.internal(w)
 	default:
-		writeJSON(w, http.StatusCreated, AutomationView{ID: id, Digest: e.Automation.Digest, Added: e.Time, File: p, With: e.Automation.With, Key: e.Automation.KeyID})
+		m := automation{Automation: *e.Automation, file: p, added: e.Time}
+		v, _ := a.automationView(c, m) // it is added, whatever a read says now
+		a.writeShown(w, c, http.StatusCreated, &v, "listOns")
 	}
 }
 
@@ -288,21 +359,11 @@ func (a *API) listAutomations(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
-	ons := map[string][]queue.On{}
-	if a.cfg.Queue != nil {
-		live, err := a.cfg.Queue.ListOns(queue.DefaultTeam)
-		if err != nil {
-			a.internal(w)
-			return
-		}
-		for _, on := range live {
-			ons[on.Action.Automation] = append(ons[on.Action.Automation], on)
-		}
-	}
 	c, q := callerOf(r), strings.ToLower(r.URL.Query().Get("q"))
 	see := a.seenBy(c)
 	out := AutomationList{Automations: []AutomationFacts{}}
 	var runsOf, idOf []string
+	var kept []automation
 	for _, m := range all {
 		// What starts it is of its file, which getAutomation reads.
 		on := policy.Named(policy.Automation, m.Name)
@@ -311,24 +372,18 @@ func (a *API) listAutomations(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		f := AutomationFacts{Name: m.Name, Version: m.Version, Title: m.file.Title, Summary: m.file.FirstLine(), On: m.file.On, Added: m.added, RunsHidden: !c.keeps("getRun", on)}
-		var at time.Time
-		for _, on := range ons[m.ID] {
-			v, seen := see.onSeen(on)
-			if !seen {
-				continue
-			}
-			if v.Due != nil {
-				f.Due = v.Due
-			}
-			if v.Skipped != nil && !on.Skipped.At.Before(at) {
-				f.Skipped, at = v.Skipped, on.Skipped.At
-			}
-		}
 		if !f.RunsHidden {
 			runsOf = append(runsOf, m.Name)
 		}
-		idOf = append(idOf, m.ID)
+		idOf, kept = append(idOf, m.ID), append(kept, m)
 		out.Automations = append(out.Automations, f)
+	}
+	ons := map[string][]queue.AutomationOn{}
+	if a.cfg.Queue != nil {
+		if ons, err = a.cfg.Queue.AutomationOns(queue.DefaultTeam, idOf); err != nil {
+			a.internal(w)
+			return
+		}
 	}
 	last, err := a.cfg.Store.LastRuns(runsOf)
 	if err != nil {
@@ -337,17 +392,19 @@ func (a *API) listAutomations(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range out.Automations {
 		f := &out.Automations[i]
+		f.OwnStarts = startsOf(see, kept[i], ons[idOf[i]])
 		// One removed and added again has run by its name, and not since.
 		if run, ran := last[f.Name]; ran && run.Start.Automation.ID == idOf[i] {
 			facts := runFacts(run.Start, run.End)
+			see.shows(&facts, "getTurn") // as the run's own route asks, and the rest as an on's
 			f.LastRun = &facts
 		}
 	}
-	writeJSON(w, http.StatusOK, out)
+	a.writeShown(w, c, http.StatusOK, &out, "listOns")
 }
 
 // GET /api/v0/automations/{id}, by its name.
-func (a *API) getAutomation(w http.ResponseWriter, _ *http.Request, name string) {
+func (a *API) getAutomation(w http.ResponseWriter, r *http.Request, name string) {
 	m, found, err := a.liveAutomation(name)
 	switch {
 	case err != nil:
@@ -355,7 +412,12 @@ func (a *API) getAutomation(w http.ResponseWriter, _ *http.Request, name string)
 	case !found:
 		writeError(w, http.StatusNotFound, noAutomation)
 	default:
-		writeJSON(w, http.StatusOK, AutomationView{ID: m.ID, Digest: m.Digest, Added: m.added, File: m.file, With: m.With, Key: m.KeyID})
+		v, err := a.automationView(callerOf(r), m)
+		if err != nil {
+			a.internal(w)
+			return
+		}
+		a.writeShown(w, callerOf(r), http.StatusOK, &v, "listOns")
 	}
 }
 

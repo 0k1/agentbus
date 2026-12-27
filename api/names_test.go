@@ -3,7 +3,11 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -55,16 +59,36 @@ var notNamed = map[string]string{
 	"AutomationView.Key":   "the automation's own key",
 }
 
-// wordsOnly are the fields, by their JSON names, that hold no id and no name: words
-// of a fixed list, times, text, and the values an automation works on.
-var wordsOnly = strings.Fields(`kind event report reason every cron timezone trigger digest state error title summary
-	package_file inputs with answer step_fields outputs result`)
+// wordsOnly are the fields, by their JSON names, in which AgentBus puts no id and no
+// name of a thing, and why. An error is not one: it is tagged text.
+var wordsOnly = map[string]string{
+	"kind":         "person or agent",
+	"event":        "a word of a fixed list: what an on waits for",
+	"report":       "done or every",
+	"reason":       "a word of a fixed list: why an on ended or skipped",
+	"trigger":      "a word of a fixed list: what started a run",
+	"state":        "a word of a fixed list",
+	"start":        "schedule or event",
+	"every":        "an interval, as the person wrote it",
+	"cron":         "five fields of times, as the person wrote them",
+	"timezone":     "a zone of the IANA list",
+	"digest":       "a hash of the file",
+	"title":        "the automation's own file, which its reader reads",
+	"summary":      "the automation's own file, which its reader reads",
+	"package_file": "the automation's own file, which its reader reads",
+	"inputs":       "content: what a caller gave",
+	"with":         "content: what the file and a caller gave",
+	"answer":       "content: what an agent, a service or a call said",
+	"step_fields":  "content: fields of that answer",
+	"outputs":      "content: made of those answers by the file",
+	"result":       "content: a step's answer",
+}
 
 // Every field of these types that can hold an id or a name says what it names, or
 // is excused above. A new one fails here until it does.
 func TestEveryNameSaysWhatItNames(t *testing.T) {
 	t.Parallel()
-	excused, seen := map[string]bool{}, map[reflect.Type]bool{}
+	excused, words, seen := map[string]bool{}, map[string]bool{}, map[reflect.Type]bool{}
 	var look func(ty reflect.Type, inEvent bool)
 	look = func(ty reflect.Type, inEvent bool) {
 		for ty.Kind() == reflect.Pointer || ty.Kind() == reflect.Slice {
@@ -78,8 +102,8 @@ func TestEveryNameSaysWhatItNames(t *testing.T) {
 			f := ty.Field(i)
 			at := ty.Name() + "." + f.Name
 			kind, by, leave := named(f)
-			if inEvent && leave {
-				t.Errorf("%s: only a field of the event itself can be left out of it (eventReader.serves)", at)
+			if inEvent && (leave || kind == "text") {
+				t.Errorf("%s: only a field of the event itself can be left out of it or told in words (eventReader.serves)", at)
 			}
 			if notNamed[at] != "" {
 				excused[at] = true
@@ -96,7 +120,10 @@ func TestEveryNameSaysWhatItNames(t *testing.T) {
 			switch {
 			case kind == "" && !text:
 				look(f.Type, inEvent)
-			case kind == "" && !slices.Contains(wordsOnly, jsonName(f)):
+			case kind == "" && wordsOnly[jsonName(f)] != "":
+				words[jsonName(f)] = true
+			case kind == "text" && f.Type.Kind() == reflect.String && by == "" && !leave:
+			case kind == "":
 				t.Errorf("%s holds text and does not say what it names: give it the tag names, or a reason here", at)
 			case kind != "" && (!slices.Contains(nameKinds, kind) || in.Kind() != reflect.String):
 				t.Errorf("%s names a %q, of a %s", at, kind, in)
@@ -117,8 +144,13 @@ func TestEveryNameSaysWhatItNames(t *testing.T) {
 			t.Errorf("%s is excused and is no field here", at)
 		}
 	}
+	for name := range wordsOnly {
+		if !words[name] {
+			t.Errorf("%s is excused and is no field here", name)
+		}
+	}
 	// Of an event itself, and of a turn's origin, the walker reads these alone.
-	for ty, want := range map[reflect.Type]string{reflect.TypeFor[event.Event](): "By JobSession", reflect.TypeFor[event.Origin](): "Title"} {
+	for ty, want := range map[reflect.Type]string{reflect.TypeFor[event.Event](): "Error By JobSession", reflect.TypeFor[event.Origin](): "Title"} {
 		var got []string
 		for i := range ty.NumField() {
 			if f := ty.Field(i); f.Tag.Get("names") != "" {
@@ -365,6 +397,14 @@ func TestTheListOfAutomationsHoldsAPage(t *testing.T) {
 	if f := x.facts(t, noRuns, "gap_scan"); f.LastRun != nil || !f.RunsHidden {
 		t.Errorf("to one that may not read its runs: %+v", f)
 	}
+	// The answer for one says the same of what starts it.
+	for bearer, hides := range map[string]bool{token: false, noOns: true} {
+		_, raw := with(t, x.env, bearer, "GET", "/api/v0/automations/gap_scan", "")
+		var one AutomationView
+		if f := x.facts(t, bearer, "gap_scan"); json.Unmarshal([]byte(raw), &one) != nil || !reflect.DeepEqual(one.OwnStarts, f.OwnStarts) || (one.Due == nil) != hides || (one.Skipped == nil) != hides || one.Ended != nil {
+			t.Errorf("one (hidden %v): %s, the list %+v", hides, raw, f)
+		}
+	}
 	if f := x.facts(t, noOns, "gap_scan"); f.Due != nil || f.Skipped != nil || f.LastRun == nil {
 		t.Errorf("to one that may not read its ons: %+v", f)
 	}
@@ -460,6 +500,25 @@ func TestATurnsOriginSaysTheTitle(t *testing.T) {
 			title = s
 		}
 	}
+	// The session a step opened has that title too, in the list and alone.
+	for bearer, want := range map[string]string{token: title, blind: ""} {
+		var alone OneSession
+		var all Snapshot
+		_, raw := with(t, x.env, bearer, "GET", "/api/v0/sessions/"+step.Session, "")
+		_, list := with(t, x.env, bearer, "GET", "/api/v0/sessions", "")
+		if json.Unmarshal([]byte(raw), &alone) != nil || json.Unmarshal([]byte(list), &all) != nil {
+			t.Fatalf("%s\n%s", raw, list)
+		}
+		i := slices.IndexFunc(all.Sessions, func(s Session) bool { return s.ID == step.Session })
+		if i < 0 {
+			t.Fatal("the step's session is not listed")
+		}
+		for _, o := range []*event.Origin{alone.Session.Origin, all.Sessions[i].Origin} {
+			if o == nil || o.Title != want || o.Run != run {
+				t.Errorf("the session, want %q: %+v", want, o)
+			}
+		}
+	}
 	for _, turn := range []string{step.Turn, heard[0].Turn} {
 		for bearer, want := range map[string]string{token: title, blind: ""} {
 			var alone OneTurn
@@ -490,4 +549,413 @@ func TestATurnsOriginSaysTheTitle(t *testing.T) {
 			t.Errorf("%s holds a title", r.Kind)
 		}
 	}
+}
+
+// Every id AgentBus makes begins as idKinds says, or is of a thing whose reader is
+// asked in no text: then it is here, with why.
+func TestEveryIDsBeginningIsKnown(t *testing.T) {
+	t.Parallel()
+	other := map[string]string{
+		"on_": "no text names an on", "evt_": "no text names an event", "job_": "no text names a job: it is told by its turn",
+		"cpa_": "a checkpoint's work, on the runner", "lc_": "a call under way on a runner", "lgn_": "a machine's request to join",
+		"run_": "a runner's sign-in, which is answered nowhere", "m_": "a message, of the turn it asks for",
+	}
+	made := regexp.MustCompile(`(?:NewID\(|return |AgentID\()"([a-z]*_?)"`)
+	found := map[string]bool{}
+	for _, dir := range []string{"../queue/*.go", "../jobs/*.go", "../agents/*.go", "*.go"} {
+		files, err := filepath.Glob(dir)
+		if err != nil || len(files) == 0 {
+			t.Fatal(dir, err)
+		}
+		for _, f := range files {
+			if strings.HasSuffix(f, "_test.go") {
+				continue
+			}
+			src, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range made.FindAllStringSubmatch(string(src), -1) {
+				if strings.HasPrefix(m[0], "NewID") || strings.HasSuffix(m[1], "_") {
+					found[m[1]] = true
+				}
+			}
+		}
+	}
+	for id := range found {
+		if (idKinds[id] == "") == (other[id] == "") {
+			t.Errorf("ids that begin %q are of a kind of idKinds, or here with why not: one of the two", id)
+		}
+	}
+	for id := range idKinds {
+		if !found[id] {
+			t.Errorf("no id begins %q", id)
+		}
+	}
+}
+
+// A text tells the ids a reader may read, and has words for the others; what is no
+// id stays.
+func TestATextTellsOnlyReadableIDs(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	x.add(t, gapScan)
+	run := x.run(t, token, "gap_scan", `{}`)
+	turn := x.theTurn(t, run, "scan")
+	key, agent := x.keyID(t), string(agentIDOf(t, x.env, "Scout"))
+	var auto AutomationView
+	if _, raw := with(t, x.env, token, "GET", "/api/v0/automations/gap_scan", ""); json.Unmarshal([]byte(raw), &auto) != nil {
+		t.Fatal(raw)
+	}
+	digest, on, none := strings.Repeat("ab", 32), queue.NewID("on_"), queue.NewID("key_")
+	tell := func(action, object, text string) string {
+		spec := policy.Spec{Forbid: []policy.Rule{{Action: action, On: object}}}
+		root := policy.Root()
+		c := &caller{limits: noLimits{}}
+		c.Chain = []policy.Link{{Key: "root", Spec: &root}, {Key: "k", Spec: &spec}}
+		return x.api.seenBy(c).tell(text, "getTurn")
+	}
+	for _, c := range []struct{ action, on, id, words string }{
+		{"getKey", "Key::test", key, "a key you may not read"},
+		{"getTurn", "Session::" + turn.Session, turn.Turn, "a turn you may not read"},
+		{"getTurn", "Session::" + turn.Session, turn.Session, "a session you may not read"},
+		{"getRun", "Automation::gap_scan", run, "a run you may not read"},
+		{"getAutomation", "Automation::gap_scan", auto.ID, "an automation you may not read"},
+		{"getAgent", "Agent::Scout", agent, "an agent you may not read"},
+		{"getWorkspace", "", "ws_0123456789abcdef", "a workspace you may not read"},
+	} {
+		for _, form := range []string{"%", "x: % forbids it", `"%", %.`, "GET /api/v0/x/%/y"} {
+			text := strings.ReplaceAll(form, "%", c.id)
+			if got, want := tell(c.action, c.on, text), strings.ReplaceAll(form, "%", c.words); got != want {
+				t.Errorf("without %s: %q, want %q", c.action, got, want)
+			}
+			if got := tell("removeOn", "", text); got != text {
+				t.Errorf("to one that may read it: %q, want %q", got, text)
+			}
+		}
+	}
+	same := "HTTP 403 at 2026-12-27: " + digest + " " + on + " Scout"
+	if got := tell("read", "", same); got != same {
+		t.Errorf("%q", got)
+	}
+	if got := tell("removeOn", "", none); got != "a key you may not read" {
+		t.Errorf("a key that is not there: %q", got)
+	}
+}
+
+// A refusal of a key above an automation's, kept as why a start was skipped, a step
+// failed and a run ended, names that key to who may read it, and has words for it to
+// who may not, wherever it is read: the list, the run, the runs, the ons, a key's
+// ons and the stream. Nothing else of it changes.
+func TestAKeptRefusalNamesAKeyToItsReaders(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	to := x.session(t, "Writer")
+	parent := makeKeyAs(t, x.env, token, "my own laptop")
+	file := strings.Replace(startedBy(gapScan, hourly+"\n  call: {}"), "steps:", "report_to: "+to.Session+"\nsteps:", 1)
+	x.added(t, parent.Key, file, nil)
+	blind := madeWith(t, x, `{"forbid":[{"action":"getKey","on":"Key::my own laptop"}]}`)
+	reader := madeWith(t, x, `{"forbid":[{"action":"removeOn"}]}`) // narrowed, and it may read the key
+	narrow := func(version, agents string) {
+		if code, raw := with(t, x.env, token, "PATCH", "/api/v0/keys/"+parent.ID, `{"version":`+version+`,"policy":{"forbid":[`+agents+`]}}`); code != http.StatusOK {
+			t.Fatalf("narrow: %d %s", code, raw)
+		}
+	}
+	const scout, writer = `{"action":"startTurn","on":"Agent::Scout"}`, `{"action":"startTurn","on":"Agent::Writer"}`
+	get := func(bearer, path string) string {
+		code, raw := with(t, x.env, bearer, "GET", path, "")
+		if code != http.StatusOK {
+			t.Fatalf("%s: %d %s", path, code, raw)
+		}
+		return raw
+	}
+	const words = "a key you may not read forbids it"
+	// Each answer is compared whole: the reader's, with words for the id and its own by.
+	asked := func(paths ...string) {
+		t.Helper()
+		for _, path := range paths {
+			whole, told := get(token, path), get(blind, path)
+			if !strings.Contains(whole, parent.ID+" forbids it") || strings.Contains(whole, "may not read") {
+				t.Errorf("%s, to who may read the key: %s", path, whole)
+			}
+			if got := get(reader, path); got != whole {
+				t.Errorf("%s, to a narrowed key that may read it: %s", path, got)
+			}
+			if want := strings.ReplaceAll(whole, parent.ID+" forbids it", words); told != want {
+				t.Errorf("%s, to who may not:\n%s\nwant\n%s", path, told, want)
+			}
+			if !strings.Contains(told, words) || strings.Contains(told, parent.ID) || strings.Contains(told, "my own laptop") {
+				t.Errorf("%s names the key: %s", path, told)
+			}
+		}
+	}
+	// A run started before the key was narrowed fails at its step.
+	run := x.run(t, parent.Key, "gap_scan", `{}`)
+	x.ends(t, run, "scan", "", "the model said no")
+	narrow("1", scout)
+	x.goes(t, time.Hour)
+	rs := x.runsOf(t, "gap_scan")
+	late := rs[len(rs)-1]
+	if late.State != "failed" || late.Trigger != "schedule" || !strings.Contains(late.Error, "This run may not startTurn: "+parent.ID+" forbids it") {
+		t.Fatalf("%+v", late)
+	}
+	asked("/api/v0/automations", "/api/v0/automations/runs/"+late.ID, "/api/v0/automations/runs", "/api/v0/automations/runs?automation=gap_scan")
+	if v := x.view(t, late.ID); v.Steps[0].Error == "" || strings.Contains(v.Error+v.Steps[0].Error, "laptop") {
+		t.Errorf("the step: %+v", v.Steps[0])
+	}
+	// One due after that starts nothing.
+	narrow("2", scout+","+writer)
+	x.goes(t, time.Hour)
+	if s := x.list(t)[0].Skipped; s == nil || s.Reason != "refused" || !strings.Contains(s.Error, parent.ID) {
+		t.Fatalf("%+v", s)
+	}
+	var top string
+	for _, k := range func() []KeyView { l, _ := listKeysAs(t, x.env, token); return l.Keys }() {
+		if k.Name == "test" {
+			top = k.ID
+		}
+	}
+	asked("/api/v0/automations", "/api/v0/ons")
+	// Beside the ons are the keys below it, which their own reads show.
+	var made KeyMade
+	if raw := get(blind, "/api/v0/keys/"+top+"/made"); json.Unmarshal([]byte(raw), &made) != nil || len(made.Ends.Ons) != 1 || !strings.Contains(made.Ends.Ons[0].Skipped.Error, words) {
+		t.Errorf("a key's ons: %s", raw)
+	}
+
+	whole, seqs := x.stream(t, token)
+	told, toldSeqs := x.stream(t, blind)
+	same, _ := x.stream(t, reader)
+	n := map[event.Kind]int{}
+	for i, e := range whole {
+		if !strings.Contains(e.Error, parent.ID) {
+			continue
+		}
+		j := slices.IndexFunc(told, func(o event.Event) bool { return o.ID == e.ID })
+		if j < 0 {
+			t.Errorf("%s is not sent", e.Kind)
+			continue
+		}
+		if !slices.ContainsFunc(same, func(o event.Event) bool { return o.ID == e.ID && o.Error == e.Error }) {
+			t.Errorf("%s does not name the key to a narrowed key that may read it", e.Kind)
+		}
+		want := e
+		want.Error, want.By = strings.ReplaceAll(e.Error, parent.ID, "a key you may not read"), told[j].By
+		if !reflect.DeepEqual(told[j], want) || toldSeqs[j] != seqs[i] {
+			t.Errorf("sent as\n%+v, want\n%+v", told[j], want)
+		}
+		n[e.Kind]++
+	}
+	for _, k := range []event.Kind{event.OnSkipped, event.AutomationStepEnded, event.AutomationRunEnded} {
+		if n[k] == 0 {
+			t.Errorf("no %s names the key: %v", k, n)
+		}
+	}
+}
+
+// What is kept of a refusal calls a run and a due timer by what they are, and names
+// no key, agent or session in words.
+func TestAKeptRefusalNamesNobodyInWords(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	own := makeKeyAs(t, x.env, token, "my own laptop")
+	x.made(t, own.Key, `{"every":"1h","key":"my own laptop","turn":{"agent":"Scout","prompt":"hi"}}`)
+	x.add(t, strings.Replace(gapScan, "    uses: ask_agent", "    keep_session: true\n    uses: ask_agent", 1))
+	first := x.run(t, own.Key, "gap_scan", `{}`)
+	kept := x.theTurn(t, first, "scan").Session
+	x.ends(t, first, "scan", "", "the model said no")
+	if code, raw := with(t, x.env, token, "PATCH", "/api/v0/keys/"+own.ID, `{"version":1,"policy":{"forbid":[{"action":"startTurn","on":"Agent::Scout"}]}}`); code != http.StatusOK {
+		t.Fatal(raw)
+	}
+	run := x.view(t, x.run(t, own.Key, "gap_scan", `{}`))
+	x.goes(t, time.Hour)
+	var skip string
+	for _, on := range x.list(t) {
+		if on.Skipped != nil {
+			skip = on.Skipped.Error
+		}
+	}
+	if !strings.Contains(run.Error, "in the session that keep_session goes on in: ") || !strings.Contains(run.Error, "This run may not startTurn: "+own.ID) || !strings.HasPrefix(skip, "This timer may not startTurn: "+own.ID) {
+		t.Errorf("%q, %q", run.Error, skip)
+	}
+	for _, text := range []string{run.Error, skip} {
+		if strings.Contains(text, "laptop") || strings.Contains(text, kept) || strings.Contains(text, "Scout") {
+			t.Errorf("%q names somebody", text)
+		}
+	}
+	for why, want := range map[string]string{
+		"the key " + own.ID + " (a (b) c) has ended, so the result was not delivered": own.ID + " has ended, so the result was not delivered",
+		"the key " + own.ID + " has ended":                                            "the key " + own.ID + " has ended",
+	} {
+		if got := queue.KeyEndedByID(why); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+}
+
+// Every route that answers with a view of an on, an automation or a run writes it
+// where its reader is asked (writeShown), here driven one by one: writeJSON refuses
+// such an answer. A new one fails here until it is driven too.
+func TestEveryViewIsAskedOfItsReader(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	to := x.session(t, "Writer")
+	x.added(t, token, startedBy(gapScan, hourly+"\n  call: {}"), nil)
+	run := x.run(t, token, "gap_scan", `{}`)
+	file, _ := json.Marshal(NewAutomation{File: strings.Replace(gapScan, "gap_scan", "another", 1)})
+	calls := map[string][][3]string{
+		"addAutomation":   {{"POST", "/api/v0/automations", string(file)}},
+		"listAutomations": {{"GET", "/api/v0/automations", ""}},
+		"getAutomation":   {{"GET", "/api/v0/automations/gap_scan", ""}},
+		"listRuns":        {{"GET", "/api/v0/automations/runs", ""}},
+		"getRun":          {{"GET", "/api/v0/automations/runs/" + run, ""}},
+		"listOns":         {{"GET", "/api/v0/ons", ""}},
+		"getKeyMade":      {{"GET", "/api/v0/keys/" + x.keyID(t) + "/made", ""}},
+		"registerOn": {{"POST", "/api/v0/ons", `{"event":"turn.completed","filter":{"session":"` + to.Session + `"},"session":"` + x.session(t, "Writer").Session + `"}`},
+			{"POST", "/api/v0/ons", `{"every":"1h","key":"test","turn":{"agent":"Scout","prompt":"hi"}}`}},
+	}
+	for _, rt := range routes {
+		for _, re := range rt.replies {
+			if re.body == nil || !holdsView(reflect.TypeOf(re.body)) {
+				continue
+			}
+			if len(calls[rt.op]) == 0 {
+				t.Errorf("%s %s (%s) answers with a view, and is not driven here", rt.method, rt.path, rt.op)
+			}
+			for _, c := range calls[rt.op] {
+				if code, raw := with(t, x.env, token, c[0], c[1], c[2]); code != re.status && code != 200 && code != 201 {
+					t.Errorf("%s: %d %s", rt.op, code, raw)
+				}
+			}
+			delete(calls, rt.op)
+		}
+	}
+	if len(calls) != 0 {
+		t.Errorf("no route answers with a view: %v", calls)
+	}
+
+	// Such an answer with one more field, tagged: gone for who may not read what it
+	// names, whichever view holds it.
+	private := &caller{limits: noLimits{}}
+	root, spec := policy.Root(), policy.Spec{Forbid: []policy.Rule{{Action: "read", On: "Session::" + to.Session}}}
+	private.Chain = []policy.Link{{Key: "root", Spec: &root}, {Key: "k", Spec: &spec}}
+	all := &caller{limits: noLimits{}}
+	all.Chain = private.Chain[:1]
+	type more struct {
+		Related string `json:"related,omitempty" names:"session,leave"`
+	}
+	for name, v := range map[string]func() any{
+		"an automation": func() any {
+			return &struct {
+				AutomationView
+				more
+			}{more: more{to.Session}}
+		},
+		"the automations": func() any {
+			return &struct {
+				AutomationList
+				Of []more
+			}{Of: []more{{to.Session}}}
+		},
+		"a run": func() any {
+			return &struct {
+				RunView
+				more
+			}{more: more{to.Session}}
+		},
+		"the runs": func() any {
+			return &struct {
+				RunList
+				*more
+			}{more: &more{to.Session}}
+		},
+		"an on": func() any {
+			return &struct {
+				OnView
+				more
+			}{more: more{to.Session}}
+		},
+	} {
+		w := httptest.NewRecorder()
+		writeJSON(w, http.StatusOK, v())
+		if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), to.Session) {
+			t.Errorf("%s is sent unasked: %d %s", name, w.Code, w.Body)
+		}
+		for c, sees := range map[*caller]bool{private: false, all: true} {
+			w := httptest.NewRecorder()
+			x.api.writeShown(w, c, http.StatusOK, v(), "getTurn")
+			if w.Code != http.StatusOK || strings.Contains(w.Body.String(), to.Session) != sees {
+				t.Errorf("%s (sees %v): %d %s", name, sees, w.Code, w.Body)
+			}
+		}
+	}
+}
+
+// What starts an automation by itself and has ended says so, and why, in the list
+// and in the answer for one, to whoever may read it, its ons or not; what lives, and
+// an automation that only a call starts, say nothing.
+func TestAnEndedStartSaysSo(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	noOns := madeWith(t, x, `{"forbid":[{"action":"listOns"}]}`)
+	named := func(name, when string) string { return strings.Replace(startedBy(gapScan, when), "gap_scan", name, 1) }
+	const both = hourly + "\n  event: {event: turn.completed, filter: {agent: Writer}}"
+	want := func(name string, ends ...string) {
+		t.Helper()
+		for _, bearer := range []string{token, noOns} {
+			var one AutomationView
+			_, raw := with(t, x.env, bearer, "GET", "/api/v0/automations/"+name, "")
+			if json.Unmarshal([]byte(raw), &one) != nil {
+				t.Fatal(raw)
+			}
+			for _, of := range []OwnStarts{one.OwnStarts, x.facts(t, bearer, name).OwnStarts} {
+				var got []string
+				for _, e := range of.Ended {
+					if e.Ended == nil || e.Ended.IsZero() {
+						t.Errorf("%s: %+v says no time", name, e)
+					}
+					got = append(got, e.Start+" "+e.Reason)
+				}
+				if !slices.Equal(got, ends) {
+					t.Errorf("%s: %v, want %v", name, got, ends)
+				}
+				if of.Due != nil && slices.ContainsFunc(ends, func(e string) bool { return strings.HasPrefix(e, "schedule") }) {
+					t.Errorf("%s is due and ended", name)
+				}
+			}
+		}
+	}
+	maker := makeKeyAs(t, x.env, token, "maker")
+	x.add(t, gapScan)
+	x.added(t, token, named("lives", both), nil)
+	x.added(t, maker.Key, named("keyless", both), nil)
+	x.added(t, token, named("withdrawn", both), nil)
+	want("gap_scan")
+	want("lives")
+	want("keyless")
+	for _, on := range x.list(t) {
+		if on.Automation == "withdrawn" && on.Every == "" {
+			if code, raw := with(t, x.env, token, "DELETE", "/api/v0/ons/"+on.ID, ""); code >= 300 {
+				t.Fatalf("%d %s", code, raw)
+			}
+		}
+	}
+	if code, raw := with(t, x.env, token, "DELETE", "/api/v0/keys/"+maker.ID, ""); code != http.StatusNoContent {
+		t.Fatalf("%d %s", code, raw)
+	}
+	want("keyless", "schedule key_ended", "event key_ended")
+	want("withdrawn", "event withdrawn")
+	want("lives")
+	x.loop(t)
+	x.restart(t, nil)
+	want("keyless", "schedule key_ended", "event key_ended")
+
+	// One a step's turn added goes with a stop of that run.
+	saveAgent(t, x.env, "POST", "/api/v0/agents", `{"name":"Adder","harness":"claude","access":"subscription","mode":"direct"}`)
+	x.add(t, strings.NewReplacer("gap_scan", "above", "Scout", "Adder").Replace(gapScan))
+	run := x.run(t, token, "above", `{}`)
+	x.added(t, "tok_"+x.theTurn(t, run, "scan").Turn, named("below", hourly), nil)
+	want("below")
+	x.stopRun(t, run)
+	x.loop(t)
+	want("below", "schedule run_stopped")
 }

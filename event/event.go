@@ -628,7 +628,7 @@ type Event struct {
 	Usage        *Usage   `json:"usage,omitempty" doc:"On model.responded: absent when the vendor sent none, never zeros."`
 	LatencyMS    *int64   `json:"latency_ms,omitempty"`
 	Status       int      `json:"status,omitempty" doc:"The HTTP status of the vendor's reply. Absent on a call the agent closed before the vendor replied, as when its turn is stopped."`
-	Error        string   `json:"error,omitempty" doc:"Why it failed or was refused, such as the vendor's own error message. Anything in it shaped like a credential (an API key, a token, a value named as a secret) is replaced by [hidden], as in every field that says why something ended. A credential AgentBus handled (a key or token it sent, got or gave a turn) is replaced by [hidden] in the vendor and tool text of every event too, the conversation included. A file's content and diff in a turn's changes are the person's own and may keep one (SECURITY.md)."`
+	Error        string   `json:"error,omitempty" names:"text" doc:"Why it failed or was refused, such as the vendor's own error message. On an event of an on or an automation, the id of a thing the reader may not read is sent as words, such as: a key you may not read. Anything in it shaped like a credential (an API key, a token, a value named as a secret) is replaced by [hidden], as in every field that says why something ended. A credential AgentBus handled (a key or token it sent, got or gave a turn) is replaced by [hidden] in the vendor and tool text of every event too, the conversation included. A file's content and diff in a turn's changes are the person's own and may keep one (SECURITY.md)."`
 	// ErrorType and RequestID, on a failed model.responded: what the vendor's
 	// error body says beside its message (adapter.Fault). Never a header.
 	ErrorType string `json:"error_type,omitempty" doc:"On a failed model.responded: the vendor's own word for the kind of error, from its error body, such as invalid_request_error. Absent when the body names none, and before 0.7.4."`
@@ -1392,7 +1392,7 @@ type Origin struct {
 	Run        string `json:"run,omitempty" doc:"automation: the run, as GET /api/v0/automations/runs/{id} reads it. result, of a run: the run whose result this is."`
 	Step       string `json:"step,omitempty" doc:"automation: the step of the run that started the turn."`
 	// Title is never recorded: the turn views fill it as they are read.
-	Title string `json:"title,omitempty" names:"automation:Automation,leave" doc:"automation, and result of a run: the automation's title, from its file as the run started with it. Only on GET /api/v0/turns and GET /api/v0/turns/{id}, never in the record. Absent when your key may not read the automation."`
+	Title string `json:"title,omitempty" names:"automation:Automation,leave" doc:"automation, and result of a run: the automation's title, from its file as the run started with it. Only on the turns and the sessions the API answers with (GET /api/v0/turns, GET /api/v0/sessions, and one of either), never in the record. Absent when your key may not read the automation."`
 }
 
 // StepOrigin is the origin of what a step of an automation's run makes: a turn,
@@ -1411,7 +1411,8 @@ func StepOrigin(automation, run, step, session, turn string) *Origin {
 // asked. What a reader may not read makes what holds the field unread too, up to the
 // first field tagged leave, which is left out alone: in an event that is by. api's
 // eventReader asks (api/names.go), and its test holds each field to a tag or to a
-// reason for none.
+// reason for none. The kind text is of words AgentBus wrote: only the ids in them
+// of what a reader may not read give way, to words.
 
 // Automation is what an automation.* event is of: an automation, a run of it,
 // or one step of a run.

@@ -41,6 +41,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -66,6 +67,12 @@ func (e *KeyEnded) Why() string {
 	}
 	return "the key " + e.ID + " (" + e.Name + ") has ended"
 }
+
+var keyEndedWhy = regexp.MustCompile(`the key (key_[0-9a-f]{16}) \(.*\) has ended`)
+
+// KeyEndedByID is why with the key's id alone where it holds a KeyEnded.Why: for a
+// text kept for others, who may not read the key.
+func KeyEndedByID(why string) string { return keyEndedWhy.ReplaceAllString(why, "$1 has ended") }
 
 // endedWhy is why err, an ErrTreeRevoked, refused work, in words fit for the
 // person: it names the key that ended.
@@ -277,7 +284,7 @@ func (q *Queue) onMayStart(team string, maker Maker, spec Spec) (string, error) 
 		name = string(spec.AgentID)
 	}
 	if d := policy.Decide(chain, policy.Ask{Action: "startTurn", On: policy.Named(policy.Agent, name)}); !d.Allow {
-		return "the policy refuses startTurn: " + d.Rule, nil
+		return "the policy refuses startTurn: " + d.Why(), nil
 	}
 	return "", nil
 }

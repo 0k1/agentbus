@@ -259,6 +259,7 @@ func TestWatchQueriesUseTheirIndexes(t *testing.T) {
 			"ons_watched", []any{DefaultTeam, "s", OnTurnCompleted}},
 		{`SELECT id FROM ons WHERE team = ? AND held IS NOT NULL AND off IS NULL AND subject = '' AND filter IS NOT NULL ORDER BY created, id`,
 			"ons_held", []any{DefaultTeam}},
+		{automationOnsSQL, "ons_automation", []any{DefaultTeam, `["am_1"]`}},
 	} {
 		var plan string
 		rows, err := q.db.Query("EXPLAIN QUERY PLAN "+c.sql, c.args...)

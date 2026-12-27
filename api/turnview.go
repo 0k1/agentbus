@@ -251,7 +251,7 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	out.Turns = kept
-	if err := errors.Join(a.withMachines(out.Turns), a.withTitles(c, out.Turns)); err != nil {
+	if err := errors.Join(a.withMachines(out.Turns), a.withTitles(c, originsOf(out.Turns))); err != nil {
 		a.internal(w)
 		return
 	}
@@ -295,27 +295,33 @@ func (a *API) withMachines(turns []Turn) error {
 	return nil
 }
 
-// withTitles fills the title of the automation each turn's origin names, by its
-// run, in one read, as c may read it.
-func (a *API) withTitles(c *caller, turns []Turn) error {
+// withTitles fills the title of the automation each origin names, by its run, in one
+// read, as c may read it. Each is copied first: what was read may be kept.
+func (a *API) withTitles(c *caller, origins []**event.Origin) error {
 	var runs []string
-	for _, t := range turns {
-		if t.Origin != nil && t.Origin.Run != "" {
-			runs = append(runs, t.Origin.Run)
-		}
+	origins = slices.DeleteFunc(origins, func(o **event.Origin) bool { return *o == nil || (*o).Run == "" })
+	for _, o := range origins {
+		runs = append(runs, (*o).Run)
 	}
 	titles, err := a.cfg.Store.RunTitles(runs)
 	if err != nil {
 		return err
 	}
 	see := a.seenBy(c)
-	for _, t := range turns {
-		if t.Origin != nil && t.Origin.Run != "" {
-			t.Origin.Title = titles[t.Origin.Run]
-			see.shows(t.Origin, "getTurn")
-		}
+	for _, o := range origins {
+		told := **o
+		told.Title = titles[told.Run]
+		see.shows(&told, "getTurn")
+		*o = &told
 	}
 	return nil
+}
+
+func originsOf(turns []Turn) (out []**event.Origin) {
+	for i := range turns {
+		out = append(out, &turns[i].Origin)
+	}
+	return out
 }
 
 // neverStarted is the jobs whose turn ended before it started, such as a
@@ -365,7 +371,7 @@ func (a *API) getTurn(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	one := []Turn{t}
-	if err := errors.Join(a.withMachines(one), a.withTitles(callerOf(r), one)); err != nil {
+	if err := errors.Join(a.withMachines(one), a.withTitles(callerOf(r), originsOf(one))); err != nil {
 		a.internal(w)
 		return
 	}
@@ -534,7 +540,7 @@ type SessionCopy struct {
 }
 
 // GET /api/v0/sessions/<id>
-func (a *API) getSession(w http.ResponseWriter, _ *http.Request, id string) {
+func (a *API) getSession(w http.ResponseWriter, r *http.Request, id string) {
 	// The one door: resolve the session to its workspace and answer 404 for an id
 	// the record knows no session by, so a workspace id cannot masquerade as a
 	// session and be shown with its copy.
@@ -593,5 +599,9 @@ func (a *API) getSession(w http.ResponseWriter, _ *http.Request, id string) {
 		return
 	}
 	out.Session.State, out.Session.Runner = states[id], runners[rec.Scratch]
+	if err := a.withTitles(callerOf(r), []**event.Origin{&out.Session.Origin}); err != nil {
+		a.internal(w)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }

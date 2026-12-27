@@ -601,6 +601,10 @@ func addColumns(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS ons_timers ON ons(team, due) WHERE due IS NOT NULL AND off IS NULL`); err != nil {
 		return fmt.Errorf("queue: index timers: %w", err)
 	}
+	// The ons of an automation, those that ended too (AutomationOns).
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS ons_automation ON ons(team, json_extract(action, '$.automation')) WHERE action IS NOT NULL`); err != nil {
+		return fmt.Errorf("queue: index ons by automation: %w", err)
+	}
 	// The live ons that deliver into a session, by that session: a held
 	// result's check (waits) walks the session's asked work through them.
 	// Through ons_live it read every live on for each session it walked, so

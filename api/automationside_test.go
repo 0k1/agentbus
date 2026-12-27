@@ -657,7 +657,7 @@ func TestWhereARunReports(t *testing.T) {
 		t.Fatalf("narrow: %d %s", code, raw)
 	}
 	end(later)
-	refused(later, to.Session, "the policy refuses startTurn")
+	refused(later, to.Session, "the policy refuses startTurn: "+narrow.ID+" forbids it")
 	if code, raw := start(narrow.Key, to.Session); code != http.StatusForbidden || !strings.Contains(raw, "startTurn") {
 		t.Errorf("a key that may not: %d %s", code, raw)
 	}

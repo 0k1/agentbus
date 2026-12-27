@@ -590,6 +590,13 @@ func notAllowed(w http.ResponseWriter, allow string) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
+	if holdsView(reflect.TypeOf(v)) {
+		status, v = http.StatusInternalServerError, Error{Error: "this answer holds a view that was not asked for its reader"}
+	}
+	encodeJSON(w, status, v)
+}
+
+func encodeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
@@ -809,6 +816,14 @@ func (a *API) sessions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	snap.Sessions = kept
+	origins := make([]**event.Origin, len(kept))
+	for i := range kept {
+		origins[i] = &kept[i].Origin
+	}
+	if err := a.withTitles(c, origins); err != nil {
+		a.internal(w)
+		return
+	}
 	writeJSON(w, http.StatusOK, snap)
 }
 

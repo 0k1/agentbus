@@ -588,7 +588,7 @@ func (r *reactor) end(st *runState, s packages.AutomationStep, of event.Automati
 		state = queue.TurnFailed
 	}
 	_, err := r.a.cfg.Store.AppendOnce(event.Event{ID: stepEndedID(st.id(), s.ID), Kind: event.AutomationStepEnded, Time: r.a.cfg.Now().UTC(),
-		State: state, Error: why, Automation: &of})
+		State: state, Error: queue.KeyEndedByID(why), Automation: &of})
 	return err
 }
 
@@ -661,7 +661,7 @@ func (r *reactor) answer(ctx context.Context, st *runState, s packages.Automatio
 			why = refusalText(code, text)
 			own = !strings.HasSuffix(why, runOver)
 			if kept != "" {
-				why = "in the session " + kept + ", which keep_session goes on in: " + why
+				why = "in the session that keep_session goes on in: " + why
 			}
 		}
 	}
@@ -926,7 +926,7 @@ func (a *API) runCaller(of *event.Automation) (c *caller, why string, err error)
 	if err != nil {
 		return nil, "", err
 	}
-	c = &caller{Grant: run.KeyGrant(a.grantOwner(), k.ID, k.Name, k.Chain), limits: noLimits{}}
+	c = &caller{Grant: run.KeyGrant(a.grantOwner(), k.ID, k.Name, k.Chain), limits: noLimits{}, called: "This run"}
 	if of.Turn != "" {
 		j, err := a.cfg.Queue.JobByTurn(queue.DefaultTeam, of.Turn)
 		if err != nil {
@@ -1091,7 +1091,7 @@ func (r *reactor) delivered(of *event.Automation) error {
 			return err
 		}
 	}
-	_, err = r.a.cfg.Store.AppendOnce(event.Event{ID: "evt_aw_" + of.Run, Kind: event.AutomationRunDelivered, Time: r.a.cfg.Now().UTC(), Error: why,
+	_, err = r.a.cfg.Store.AppendOnce(event.Event{ID: "evt_aw_" + of.Run, Kind: event.AutomationRunDelivered, Time: r.a.cfg.Now().UTC(), Error: queue.KeyEndedByID(why),
 		Automation: &event.Automation{ID: of.ID, Name: of.Name, Run: of.Run}})
 	return err
 }
