@@ -17,11 +17,13 @@ The basic direction. Not a dated plan. Each issue sits in a milestone, so you ca
 
 ## Now: simpler, one release at a time
 
-- **0.7.6, schedules and programs:** agents that start on a timer, and ready-made workflows you can install.
-- **0.7.7, agents work in your folders directly:** Copy and Apply are retired.
-- **0.7.8, work runs anywhere:** agents in containers, each turn sent to a machine that has what it needs, and sessions
+- **0.7.6, tools and automations:** tools are packages anyone can add, and an automation runs steps in order, on a
+  timer, after an event or when asked.
+- **0.7.7, integrations:** your own notes, and a map of research papers, that any agent can search and read.
+- **0.7.8, agents work in your folders directly:** Copy and Apply are retired.
+- **0.7.9, work runs anywhere:** agents in containers, each turn sent to a machine that has what it needs, and sessions
   that move to another machine.
-- **0.7.9, folders by rule:** choose which folders each agent may read, write or not see at all.
+- **0.7.10, folders by rule:** choose which folders each agent may read, write or not see at all.
 
 ## Then
 
