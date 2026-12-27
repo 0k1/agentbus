@@ -115,6 +115,12 @@ leaves the box: model calls, tools, delivery.
 24. **If a design can't be said in a few lines, it isn't understood yet.**
     Simplify it before building. A design that needs long explanations is
     usually mixing two things that should be designed apart.
+30. **Until 1.0, AgentBus carries no data-migration code.** An upgrade that
+    changes stored data ships a one-time script outside the core (like
+    `upgrade073`, `upgrade074`), run once as part of the upgrade. The core reads
+    only the current shape, with no fallbacks. Upgrades and restarts need no
+    special handling: running turns survive a restart of `up` (its runner is a
+    process of its own since 0.6.7).
 25. **Each document has one reader.** The README is for the person: what
     AgentBus does for them and how to start, in the fewest true words.
     `llms.txt` is for an agent, inside a turn or outside with a key. The API description
