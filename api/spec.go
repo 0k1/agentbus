@@ -238,6 +238,12 @@ var constraints = map[string]func(*openapi3.Schema){
 		noWith := &openapi3.SchemaRef{Value: &openapi3.Schema{Required: []string{"with"}}}
 		s.AnyOf = openapi3.SchemaRefs{{Value: &openapi3.Schema{Required: whole, Not: noWith}}, {Value: &openapi3.Schema{Required: []string{"from"}}}}
 	},
+	// A tool of one's own, whole, or from alone.
+	"NewTool": func(s *openapi3.Schema) {
+		closed(s)
+		own := []string{"name", "description", "inputs", "run"}
+		s.OneOf = openapi3.SchemaRefs{{Value: &openapi3.Schema{Required: own}}, {Value: &openapi3.Schema{Required: []string{"from"}}}}
+	},
 	"NewAgent.with": func(s *openapi3.Schema) {
 		s.Type = &openapi3.Types{"object"}
 		s.Format, s.Items = "", nil

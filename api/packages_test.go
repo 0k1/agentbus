@@ -63,7 +63,7 @@ func TestPackagesListAndRead(t *testing.T) {
 	e := newJobsEnv(t)
 	withPackages(t, e)
 	var list PackageList
-	if code := readJSON(t, e, "/api/v0/packages", &list); code != 200 || len(list.Packages) != 7 || list.Packages[2].Kind != "integration" || list.Packages[3].Kind != "policy" {
+	if code := readJSON(t, e, "/api/v0/packages", &list); code != 200 || len(list.Packages) != 3 || list.Packages[2].Kind != "integration" {
 		t.Fatalf("list: %d %+v", code, list)
 	}
 	lead := list.Packages[0]
@@ -98,9 +98,10 @@ func TestPackagesListAndRead(t *testing.T) {
 	}
 }
 
-// A service with no packages (a source build not packed) lists none.
-func TestPackagesNoneUnpacked(t *testing.T) {
+// A service with no packages lists none.
+func TestPackagesNone(t *testing.T) {
 	e := newJobsEnv(t)
+	e.api.cfg.Packages = nil
 	var list PackageList
 	if code := readJSON(t, e, "/api/v0/packages", &list); code != 200 || list.Packages == nil || len(list.Packages) != 0 {
 		t.Fatalf("list: %d %+v", code, list)
@@ -156,7 +157,7 @@ func TestPackagesCheck(t *testing.T) {
 	}
 	// Nothing was stored: the list is as it was.
 	var list PackageList
-	if readJSON(t, e, "/api/v0/packages", &list); len(list.Packages) != 7 {
+	if readJSON(t, e, "/api/v0/packages", &list); len(list.Packages) != 3 {
 		t.Fatalf("the check stored something: %+v", list)
 	}
 }
@@ -344,8 +345,7 @@ func TestOpenAPIAgentFromBody(t *testing.T) {
 }
 
 // POST /api/v0/packages/check takes kind policy (refused before 0.7.3), and
-// the presets are listed in a build with none of the
-// registry's packages; a policy that names an unknown action is
+// a policy that names an unknown action is
 // taken with a warning.
 func TestPackagesPolicyKind(t *testing.T) {
 	e := newJobsEnv(t)
@@ -373,20 +373,5 @@ func TestPackagesPolicyKind(t *testing.T) {
 	}
 	if c := check(strings.Replace(doc, `"action":"read"`, `"on":"Agent::x"`, 1)); c.Valid || c.Field != "spec.allow[0].action" {
 		t.Fatalf("a line with no action: %+v", c)
-	}
-	var list PackageList
-	if code := readJSON(t, e, "/api/v0/packages?kind=policy", &list); code != 200 {
-		t.Fatalf("kind=policy: %d", code)
-	}
-	var names []string
-	for _, p := range list.Packages {
-		names = append(names, p.Package+":"+p.Source)
-	}
-	if got := strings.Join(names, " "); got != "builder:framework organiser:framework poster:framework read_only:framework" {
-		t.Fatalf("the policies listed: %s", got)
-	}
-	var p packages.Package
-	if code := readJSON(t, e, "/api/v0/packages/policy/read_only", &p); code != 200 || p.Kind != "policy" || p.Spec["forbid"] == nil {
-		t.Fatalf("read_only: %d %+v", code, p)
 	}
 }

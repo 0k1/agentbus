@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/staysup/agentbus/api"
 	"github.com/staysup/agentbus/packages"
 )
 
@@ -13,8 +14,8 @@ import (
 const packagesUsage = "usage: agentbus packages check [--strict] FILE...   (each a package file in the registry's layout, such as agents/founder.yaml)"
 
 // runPackages is agentbus packages: today only check, which runs the one
-// package check (packages.CheckFile) on each file, as the API and the
-// built-ins' loader do. The registry repository's CI runs it on every pull
+// package check (packages.CheckFile, and api.CheckTool for a tool's call) on
+// each file, as the API and the built-ins' loader do. The registry repository's CI runs it on every pull
 // request. It needs no data folder and no running service. A line that matches
 // nothing in this build is a warning; with --strict, as a release packs, it is
 // refused, so a release shows no line that it does not apply.
@@ -47,6 +48,11 @@ func runPackages(args []string, stdout, stderr io.Writer) int {
 		p, err := packages.CheckFile(name, data)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
+			failed++
+			continue
+		}
+		if bad := api.CheckTool(p); bad != nil {
+			fmt.Fprintf(stderr, "%s: %v\n", name, bad)
 			failed++
 			continue
 		}

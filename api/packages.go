@@ -22,12 +22,12 @@ type PackageList struct {
 // PackageFacts is one package as the list sends it: facts only. The whole
 // package is read from GET /api/v0/packages/{kind}/{id}.
 type PackageFacts struct {
-	Kind    string        `json:"kind" doc:"Its kind: agent, integration or policy."`
+	Kind    string        `json:"kind" doc:"Its kind: agent, integration, policy or tool."`
 	Package string        `json:"package" doc:"Its name, unique within its kind."`
 	Title   string        `json:"title" doc:"What a person calls it, such as Founder."`
 	Summary string        `json:"summary" doc:"The first line of its description."`
 	Version int           `json:"version" doc:"Its version: a whole number from 1."`
-	Source  string        `json:"source" doc:"Where it comes from: builtin (from the registry repository, bundled into this release) or framework (a policy preset every build carries)."`
+	Source  string        `json:"source" doc:"Where it comes from: builtin (from the registry repository, bundled into this build)."`
 	Uses    []string      `json:"uses,omitempty" doc:"Other things it expects, each as kind/name, such as program/start_agent."`
 	Needs   *PackageNeeds `json:"needs,omitempty" doc:"What it needs, each with how to meet it and whether it is met now, and an agent's policy lines. None has to be met to add it. Absent: it needs nothing."`
 }
@@ -48,7 +48,7 @@ type PackageFrom struct {
 
 const (
 	noPackage    = "no such package"
-	badPkgKind   = "kind must be agent, integration, policy or program"
+	badPkgKind   = "kind must be agent, integration, policy, tool or program"
 	badPkgListed = "the query takes kind only"
 )
 
@@ -109,7 +109,14 @@ func (a *API) checkPackage(w http.ResponseWriter, r *http.Request) {
 	// It stores nothing, but as every call but a GET it answers only a
 	// caller whose key is still live once the call is in.
 	var p packages.Package
-	live := a.withLive(r, func() error { p, err = packages.Parse(data); return nil })
+	live := a.withLive(r, func() error {
+		if p, err = packages.Parse(data); err == nil {
+			if bad := checkToolPackage(a.routes, p); bad != nil {
+				err = bad
+			}
+		}
+		return nil
+	})
 	if writeRevoked(w, live) {
 		return
 	}

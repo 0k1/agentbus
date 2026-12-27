@@ -52,7 +52,7 @@ func newJobsEnvAt(t *testing.T, now func() time.Time) *env {
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
 	a, err := New(Config{Store: st, Keys: keysIn(q, token), Port: port, BaseURL: "http://127.0.0.1:" + port, Jobs: js,
-		Queue: q, TurnWait: 50 * time.Millisecond})
+		Queue: q, TurnWait: 50 * time.Millisecond, Packages: builtIns(t)})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -34,13 +34,13 @@ import (
 )
 
 // defaultApps are the apps AgentBus ships, expressed as data like any custom
-// app (his call, 2026-11-19: core holds no app-specific code). ask_agent and
-// review_turn were special core paths until B15; now they are two registry
-// records with an Arazzo workflow. A person may remove or replace either, as any
+// app (his call, 2026-11-19: core holds no app-specific code). ask_agent is no
+// longer one: it is a tool package (packagetool.go). A person may remove or
+// replace any, as any
 // default. They are built in code, but checkApp validates them at New so an
 // edit to a route they step through cannot leave a default app unservable.
 func defaultApps() []toolreg.Tool {
-	return []toolreg.Tool{askAgentApp(), startAgentApp(), reviewTurnApp(), runCommandApp(), updateFilesApp()}
+	return []toolreg.Tool{startAgentApp(), reviewTurnApp(), runCommandApp(), updateFilesApp()}
 }
 
 // startAgentApp is start_agent: start an agent in a fresh copy of the
@@ -248,77 +248,6 @@ func reviewTurnApp() toolreg.Tool {
 const reviewDirect = "AgentBus keeps no record of its changes and gives you no diff. " +
 	"The changes are already in the folder you run in, so find them there yourself. "
 
-// askAgentApp is ask_agent: open a session, which reports its turns' ends to
-// the asking session because the asking turn opened it (reportToOpener,
-// on.go), then start a turn on another agent in it. Two steps over the public
-// API, as data. With session it continues that session instead (his call,
-// 2026-12-10): one message to it, the same path as the person's messages
-// and steers, so the asked agent keeps its copy and its earlier work.
-func askAgentApp() toolreg.Tool {
-	return toolreg.Tool{
-		Name: "ask_agent",
-		Description: "Ask a saved AgentBus agent (from GET /api/v0/agents, any vendor) to do work. " +
-			"It starts a new session on that agent, in the place your turn runs in: the same folder, copy or, with no folder, scratch. " +
-			"When the agent's mode is narrower than your workspace's, it runs instead in a new workspace of its own mode, made for you: " +
-			"a copy agent asked from a direct workspace gets a copy of the same folder, which holds your work. " +
-			"Either way the agent sees your work as it was when you asked, and its writes stay in its own workspace. " +
-			"The reply names that workspace; its copy is put away once a turn of it ends with nothing left to apply. " +
-			askedTimeLimit + "timeout_minutes sets another. " +
-			"The reply names the new turn, session, workspace and message (the id of your ask) at once. Its result comes back to your session as a later turn, once, when the asked work is done: if the agent asks for a review or runs a command, you hear its last turn after it has read those, not each step. Do not wait or poll for it. " +
-			"report every sends you each of its turns instead; report none sends nothing, and you read its session through read_api. " +
-			"This is not your harness's own subagent: it is recorded, and can be another vendor. " +
-			"Its result names your ask's message id in origin.reply_to, so you can tell which ask it answers. " +
-			"To follow up, name the session the reply gave you (session): your message goes to that session, on the same agent, in the same workspace with its earlier work. " +
-			"If its agent is idle the message is its next turn; if it is working, the message is offered to its running turn as a note (steer offered, state pending) and runs as no turn of its own, and you hear back as before. " +
-			"The reply then names no workspace: the session keeps its own. " +
-			"You may continue a session your session opened, or one below it; any other is refused. Without session, each ask is a new session.",
-		Inputs: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"agent":  map[string]any{"type": "string", "description": "The saved agent to ask: its id (not its name or harness), from GET /api/v0/agents."},
-				"prompt": map[string]any{"type": "string", "description": "What to ask it to do."},
-				"report": map[string]any{"type": "string", "enum": []any{"done", "every", "none"},
-					"description": "Optional. When you hear back: done (the default), once when its work is done; every, after each of its turns; none, never. Only for a new session: a session you continue reports as it was opened to."},
-				"session":         map[string]any{"type": "string", "description": "Optional. A session to continue, from an earlier ask's reply: one your session opened, or one below it. Its agent must be the one named in agent. Omit for a new session."},
-				"timeout_minutes": turnMinutesInput("Optional. The most minutes the turn this ask starts may run, 1 to 240; past it the turn is stopped. Absent: " + strconv.Itoa(queue.AgentTurnMinutes) + ". A turn already running keeps its own limit."),
-			},
-			"required":             []any{"agent", "prompt"},
-			"additionalProperties": false,
-		},
-		Where: toolreg.WhereControl,
-		Run: toolreg.Run{Kind: toolreg.RunApp, App: &toolreg.App{
-			Steps: []toolreg.Step{
-				// Two calls in sequence over the public API (his rules,
-				// 2026-11-21 and 2026-11-27, no shortcuts): create a session in
-				// the asker's workspace, then run a turn in it. A turn token's
-				// createSession takes the workspace from the grant, so the asked
-				// session shares the asker's copy, and registers the on that
-				// delivers each of its turns' replies to the asker, before the
-				// turn, so no reply can be missed; a failed step stops the app
-				// before the turn starts.
-				// The session names the asked agent, so an agent whose mode is
-				// narrower than the asker's workspace opens in a new workspace
-				// of its own mode on the same folders (askedWorkspace).
-				// With session, the ask continues that session: no new one is
-				// opened (unless), and the message goes to it as any message
-				// does, a next turn or a steer, held to the tree rule
-				// (askChecks, inBranch).
-				{StepID: "session", OperationID: "createSession", Unless: "$inputs.session",
-					RequestBody: map[string]any{"report": "$inputs.report", "agent": "$inputs.agent"},
-					Outputs:     map[string]string{"session": "$response.body#/session", "workspace": "$response.body#/workspace"}},
-				{StepID: "start", OperationID: "startTurn",
-					RequestBody: map[string]any{
-						"session": map[string]any{"if_present": "$inputs.session", "then": "$inputs.session", "else": "$steps.session.outputs.session"},
-						"agent":   "$inputs.agent", "prompt": "$inputs.prompt", "timeout_minutes": "$inputs.timeout_minutes"},
-					Outputs: map[string]string{"turn": "$response.body#/turn", "session": "$response.body#/session", "message": "$response.body#/message",
-						"state": "$response.body#/state", "steer": "$response.body#/steer"}},
-			},
-			Outputs: map[string]string{"turn": "$steps.start.outputs.turn", "session": "$steps.start.outputs.session", "workspace": "$steps.session.outputs.workspace",
-				"message": "$steps.start.outputs.message", "state": "$steps.start.outputs.state", "steer": "$steps.start.outputs.steer"},
-		}},
-	}
-}
-
 // opIndex is the route table by operationId, built at New so an app's step
 // resolves the operation it names without the route table referring to itself.
 func opIndex() map[string]*route {
@@ -503,7 +432,7 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 	return toolResult{Content: []textContent{{"text", string(out)}}}
 }
 
-// validateArgs checks a tool call against the app's input schema: every
+// validateArgs checks a call of an app or a package's tool against its input schema: every
 // argument must be a declared input, and every required input must be present.
 // It is the structural check the serving path does for a route tool
 // (toolRequestFrom), applied to an app before its steps run.
@@ -512,7 +441,7 @@ func validateArgs(inputs, args map[string]any) string {
 	for name, v := range args {
 		prop, ok := props[name]
 		if !ok {
-			return "this app takes no input of that name; tools/list gives its inputs"
+			return "this tool takes no input of that name; tools/list gives its inputs"
 		}
 		// A value of another type than its input declares is refused before
 		// any step runs: a step reads a wrong-typed value as absent, and
@@ -540,17 +469,24 @@ func turnMinutesInput(description string) map[string]any {
 }
 
 // outOfRange refuses a number outside the minimum and maximum its input
-// declares, when it declares both. 0 passes: the API's bodies read it as
+// declares. 0 passes: the API's bodies read it as
 // absent, and so does the step it goes to.
 func outOfRange(name string, prop, v any) string {
 	p, _ := prop.(map[string]any)
 	n, isNum := v.(float64)
 	low, hasLow := number(p["minimum"])
 	high, hasHigh := number(p["maximum"])
-	if !isNum || n == 0 || !hasLow || !hasHigh || (n >= low && n <= high) {
+	if !isNum || n == 0 || ((!hasLow || n >= low) && (!hasHigh || n <= high)) {
 		return ""
 	}
-	return name + " must be from " + strconv.FormatFloat(low, 'f', -1, 64) + " to " + strconv.FormatFloat(high, 'f', -1, 64)
+	text := func(n float64) string { return strconv.FormatFloat(n, 'f', -1, 64) }
+	switch {
+	case !hasHigh:
+		return name + " must be at least " + text(low)
+	case !hasLow:
+		return name + " must be at most " + text(high)
+	}
+	return name + " must be from " + text(low) + " to " + text(high)
 }
 
 // number reads a schema's number: an int in an app written in code, a float64

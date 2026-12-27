@@ -35,7 +35,9 @@ const WhereControl = "control"
 
 // What a tool's run is.
 //
-//   - api: one call on the AgentBus API, run on control.
+//   - api: one call on the AgentBus API, run on control. A tool package's
+//     (From is set) writes its path and its body out, with references to the
+//     inputs (Fields, fill.go).
 //
 //   - app: an Arazzo workflow, several API operations in order, outputs passed
 //     forward (B15). An api tool is the one-step case; an app is the many-step
@@ -93,6 +95,15 @@ type Tool struct {
 	Where string `json:"where" doc:"Where the call runs: control."`
 	// Run is what the call runs.
 	Run Run `json:"run" doc:"What the call runs."`
+	// From is the tool package it was made from. Such a tool is for turns
+	// only, as an app is.
+	From *ToolFrom `json:"from,omitempty" doc:"The tool package it was made from. Absent for any other tool."`
+}
+
+// ToolFrom is the package a tool was made from.
+type ToolFrom struct {
+	Package string `json:"package" doc:"The tool package's name, as GET /api/v0/packages?kind=tool lists it."`
+	Version int    `json:"version" doc:"The version of the package it was made from."`
 }
 
 // Run is what a tool call runs. For an api tool it is one HTTP request on the
@@ -115,6 +126,9 @@ type Run struct {
 	// id and not in Query. False sends no body, as a GET or a bodyless POST
 	// does.
 	Body bool `json:"body,omitempty" doc:"Whether the request carries a JSON body of the inputs that are not the id and not in query."`
+	// Fields is the body a package's call sends, whole, with {inputs.<name>}
+	// where an input goes. Path may hold the same.
+	Fields map[string]any `json:"fields,omitempty" doc:"For a tool made from a package (from): the JSON body its call sends, with {inputs.<name>} where an input goes, as path may hold too. A reference that stands alone keeps the input's type, and an absent optional input leaves its field out."`
 	// App is the workflow an app runs; present only when Kind is app. Its
 	// shape is one Arazzo workflow over AgentBus's own openapi.json.
 	App *App `json:"app,omitempty" doc:"The workflow an app runs: an Arazzo workflow over the AgentBus API. Present only when kind is app."`
@@ -212,6 +226,12 @@ func Check(t *Tool) string {
 	case !objectSchema(t.Inputs):
 		return "inputs must be a JSON Schema object: type object, with properties that are each a schema object, and required a list of its property names"
 	}
+	if t.From != nil && t.Run.Kind != RunAPI {
+		return "a tool package makes one call: its run kind is api"
+	}
+	if t.From == nil && (t.Run.Fields != nil || strings.Contains(t.Run.Path, "{inputs.")) {
+		return "run fields and {inputs.<name>} are a tool package's: add one with from"
+	}
 	var why string
 	switch t.Run.Kind {
 	case RunAPI:
@@ -252,6 +272,12 @@ func checkAPIRun(t *Tool) string {
 	// Every input the run references must be a property, so a call can supply
 	// it and the serving path accepts it: the id and the query inputs.
 	props, _ := t.Inputs["properties"].(map[string]any)
+	if t.From != nil {
+		if t.Run.IDInput != "" || t.Run.OwnSession || len(t.Run.Query) > 0 || t.Run.Body != (t.Run.Fields != nil) {
+			return "a package's call has a method, a path and fields only"
+		}
+		return ""
+	}
 	if t.Run.IDInput != "" {
 		if _, ok := props[t.Run.IDInput]; !ok {
 			return "run id_input must be one of the inputs (a property of inputs)"
