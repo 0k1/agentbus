@@ -25,18 +25,17 @@ import (
 
 // notNamed are the fields that hold an id or a name and have no tag, and why.
 var notNamed = map[string]string{
-	"Automation.ID":       "what the event is about: its guard has asked",
-	"Automation.Name":     "what the event is about: its guard has asked",
-	"Automation.Run":      "what the event is about: its guard has asked",
-	"Automation.On":       "the automation's own schedule or event",
-	"Automation.KeyID":    "the run's own key, session, turn and report_to are shown to who may read the run",
-	"Automation.Session":  "the run's own, or its step's",
-	"Automation.Turn":     "the run's own, or its step's",
-	"Automation.ReportTo": "the run's own",
-	"Automation.Step":     "a step of the run's own file",
-	"Automation.Tool":     "a tool the run's own file names",
-	"On.ID":               "what the event is about: its guard has asked",
-	"On.Subject":          "the one turn or command of an on made before 0.6.8, asked by the session it delivers to",
+	"Automation.ID":      "what the event is about: its guard has asked",
+	"Automation.Name":    "what the event is about: its guard has asked",
+	"Automation.Run":     "what the event is about: its guard has asked",
+	"Automation.On":      "the automation's own schedule or event",
+	"Automation.KeyID":   "the run's own key, session and turn are shown to who may read the run",
+	"Automation.Session": "the run's own, or its step's",
+	"Automation.Turn":    "the run's own, or its step's",
+	"Automation.Step":    "a step of the run's own file",
+	"Automation.Tool":    "a tool the run's own file names",
+	"On.ID":              "what the event is about: its guard has asked",
+	"On.Subject":         "the one turn or command of an on made before 0.6.8, asked by the session it delivers to",
 
 	"OnView.ID":     "what the view is about",
 	"OnView.Turn":   "the one turn or command of an on made before 0.6.8, asked by the session it delivers to",
@@ -46,10 +45,9 @@ var notNamed = map[string]string{
 	"RunFacts.ID":         "what the view is about: its route has asked",
 	"RunFacts.Automation": "what the view is about: its route has asked",
 	"RunFacts.FailedStep": "a step of the run's own file",
-	"RunView.Key":         "the run's own key, session, turn and report_to are shown to who may read the run",
+	"RunView.Key":         "the run's own key, session and turn are shown to who may read the run",
 	"RunView.Session":     "the run's own",
 	"RunView.Turn":        "the run's own",
-	"RunView.ReportTo":    "the run's own",
 	"RunStep.ID":          "a step of the run's own file",
 	"RunStep.Uses":        "a tool the run's own file names",
 	"RunStep.Turn":        "the step's own turn: its result is shown beside it",
@@ -59,7 +57,7 @@ var notNamed = map[string]string{
 	"AutomationFacts.On":   "the automation's own file",
 	"AutomationView.ID":    "what the view is about: its route has asked",
 	"AutomationView.File":  "the automation's own file",
-	"AutomationView.Key":   "the automation's own key",
+	"AutomationView.Key":   "the key it belongs to: who may read it is told whose it is",
 }
 
 // wordsOnly are the fields, by their JSON names, in which AgentBus puts no id and no
@@ -492,9 +490,9 @@ func TestATurnsOriginSaysTheTitle(t *testing.T) {
 	w := x.session(t, "Writer")
 	x.finish(t, turnJob(t, x.env, w.Turn), "ready", "")
 	x.loop(t)
-	x.added(t, token, strings.Replace(gapScan, "steps:", "report_to: "+w.Session+"\nsteps:", 1), nil)
+	x.added(t, token, gapScan, nil)
 	x.delivers()
-	run := x.run(t, token, "gap_scan", `{}`)
+	run := x.run(t, "tok_"+w.Turn, "gap_scan", `{}`)
 	step := x.theTurn(t, run, "scan")
 	x.ends(t, run, "scan", "", "the model said no")
 	x.loop(t)
@@ -727,9 +725,8 @@ func TestAReasonIsForItsStarterAndTheKeysReaders(t *testing.T) {
 		}
 	}
 
-	// A start that was skipped, and a timer's.
+	// A timer's start that was skipped.
 	parent := makeKeyAs(t, x.env, token, "parent")
-	x.added(t, parent.Key, strings.NewReplacer("gap_scan", "due", "steps:", "report_to: "+to.Session+"\nsteps:").Replace(startedBy(gapScan, hourly)), nil)
 	timer := x.made(t, parent.Key, `{"every":"1h","key":"parent","turn":{"agent":"Writer","prompt":"hi"}}`).ID
 	narrow(parent.ID, "1", `{"action":"startTurn","on":"Agent::Writer"}`)
 	x.goes(t, time.Hour)
@@ -740,7 +737,7 @@ func TestAReasonIsForItsStarterAndTheKeysReaders(t *testing.T) {
 		if json.Unmarshal([]byte(raw), &ons) != nil {
 			t.Fatal(raw)
 		}
-		texts := map[string]string{"the list": x.facts(t, bearer, "due").Skipped.Error}
+		texts := map[string]string{}
 		for _, on := range ons.Ons {
 			if on.Skipped != nil {
 				texts["on "+on.ID] = on.Skipped.Error
@@ -750,7 +747,7 @@ func TestAReasonIsForItsStarterAndTheKeysReaders(t *testing.T) {
 		for _, e := range ofKind(evs, event.OnSkipped) {
 			texts["event of "+e.On.ID] = e.Error
 		}
-		if len(texts) != 5 || texts["on "+timer] == "" {
+		if len(texts) != 2 || texts["on "+timer] == "" {
 			t.Errorf("told in %v", texts)
 		}
 		for at, text := range texts {
@@ -790,8 +787,8 @@ func TestAReasonIsForItsStarterAndTheKeysReaders(t *testing.T) {
 			t.Errorf("sent as\n%+v, want\n%+v", told[j], want)
 		}
 	}
-	if n != 7 {
-		t.Errorf("%d events have an error, want 7", n)
+	if n != 6 {
+		t.Errorf("%d events have an error, want 6", n)
 	}
 }
 

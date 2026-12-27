@@ -138,7 +138,7 @@ func TestOpenRunsBelowAreTheEvents(t *testing.T) {
 	}
 	put := func(kind event.Kind, run, of string, above ...string) {
 		t.Helper()
-		if _, err := s.AppendOnce(event.Event{ID: string(kind) + run, Kind: kind, Time: time.Now(), Automation: &event.Automation{ID: of, Run: run, Runs: above, ReportTo: "s_1"}}); err != nil {
+		if _, err := s.AppendOnce(event.Event{ID: string(kind) + run, Kind: kind, Time: time.Now(), Automation: &event.Automation{ID: of, Run: run, Runs: above, Turn: "t_1"}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -173,7 +173,7 @@ func TestOpenRunsBelowAreTheEvents(t *testing.T) {
 				t.Errorf("%q: below %s are %v, want %v", spoil, above, got, want)
 			}
 		}
-		// No turn started it, and its result is still to be delivered.
+		// Its result is still to be delivered.
 		if evs, err := s.RunsToDeliver(0, 10); err != nil || len(evs) != 1 || evs[0].Automation.Run != "ar_4" {
 			t.Errorf("%q: to deliver %+v %v", spoil, evs, err)
 		}

@@ -215,9 +215,9 @@ func (x *autoEnv) finish(t *testing.T, j queue.Job, reply, why string) {
 		if got.ID == j.ID {
 			x.replies[j.Turn] = reply
 			if why != "" {
-				res := queue.Result{Error: why, ErrorAuthor: event.ErrorTurn}
+				res := queue.Result{Error: why, ErrorOf: json.RawMessage(`{"author":"turn"}`)}
 				if x.unsigned {
-					res.ErrorAuthor = ""
+					res.ErrorOf = nil
 				}
 				b, _ := json.Marshal(res)
 				f.Status, f.Result = queue.Failed, b
@@ -465,7 +465,7 @@ func TestAStepAsksWithTheRunsKey(t *testing.T) {
 		t.Fatalf("revoke: %d %s", code, raw)
 	}
 	x.finish(t, x.theTurn(t, runs[1], "scan"), "a reply", "")
-	if v := x.want(t, runs[1], "failed", "completed", "failed"); !strings.Contains(v.Error, stepKeyEnded) || len(x.stepJobs(t, runs[1], "file")) != 0 {
+	if v := x.want(t, runs[1], "canceled", "completed", "waiting"); !strings.Contains(v.Error, stepKeyEnded) || len(x.stepJobs(t, runs[1], "file")) != 0 {
 		t.Errorf("revoked: %+v", v)
 	}
 }
@@ -738,10 +738,10 @@ func TestAStopWhileATurnWorks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	who, why, err := x.api.stepCaller(st, st.steps[0].def)
+	who, err := x.api.stepCaller(st, st.steps[0].def)
 	c, bad := x.api.callOf(st, st.steps[0].def)
-	if err != nil || why != "" || bad != "" {
-		t.Fatal(err, why, bad)
+	if err != nil || bad != "" {
+		t.Fatal(err, bad)
 	}
 	with(t, x.env, token, "POST", "/api/v0/automations/runs/"+run+"/stop", "")
 	if code, text := x.api.serveCall(context.Background(), who, c); code != http.StatusConflict || !strings.Contains(text, runOver) {
@@ -877,9 +877,7 @@ func TestAutomationsRefused(t *testing.T) {
 		{"no field of an event", strings.Replace(swap("  call: {}", "  event: {event: turn.completed, filter: {agent: Scout}}"), "Scan the record.", "Scan {event.reply}", 1), "steps[0].with.prompt", "no reply"},
 		{"an agent an input names, on a schedule", strings.Replace(swap("  call: {}", "  schedule: {every: 1h}"), "agent: Scout", "agent: \"{inputs.repo}\"", 1), "steps[0].with", "write it out"},
 		{"an agent an event names", strings.Replace(swap("  call: {}", "  event: {event: turn.completed, filter: {agent: Scout}}"), "agent: Scout\n", "agent: \"{event.agent}\"\n", 1), "steps[0].with", "write it out"},
-		{"report_to of a step", swap("steps:", "report_to: \"{steps.scan.session}\"\nsteps:"), "report_to", "reads step scan"},
-		{"report_to of no input", swap("steps:", "report_to: \"{inputs.nope}\"\nsteps:"), "report_to", "names input nope"},
-		{"report_to no text", swap("steps:", "report_to: 7\nsteps:"), "report_to", "a session's id"},
+		{"report_to", swap("steps:", "report_to: s_1\nsteps:"), "report_to", "is not a field"},
 		{"a field a step has not", swap("  - id: file", "  - id: file\n    retry: 3"), "steps[1].retry", "is not a field of a step"},
 		{"needs no list", swap("  - id: file", "  - id: file\n    needs: scan"), "steps[1].needs", "a list of step ids"},
 		{"needs that name no step", swap("  - id: file", "  - id: file\n    needs: [scan, skan]"), "steps[1].needs[1]", "skan is no step"},

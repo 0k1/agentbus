@@ -51,8 +51,7 @@ type AutomationPlan struct {
 	Agents       []PlanNeed        `json:"agents,omitempty" doc:"The agents it needs. One that is not there stops no add: the step that asks it fails."`
 	Integrations []PlanNeed        `json:"integrations,omitempty" doc:"The integrations it needs. One that is not there stops no add: a step that uses its tool fails."`
 	Key          string            `json:"key,omitempty" doc:"With which key its steps act."`
-	Lines        *policy.Spec      `json:"lines,omitempty" doc:"When a schedule or an event starts it: the lines of the key made for it as it is added. Shown also when not valid because your key does not hold one."`
-	ReportTo     string            `json:"report_to,omitempty" doc:"The session a run's result goes to, as the file writes it. Absent: that of the turn that starts the run."`
+	Lines        *policy.Spec      `json:"lines,omitempty" doc:"When a schedule or an event starts it: what its steps and its schedule or event ask of your key, which must allow each. Shown also when not valid because your key refuses one."`
 }
 
 // PlanNeed is one thing an automation needs.
@@ -80,13 +79,13 @@ type OwnStarts struct {
 	Due     *time.Time `json:"due,omitempty" doc:"When its schedule is next due, in UTC. Absent without a schedule, once that ended (ended_starts), and when your key may not read its ons (listOns)."`
 	Skipped *OnSkip    `json:"skipped,omitempty" doc:"The last start its schedule or its event skipped, and why. Absent once that one has started a run since or has ended, and when your key may not read its ons."`
 	// Ended is told to whoever may read the automation: its file says what starts it.
-	Ended []EndedStart `json:"ended_starts,omitempty" doc:"What its file says starts it by itself and no longer does: its schedule, its event or both. Nothing starts them again: remove the automation and add it again. Absent while all of them live, and for one that only a call starts."`
+	Ended []EndedStart `json:"ended_starts,omitempty" doc:"What its file says starts it and no longer does: its schedule, its event, or, with its key, all of them, a call too. Nothing starts them again: remove the automation and add it again. Absent while all of them live."`
 }
 
-// EndedStart is a schedule or an event that starts an automation no more.
+// EndedStart is what starts an automation no more.
 type EndedStart struct {
-	Start  string     `json:"start" doc:"schedule or event."`
-	Reason string     `json:"reason,omitempty" doc:"Why: key_ended (the key it asks with, or one above it, was revoked), withdrawn (its on was removed) or run_stopped (a run it was added below was stopped). Absent when that is not known."`
+	Start  string     `json:"start" doc:"schedule, event, or call: once its key has ended nothing starts it."`
+	Reason string     `json:"reason,omitempty" doc:"Why: key_ended (the key it belongs to, or one above it, was revoked), withdrawn (its on was removed) or run_stopped (a run it was added below was stopped). Absent when that is not known."`
 	Ended  *time.Time `json:"ended,omitempty" doc:"When, in UTC. Absent when that is not known."`
 }
 
@@ -118,6 +117,9 @@ func startsOf(see *eventReader, m automation, ons []queue.AutomationOn) (out Own
 			out.Skipped, at = v.Skipped, on.Skipped.At
 		}
 	}
+	if m.file.On.Call != nil && see.a.keyEnded(m.KeyID) {
+		out.Ended = append(out.Ended, EndedStart{Start: byCall, Reason: queue.OnKeyEnded})
+	}
 	for start, has := range map[string]bool{bySchedule: m.file.On.Schedule != nil, byEvent: m.file.On.Event != nil} {
 		switch on := of[start]; {
 		case !has:
@@ -129,6 +131,11 @@ func startsOf(see *eventReader, m automation, ons []queue.AutomationOn) (out Own
 	}
 	slices.SortFunc(out.Ended, func(x, y EndedStart) int { return strings.Compare(y.Start, x.Start) })
 	return out
+}
+
+// keyEnded says key, or one above it, has ended.
+func (a *API) keyEnded(key string) bool {
+	return errors.Is(a.cfg.Queue.Live(queue.DefaultTeam, key), queue.ErrTreeRevoked)
 }
 
 // automationView is m whole, as c may read it.
@@ -156,7 +163,7 @@ type AutomationView struct {
 	Added  time.Time        `json:"added"`
 	File   packages.Package `json:"package" doc:"Its file, as control reads it."`
 	With   json.RawMessage  `json:"with,omitempty" doc:"The inputs given as it was added."`
-	Key    string           `json:"key,omitempty" doc:"When a schedule or an event starts it: the id of its own key, which those runs ask with. GET /api/v0/keys/{id} shows its lines."`
+	Key    string           `json:"key,omitempty" doc:"The id of the key it belongs to, which added it. A run its schedule or its event starts acts with that key, and the automation ends with it."`
 	OwnStarts
 }
 
@@ -165,7 +172,7 @@ const (
 	noAutomation    = "no such automation; GET /api/v0/automations lists them"
 	automationTaken = "an automation of that name is there already; remove it first (DELETE /api/v0/automations/{name}), or give this one another package name"
 	callerKeyWords  = "Its steps act with the key of whoever starts the run: the API key, or the key of the agent whose turn does."
-	ownKeyWords     = "A run its schedule or its event starts acts with a key of its own, made below yours as it is added, with these lines."
+	ownKeyWords     = "A run its schedule or its event starts acts with your key, as that key is when each step starts. Your key must allow these lines."
 )
 
 // automation is one automation as the record holds it.
@@ -255,14 +262,17 @@ func (a *API) addAutomation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, bad.Error())
 		return
 	}
-	add := policy.Ask{Action: "addAutomation", On: policy.Named(policy.Automation, p.Package)}
-	if !c.decideAsk(a, w, add) {
+	if !c.decide(a, w, "addAutomation", policy.Named(policy.Automation, p.Package)) {
 		return
 	}
 	var own ownStart
 	if p.On.ByItself() {
 		var ok bool
 		if own, ok = a.ownStartOf(w, c, p, vals); !ok {
+			return
+		}
+		if ask, d, no := own.refused(c); no {
+			a.refuse(w, c, ask, d)
 			return
 		}
 	}
@@ -274,7 +284,7 @@ func (a *API) addAutomation(w http.ResponseWriter, r *http.Request) {
 	sum := sha256.Sum256(file)
 	id := queue.NewID("am_")
 	e := event.Event{ID: automationAddedID(id), Kind: event.AutomationAdded, Time: a.cfg.Now().UTC(), By: jobs.EventBy(c.actor()),
-		Automation: &event.Automation{ID: id, Name: p.Package, Version: p.Version, Digest: hex.EncodeToString(sum[:]), File: file}}
+		Automation: &event.Automation{ID: id, Name: p.Package, KeyID: ownKey(c), Version: p.Version, Digest: hex.EncodeToString(sum[:]), File: file}}
 	if len(body.With) > 0 {
 		if e.Automation.With, err = json.Marshal(body.With); err != nil {
 			a.internal(w)
@@ -287,39 +297,22 @@ func (a *API) addAutomation(w http.ResponseWriter, r *http.Request) {
 	}
 	// The queue's one writer is the lock: two adds of one name, an add and a
 	// removal, or a removal and a run's start are never side by side.
-	record := func(key string) error {
+	record := func() error {
 		if _, there, err := a.liveAutomation(p.Package); err != nil {
 			return err
 		} else if there {
 			return errAutomationTaken
 		}
-		e.Automation.KeyID = key
 		_, err := a.cfg.Store.AppendOnce(e)
 		return err
 	}
-	if p.On.ByItself() {
-		by, _ := json.Marshal(e.By)
-		n := queue.NewAutomation{ID: id, Name: p.Package, Ref: c.ref(), Maker: c.maker(), By: by, Spec: own.spec, Needs: own.needs, Event: own.filter, From: a.cfg.Store.Last()}
-		if s := p.On.Schedule; s != nil {
-			n.Timer = &queue.Timer{Every: s.Every, Cron: s.Cron, Timezone: s.Timezone}
-		}
-		if err = a.cfg.Queue.AddAutomation(queue.DefaultTeam, n, record); err == nil {
-			_ = a.recordKeys() // what cannot be written now is still due
-		}
-	} else {
-		err = a.withLive(r, func() error { return record("") })
+	n := queue.NewAutomation{ID: id, Name: p.Package, Ref: c.ref(), Maker: c.maker(), Key: e.Automation.KeyID, Event: own.filter, From: a.cfg.Store.Last()}
+	if s := p.On.Schedule; s != nil {
+		n.Timer = &queue.Timer{Every: s.Every, Cron: s.Cron, Timezone: s.Timezone}
 	}
-	var gap *policy.Gap
-	var no *queue.NotAllowed
-	switch {
-	case errors.As(err, &gap):
-		a.refuse(w, c, add, policy.Decision{Rule: gap.Error()})
-	case errors.As(err, &no):
-		a.refuse(w, c, no.Ask, no.Decision)
+	switch err = a.cfg.Queue.AddAutomation(queue.DefaultTeam, n, record); {
 	case errors.Is(err, errAutomationTaken):
 		writeError(w, http.StatusConflict, automationTaken)
-	case errors.Is(err, queue.ErrTooManyKeys):
-		writeError(w, http.StatusConflict, "there are too many keys, and this automation needs one of its own: revoke one first")
 	case a.writeKeyEnded(w, r, err):
 	case err != nil:
 		a.internal(w)
@@ -426,7 +419,7 @@ func (a *API) getAutomation(w http.ResponseWriter, r *http.Request, name string)
 }
 
 // endAutomation is the whole removal of the automation of, as its add recorded
-// it, asked by ref, a key or a turn, or "" for control: its ons and its key end,
+// it, asked by ref, a key or a turn, or "" for control: its ons end,
 // the record holds that it is removed, and its open runs end stopped, all in one
 // hold of the queue's lock, with the queue's commit last; then what is below those
 // runs is stopped. No run of it starts once the record holds its removal.
@@ -435,12 +428,8 @@ func (a *API) getAutomation(w http.ResponseWriter, r *http.Request, name string)
 // way an automation is removed: the reactor does it again from the record for each
 // removal (reactor.removed), and one that control stopped in is finished so.
 func (a *API) endAutomation(of *event.Automation, ref, why string, by *event.By) error {
-	actor, err := json.Marshal(by)
-	if err != nil {
-		return err
-	}
 	var ended []string
-	err = a.cfg.Queue.EndAutomation(queue.DefaultTeam, of.ID, of.KeyID, ref, actor, func() error {
+	err := a.cfg.Queue.EndAutomation(queue.DefaultTeam, of.ID, ref, func() error {
 		if _, err := a.cfg.Store.AppendOnce(event.Event{ID: automationRemovedID(of.ID), Kind: event.AutomationRemoved, Time: a.cfg.Now().UTC(), By: by, Error: why, ErrorOf: because(event.WhyStopped, why).author(),
 			Automation: &event.Automation{ID: of.ID, Name: of.Name}}); err != nil {
 			return err
@@ -465,9 +454,6 @@ func (a *API) endAutomation(of *event.Automation, ref, why string, by *event.By)
 	}
 	if err != nil {
 		return err
-	}
-	if of.KeyID != "" {
-		a.keyUse.forget(of.KeyID)
 	}
 	for _, run := range ended {
 		_ = a.cfg.Queue.StopRun(queue.DefaultTeam, run) // the reactor does it again from the run's end
@@ -499,7 +485,6 @@ func (a *API) removeAutomation(w http.ResponseWriter, r *http.Request, name stri
 	case err != nil:
 		a.internal(w)
 	default:
-		_ = a.recordKeys() // what cannot be written now is still due
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -862,7 +847,7 @@ func (a *API) automationPlan(who *caller, p packages.Package, vals map[string]an
 	if bad != nil {
 		return AutomationPlan{Field: bad.Field, Error: bad.Error()}
 	}
-	out := AutomationPlan{Valid: true, Name: p.Package, Key: callerKeyWords, ReportTo: p.ReportTo}
+	out := AutomationPlan{Valid: true, Name: p.Package, Key: callerKeyWords}
 	if p.On.ByItself() {
 		if out.Key = ownKeyWords; p.On.Call != nil {
 			out.Key += " " + callerKeyWords
@@ -870,15 +855,11 @@ func (a *API) automationPlan(who *caller, p packages.Package, vals map[string]an
 		// As the add would decide it, but for what only the add writes.
 		w := &answer{header: http.Header{}}
 		own, ok := a.ownStartOf(w, who, p, vals)
-		out.Lines = &own.shown
+		out.Lines = &own.lines
 		if !ok {
 			why, err := w.refusal()
 			if err != nil {
 				why = "it could not be checked now; ask again"
-			}
-			var no Error
-			if _ = json.Unmarshal(w.body.Bytes(), &no); no.Rule != "" {
-				return AutomationPlan{Field: "lines", Error: refusedLine(no)}
 			}
 			field, _, named := strings.Cut(why, ": ")
 			if !named || strings.Contains(field, " ") {
@@ -886,10 +867,9 @@ func (a *API) automationPlan(who *caller, p packages.Package, vals map[string]an
 			}
 			return AutomationPlan{Field: field, Error: why}
 		}
-		if gap := policy.Covered(who.Chain, own.spec); gap != nil {
-			out.Valid, out.Field, out.Error = false, "lines."+gap.Field, "your key does not hold a line its own key needs: "+own.tell(gap.Error())
-		} else if no := queue.NeedsRefused(who.Chain, own.needs); no != nil {
-			out.Valid, out.Field, out.Error = false, "lines", own.tell(refusedLine(a.refusalOf(who, no.Ask, no.Decision)))
+		if ask, d, no := own.refused(who); no {
+			why := a.refusalOf(who, ask, d)
+			out.Valid, out.Field, out.Error = false, "lines", own.tell(why.Error+" It must allow "+policy.Rule{Action: ask.Action, On: ask.On}.String()+". The line: "+why.Rule)
 		}
 	}
 	see := a.seenBy(who)
@@ -943,9 +923,6 @@ func (a *API) automationPlan(who *caller, p packages.Package, vals map[string]an
 	}
 	return out
 }
-
-// refusedLine is a refusal by the policy, as a plan tells it.
-func refusedLine(no Error) string { return no.Error + " The line: " + no.Rule }
 
 // cutRunes is the first n characters of s, with … when more were there.
 func cutRunes(s string, n int) string {

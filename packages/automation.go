@@ -103,9 +103,6 @@ func automationOf(p *Package, m map[string]any) *Refusal {
 	if r := stepsOf(p, m); r != nil {
 		return r
 	}
-	if r := reportToOf(p, m); r != nil {
-		return r
-	}
 	v, there := m["outputs"]
 	if !there {
 		return nil
@@ -124,29 +121,6 @@ func automationOf(p *Package, m map[string]any) *Refusal {
 	}
 	p.Outputs = outs
 	return checkRefs(*p, outs, "outputs", nil)
-}
-
-// reportToOf reads report_to: a session's id, or inputs that make one. It is
-// known when the run starts, so it reads no step.
-func reportToOf(p *Package, m map[string]any) *Refusal {
-	const how = "must be a session's id, or an input that holds one, such as \"{inputs.session}\"; leave it out for the session whose turn starts the run"
-	v, there := m["report_to"]
-	if !there {
-		return nil
-	}
-	if p.ReportTo, _ = v.(string); strings.TrimSpace(p.ReportTo) == "" {
-		return refuse("report_to", how)
-	}
-	refs, _, _ := toolreg.FileRefs(p.ReportTo)
-	for _, ref := range refs {
-		if ref.Step != "" {
-			return refuse("report_to", "reads step %s, and it is needed as the run starts; it %s", ref.Step, how)
-		}
-		if ref.Event {
-			return refuse("report_to", "reads the event, and the key of the automation must be allowed the session as it is added; it %s", how)
-		}
-	}
-	return checkRefs(*p, p.ReportTo, "report_to", nil)
 }
 
 func onOf(p *Package, m map[string]any) *Refusal {

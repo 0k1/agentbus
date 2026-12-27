@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/staysup/agentbus/policy"
 )
 
 // runRig is a queue whose runs are stopped by the test's word.
@@ -133,7 +131,7 @@ func TestAResultBelowAStoppedRunIsRefused(t *testing.T) {
 	x.q.ReadReplyWith(func(session, turn string) (string, error) { return "the answer", nil })
 	step := x.step("ar_1", "one")
 	x.stopped["ar_1"] = true
-	why, err := x.q.DeliverRun(DefaultTeam, RunResult{Automation: "b", Run: "ar_2", To: step.Session, Maker: Maker{Session: step.Session, Turn: step.Turn}, Prompt: "p"}, nil, nil)
+	why, err := x.q.DeliverRun(DefaultTeam, RunResult{Automation: "b", Run: "ar_2", Maker: Maker{Session: step.Session, Turn: step.Turn}, Prompt: "p"}, nil, nil)
 	if err != nil || !strings.Contains(why, "was stopped") {
 		t.Errorf("delivered: %q %v", why, err)
 	}
@@ -218,29 +216,5 @@ func TestStopReadsUseTheirIndexes(t *testing.T) {
 		if !strings.Contains(strings.Join(plan, "|"), c.want) || slices.ContainsFunc(plan, func(d string) bool { return strings.HasPrefix(d, "SCAN") }) {
 			t.Errorf("%s: %q", c.query, plan)
 		}
-	}
-}
-
-// An add asks the policy of the maker's key as it is in the write, whatever was
-// read before it, and one refused makes nothing.
-func TestAnAddAsksThePolicyInItsWrite(t *testing.T) {
-	x := newTimerRig(t)
-	ask := policy.Ask{Action: "startTurn", On: "Agent::Writer"}
-	add := func() (wrote bool, err error) {
-		err = x.q.AddAutomation(DefaultTeam, NewAutomation{ID: "am_1", Name: "a", Ref: x.key, Maker: Maker{Key: x.key}, Needs: []policy.Ask{ask},
-			Spec: policy.Spec{Allow: []policy.Rule{{Action: "startTurn", On: "Agent::Writer"}}}, Timer: &Timer{Every: "1h"}},
-			func(string) error { wrote = true; return errNotFired })
-		return wrote, err
-	}
-	if wrote, err := add(); !wrote || !errors.Is(err, errNotFired) {
-		t.Fatalf("allowed: wrote %v, %v", wrote, err)
-	}
-	if _, err := x.q.db.Exec(`UPDATE api_keys SET policy = '{"forbid":[{"action":"startTurn","on":"Agent::Writer"}]}' WHERE id = ?`, x.key); err != nil {
-		t.Fatal(err)
-	}
-	wrote, err := add()
-	var no *NotAllowed
-	if wrote || !errors.As(err, &no) || no.Ask != ask || no.Decision.Rule != x.key+" forbid startTurn on Agent::Writer" {
-		t.Errorf("wrote %v, %v", wrote, err)
 	}
 }

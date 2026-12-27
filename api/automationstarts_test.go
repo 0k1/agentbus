@@ -43,7 +43,6 @@ needs:
 on:
   schedule: {cron: "0 6 * * *", timezone: Europe/Belgrade}
   call: {}
-report_to: "{inputs.session}"
 steps:
   - id: scan
     uses: ask_agent
@@ -82,7 +81,6 @@ needs:
 on:
   schedule: {cron: "0 7 * * *", timezone: Europe/Belgrade}
   call: {}
-report_to: "{inputs.session}"
 steps:
   - id: draft
     uses: ask_agent
@@ -128,7 +126,6 @@ needs:
 on:
   schedule: {cron: "30 7 * * *", timezone: Europe/Belgrade}
   call: {}
-report_to: "{inputs.session}"
 steps:
   - id: open
     uses: gh/list_pull_requests
@@ -250,18 +247,20 @@ func startedBy(file, when string) string {
 }
 
 // The three files whole, on their schedules, two days: each due time starts one
-// run, in the zone's time, with the inputs given as it was added and a key of its
-// own; its steps ask in the sessions the inputs name; and the result goes to the session named.
+// run, in the zone's time, with the inputs given as it was added and the key of the
+// agent whose turn added it; its steps ask in the sessions the inputs name; and the
+// result goes to the session it was added from.
 func TestTheThreeAutomationsRunOnASchedule(t *testing.T) {
 	t.Parallel()
 	x, _ := newSideEnv(t)
 	saveAgent(t, x.env, "POST", "/api/v0/agents", `{"name":"Reviewer","harness":"claude","access":"subscription","mode":"copy"}`)
-	to := x.session(t, "Writer")
-	scout, writer, steward := x.opened(t, token, "Scout"), x.opened(t, token, "Writer"), x.opened(t, token, "Steward")
+	to := x.adder(t)
+	bearer := "tok_" + to.Turn
+	scout, writer, steward := x.opened(t, bearer, "Scout"), x.opened(t, bearer, "Writer"), x.opened(t, bearer, "Steward")
 	keys := map[string]string{
-		"gap_scan":        x.added(t, token, gapScanWhole, map[string]any{"session": to.Session, "scout": scout}).Key,
-		"reddit_hn_watch": x.added(t, token, redditWatch, map[string]any{"session": to.Session, "writer": writer, "voice": "voice"}).Key,
-		"daily_prs_mail":  x.added(t, token, dailyWhole, map[string]any{"session": to.Session, "steward": steward, "writer": writer, "voice": "voice"}).Key,
+		"gap_scan":        x.added(t, bearer, gapScanWhole, map[string]any{"session": to.Session, "scout": scout}).Key,
+		"reddit_hn_watch": x.added(t, bearer, redditWatch, map[string]any{"session": to.Session, "writer": writer, "voice": "voice"}).Key,
+		"daily_prs_mail":  x.added(t, bearer, dailyWhole, map[string]any{"session": to.Session, "steward": steward, "writer": writer, "voice": "voice"}).Key,
 	}
 	for day := range 2 {
 		for _, c := range []struct {
@@ -276,7 +275,7 @@ func TestTheThreeAutomationsRunOnASchedule(t *testing.T) {
 		} {
 			x.goes(t, c.after)
 			r := x.nRuns(t, c.name, day+1)[day]
-			if r.Trigger != "schedule" || r.Key != keys[c.name] || r.Key == "" || r.Turn != "" || r.Due == nil || !r.Due.Equal(x.at) || r.ReportTo != to.Session {
+			if r.Trigger != "schedule" || r.Key != keys[c.name] || r.Key != agentKeyID(t, x.env, agentIDOf(t, x.env, "Adder")) || r.Turn != to.Turn || r.Due == nil || !r.Due.Equal(x.at) {
 				t.Fatalf("%s: %+v", c.name, r)
 			}
 			for _, s := range c.steps {
@@ -423,15 +422,15 @@ func TestAutomationsThatFollowEachOtherStop(t *testing.T) {
 	}
 }
 
-// An automation that reports to the session it watches does not start for the
+// An automation that watches the session it was added from does not start for the
 // turn that hears it, nor for what that turn asks for.
 func TestAReportStartsNoCircle(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
 	x.delivers()
-	to := x.session(t, "Writer")
-	file := strings.Replace(follows("look", "Scout", "{session: \"{inputs.to}\"}"), "needs:", "inputs: {type: object, properties: {to: {type: string}}, required: [to]}\nreport_to: \"{inputs.to}\"\nneeds:", 1)
-	x.added(t, token, file, map[string]any{"to": to.Session})
+	to := x.adder(t)
+	file := strings.Replace(follows("look", "Scout", "{session: \"{inputs.to}\"}"), "needs:", "inputs: {type: object, properties: {to: {type: string}}, required: [to]}\nneeds:", 1)
+	x.added(t, "tok_"+to.Turn, file, map[string]any{"to": to.Session})
 	x.finish(t, turnJob(t, x.env, to.Turn), "hello", "")
 	x.loop(t)
 	run := x.nRuns(t, "look", 1)[0]
@@ -472,95 +471,204 @@ func TestATurnThatGoesOnStartsOneRun(t *testing.T) {
 	x.nRuns(t, "look", 1)
 }
 
-// The key has the lines the steps need and no more, the plan shows them, and an
-// add by a key that lacks one is refused and makes nothing.
-func TestAnAutomationsOwnKey(t *testing.T) {
+// An automation belongs to the key that adds it, and no key is made: the plan shows
+// what its steps ask of that one, and an add by a key that refuses one of them is
+// refused and makes nothing.
+func TestAnAutomationBelongsToTheKeyThatAddsIt(t *testing.T) {
 	t.Parallel()
 	x, _ := newSideEnv(t)
-	to := x.session(t, "Writer")
-	inputs := map[string]any{"session": to.Session, "steward": to.Session, "writer": to.Session, "voice": "v"}
-	want := `{"allow":[{"action":"startTurn","on":"Agent::Steward"},{"action":"startTurn","on":"Agent::Writer"},{"action":"use","on":"Integration::gh"}],` +
-		`"forbid":[{"action":"write","on":"Integration::gh"},{"action":"delete","on":"Integration::gh"},{"action":"send","on":"Integration::gh"}]}`
-	lines := []string{`{"action":"permissions"}`, `{"action":"checkAutomation"}`, `{"action":"getSession"}`, `{"action":"getAgent"}`, `{"action":"registerOn"}`, `{"action":"startTurn","on":"Agent::Steward"}`, `{"action":"startTurn","on":"Agent::Writer"}`, `{"action":"use","on":"Integration::gh"}`, `{"action":"getIntegration"}`}
+	inputs := map[string]any{"session": "s", "steward": "s_1", "writer": "s_1", "voice": "v"}
+	const want = `{"allow":[{"action":"read","on":"Integration::gh"},{"action":"startTurn","on":"Agent::Steward"},{"action":"startTurn","on":"Agent::Writer"},{"action":"registerOn"}]}`
+	lines := []string{`{"action":"permissions"}`, `{"action":"checkAutomation"}`, `{"action":"getAgent"}`, `{"action":"registerOn"}`, `{"action":"startTurn","on":"Agent::Steward"}`, `{"action":"startTurn","on":"Agent::Writer"}`, `{"action":"read","on":"Integration::gh"}`, `{"action":"getIntegration"}`}
 	count := func() (int, int) {
 		l, _ := listKeysAs(t, x.env, token)
 		return len(l.Keys), len(x.list(t))
 	}
 	for i, lacks := range []string{"", "registerOn", "Agent::Steward", "Agent::Writer", "Integration::gh"} {
 		held := slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return lacks != "" && strings.Contains(l, lacks) })
-		maker := madeWith(t, x, `{"allow":[`+strings.Join(held, ",")+`]}`)
+		maker := makeKeyWith(t, x, token, `{"allow":[`+strings.Join(held, ",")+`]}`)
 		keys, ons := count()
-		code, raw := x.addWith(t, maker, dailyWhole, inputs, true)
+		code, raw := x.addWith(t, maker.Key, dailyWhole, inputs, true)
 		var plan AutomationPlan
-		if code != 200 || json.Unmarshal([]byte(raw), &plan) != nil || plan.Valid != (i == 0) {
+		if code != 200 || json.Unmarshal([]byte(raw), &plan) != nil || plan.Valid != (i == 0) || !strings.Contains(plan.Error, lacks) {
 			t.Errorf("without %q, dry: %d %s", lacks, code, raw)
 		}
-		if i == 0 {
-			if got, _ := json.Marshal(plan.Lines); string(got) != want {
-				t.Errorf("the lines: %s", got)
-			}
+		if got, _ := json.Marshal(plan.Lines); string(got) != want {
+			t.Errorf("the lines: %s", got)
 		}
-		code, raw = x.addWith(t, maker, dailyWhole, inputs, false)
+		code, raw = x.addWith(t, maker.Key, dailyWhole, inputs, false)
 		nowKeys, nowOns := count()
 		if i > 0 {
-			var e Error
-			_ = json.Unmarshal([]byte(raw), &e)
 			if code != http.StatusForbidden || !strings.Contains(raw, lacks) || nowKeys != keys || nowOns != ons {
 				t.Errorf("without %q: %d %s, %d keys more, %d ons", lacks, code, raw, nowKeys-keys, nowOns-ons)
 			}
 			continue
 		}
 		var v AutomationView
-		if code != http.StatusCreated || json.Unmarshal([]byte(raw), &v) != nil || nowKeys != keys+1 || nowOns != ons+1 {
-			t.Fatalf("%d %s", code, raw)
+		if code != http.StatusCreated || json.Unmarshal([]byte(raw), &v) != nil || nowKeys != keys || nowOns != ons+1 || v.Key != maker.ID {
+			t.Fatalf("%d keys more, %d ons: %d %s", nowKeys-keys, nowOns-ons, code, raw)
 		}
-		k, err := x.q.Key(queue.DefaultTeam, v.Key)
-		if got, _ := json.Marshal(k.Policy); err != nil || string(got) != want || k.Name != "automation daily_prs_mail" {
-			t.Errorf("the key: %+v %s %v", k, got, err)
-		}
-		if d := policy.Decide(k.Chain, useOf("gh", "tool:send")); d.Allow {
-			t.Error("it may send")
-		}
+		// Another of the same key's: removing one leaves it and the key alone.
+		other := x.added(t, maker.Key, follows("other", "Writer", "{agent: Steward}"), nil)
 		if code, raw := with(t, x.env, token, "DELETE", "/api/v0/automations/daily_prs_mail", ""); code != http.StatusNoContent {
 			t.Fatalf("%d %s", code, raw)
 		}
-		if nowKeys, nowOns = count(); nowKeys != keys || nowOns != ons {
-			t.Errorf("a removal leaves %d keys, %d ons", nowKeys-keys, nowOns-ons)
+		if nowKeys, nowOns = count(); nowKeys != keys || nowOns != ons+1 || x.facts(t, token, "other").Ended != nil || other.Key != maker.ID {
+			t.Errorf("a removal leaves %d keys, %d ons, and %+v", nowKeys-keys, nowOns-ons, other)
+		}
+		if _, err := x.q.Key(queue.DefaultTeam, maker.ID); err != nil {
+			t.Errorf("the key went with it: %v", err)
+		}
+		if code, raw := with(t, x.env, token, "DELETE", "/api/v0/automations/other", ""); code != http.StatusNoContent {
+			t.Fatalf("%d %s", code, raw)
 		}
 	}
-	if _, raw := x.addWith(t, token, dailyWhole, map[string]any{"session": to.Session, "steward": "s", "writer": "s"}, false); !strings.Contains(raw, "with: voice") {
+	// The root key's own.
+	if v := x.added(t, token, dailyWhole, inputs); v.Key != x.keyID(t) {
+		t.Errorf("the root key's: %+v", v)
+	}
+	if _, raw := x.addWith(t, token, dailyWhole, map[string]any{"session": "s", "steward": "s", "writer": "s"}, false); !strings.Contains(raw, "with: voice") {
 		t.Errorf("a required input left out: %s", raw)
 	}
 }
 
-// The key of who added it ends between two runs: the schedule and the event end
-// with it, the record says why, and nothing runs.
-func TestAnAutomationEndsWithItsMakersKey(t *testing.T) {
+// makeKeyWith is a key below maker with lines of its own.
+func makeKeyWith(t *testing.T, x *autoEnv, maker, lines string) MadeKey {
+	t.Helper()
+	code, raw := with(t, x.env, maker, "POST", "/api/v0/keys", `{"name":"`+queue.NewID("k")+`","policy":`+lines+`}`)
+	var m MadeKey
+	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &m) != nil {
+		t.Fatalf("make a key: %d %s", code, raw)
+	}
+	return m
+}
+
+// The key as it is when a step starts is what the step asks with: one narrowed after
+// the add refuses the step, by its line, and the next run too.
+func TestAStepAsksWithTheAddersKeyAsItIsNow(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
-	maker := makeKeyAs(t, x.env, token, "maker")
-	v := x.added(t, maker.Key, startedBy(gapScan, hourly+"\n  event: {event: turn.completed, filter: {agent: Writer}}"), nil)
+	maker := makeKeyWith(t, x, token, `{}`)
+	x.added(t, maker.Key, startedBy(gapScan, hourly), nil)
 	x.goes(t, time.Hour)
-	run := x.nRuns(t, "gap_scan", 1)[0]
-	if code, raw := with(t, x.env, token, "DELETE", "/api/v0/keys/"+maker.ID, ""); code != http.StatusNoContent {
-		t.Fatalf("%d %s", code, raw)
+	run := x.nRuns(t, "gap_scan", 1)[0].ID
+	if code, raw := with(t, x.env, token, "PATCH", "/api/v0/keys/"+maker.ID, `{"version":1,"policy":{"forbid":[{"action":"startTurn","on":"Agent::Steward"}]}}`); code != http.StatusOK {
+		t.Fatalf("narrow: %d %s", code, raw)
 	}
-	x.ends(t, run.ID, "scan", "read", "")
-	if r := x.view(t, run.ID); r.State != "failed" || !strings.Contains(r.Error, stepKeyEnded) {
-		t.Errorf("the run under way: %+v", r)
+	x.ends(t, run, "scan", "read", "")
+	if v := x.want(t, run, "failed", "completed", "failed"); !strings.Contains(v.Steps[1].Error, maker.ID+" forbids it") {
+		t.Errorf("%+v", v.Steps[1])
 	}
-	x.finish(t, turnJob(t, x.env, x.session(t, "Writer").Turn), "hi", "")
 	x.goes(t, time.Hour)
-	x.nRuns(t, "gap_scan", 1)
-	why := 0
-	for _, e := range kindEvents(t, x.env, event.OnRemoved) {
-		if e.On.Automation == "gap_scan" && e.On.Reason == queue.OnKeyEnded {
-			why++
+	x.want(t, x.nRuns(t, "gap_scan", 2)[1].ID, "working", "working", "waiting")
+}
+
+// A key that ends stops its automations and those of the keys below it: what starts
+// them ends, a call too, and each open run of theirs, or that acts with such a key, is
+// stopped with all below it, also when control stops before the reactor hears of it.
+// The answer for the key said so before. Nothing of another key's is touched.
+func TestAKeysEndStopsItsAutomations(t *testing.T) {
+	t.Parallel()
+	for _, ends := range []string{"its own", "the one above", "its own, cut short"} {
+		x := newAutoEnv(t)
+		above := makeKeyWith(t, x, token, `{}`)
+		maker := makeKeyWith(t, x, above.Key, `{}`)
+		on := hourly + "\n  event: {event: turn.completed, filter: {agent: Writer}}\n  call: {}"
+		x.added(t, maker.Key, startedBy(gapScan, on), nil)
+		x.added(t, token, strings.Replace(gapScan, "gap_scan", "others", 1), nil)
+		x.goes(t, time.Hour)
+		waits := x.nRuns(t, "gap_scan", 1)[0].ID // its step's turn waits for a runner
+		second := x.run(t, token, "gap_scan", `{}`)
+		x.ends(t, second, "scan", "read", "") // between two steps
+		theirs, stays := x.run(t, maker.Key, "others", `{}`), x.run(t, token, "others", `{}`)
+		below := x.asks(t, x.theTurn(t, waits, "scan").Turn, "Writer").Turn
+		stopped := []string{x.theTurn(t, waits, "scan").Turn, below, x.theTurn(t, second, "file").Turn, x.theTurn(t, theirs, "scan").Turn}
+
+		id := maker.ID
+		if ends == "the one above" {
+			id = above.ID
+		}
+		made := func() (m KeyMade) {
+			if code, raw := with(t, x.env, token, "GET", "/api/v0/keys/"+id+"/made", ""); code != 200 || json.Unmarshal([]byte(raw), &m) != nil {
+				t.Fatalf("%d %s", code, raw)
+			}
+			return m
+		}
+		if m := made(); !slices.Equal(m.Ends.Automations, []string{"gap_scan"}) || len(m.Ends.Ons) != 2 || slices.ContainsFunc(m.GoesOn.Turns, func(o OpenTurn) bool { return slices.Contains(stopped, o.ID) }) {
+			t.Errorf("%s: before its end: %+v", ends, m)
+		}
+		if ends == "its own, cut short" {
+			if _, err := x.q.RevokeKey(queue.DefaultTeam, id, x.at); err != nil {
+				t.Fatal(err)
+			}
+			x.restart(t, nil)
+		} else if code, raw := with(t, x.env, token, "DELETE", "/api/v0/keys/"+id, ""); code != http.StatusNoContent {
+			t.Fatalf("%d %s", code, raw)
+		}
+		x.loop(t)
+		for _, run := range []string{waits, second, theirs} {
+			if v := x.view(t, run); v.State != "canceled" || v.Error != stepKeyEnded {
+				t.Errorf("%s: a run of %s: %s, %q", ends, v.Automation, v.State, v.Error)
+			}
+		}
+		open := x.openTurns(t)
+		if slices.ContainsFunc(stopped, func(turn string) bool { return slices.Contains(open, turn) }) || x.view(t, stays).State != "working" || !slices.Contains(open, x.theTurn(t, stays, "scan").Turn) {
+			t.Errorf("%s: open are %v, of %v", ends, open, stopped)
+		}
+		x.finish(t, turnJob(t, x.env, x.session(t, "Writer").Turn), "hi", "")
+		x.goes(t, time.Hour)
+		if code, raw := with(t, x.env, token, "POST", "/api/v0/automations/gap_scan/runs", `{}`); code != http.StatusConflict || !strings.Contains(raw, ownerEnded) {
+			t.Errorf("%s: a call: %d %s", ends, code, raw)
+		}
+		x.restart(t, nil)
+		x.loop(t)
+		x.nRuns(t, "gap_scan", 2)
+		var starts []string
+		for _, e := range x.facts(t, token, "gap_scan").Ended {
+			starts = append(starts, e.Start+" "+e.Reason)
+		}
+		if !slices.Equal(starts, []string{"schedule key_ended", "event key_ended", "call key_ended"}) {
+			t.Errorf("%s: %v", ends, starts)
+		}
+		if m := made(); len(m.Ends.Automations) != 0 {
+			t.Errorf("%s: after its end: %+v", ends, m.Ends)
 		}
 	}
-	if _, err := x.q.Key(queue.DefaultTeam, v.Key); why != 2 || err == nil {
-		t.Errorf("%d ons ended with the key; the automation's key: %v", why, err)
+}
+
+// An agent's turn adds one, and the agent is later removed: its key ends, and with it
+// the automation and its run. The result is told to nobody, once.
+func TestAnAutomationEndsWithTheAgentThatAddedIt(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	x.delivers()
+	by := x.adder(t)
+	x.added(t, "tok_"+by.Turn, startedBy(gapScan, hourly), nil)
+	x.finish(t, turnJob(t, x.env, by.Turn), "added", "")
+	x.goes(t, time.Hour)
+	run := x.nRuns(t, "gap_scan", 1)[0].ID
+	if code, raw := with(t, x.env, token, "DELETE", "/api/v0/agents/"+string(agentIDOf(t, x.env, "Adder")), ""); code != http.StatusNoContent {
+		t.Fatalf("%d %s", code, raw)
 	}
+	x.loop(t)
+	x.goes(t, time.Hour)
+	x.nRuns(t, "gap_scan", 1)
+	x.again(t)
+	if v := x.view(t, run); v.State != "canceled" || len(x.results(t, run)) != 0 || len(kindEvents(t, x.env, event.DeliveryRefused)) != 1 {
+		t.Errorf("%+v, refused %+v", v, kindEvents(t, x.env, event.DeliveryRefused))
+	}
+}
+
+// lines are what a dry run of file says it asks of bearer's key.
+func (x *autoEnv) lines(t *testing.T, bearer, file string, inputs map[string]any) string {
+	t.Helper()
+	_, raw := x.addWith(t, bearer, file, inputs, true)
+	var plan AutomationPlan
+	if err := json.Unmarshal([]byte(raw), &plan); err != nil || !plan.Valid {
+		t.Fatalf("dry: %s", raw)
+	}
+	b, _ := json.Marshal(plan.Lines)
+	return string(b)
 }
 
 // opened is a session of agent with no turn, opened as bearer.
@@ -625,13 +733,13 @@ func TestAStepAsksInTheSessionAnInputNames(t *testing.T) {
 	}
 }
 
-// The key of an automation a turn adds may open a session only when a step may:
-// not when each names one by an input. It asks no further than that turn: a
-// session of its own it reaches, another it does not.
-func TestAKeyForANamedSessionOpensNone(t *testing.T) {
+// An automation a turn adds asks to open a session only when a step may: not when
+// each names one by an input. It asks no further than that turn: a session of its own
+// it reaches, another it does not.
+func TestANamedSessionOpensNone(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
-	const scout, open = `{"action":"startTurn","on":"Agent::Scout"}`, `{"action":"createSession"}`
+	const scout, open, on = `{"action":"startTurn","on":"Agent::Scout"}`, `{"action":"createSession"}`, `{"action":"registerOn"}`
 	only := scanIn[:strings.Index(scanIn, "  - id: file")]
 	only = strings.Replace(strings.Replace(only, "[Scout, Steward]", "[Scout]", 1), "gap_scan", "scans", 1)
 	saveAgent(t, x.env, "POST", "/api/v0/agents", `{"name":"Adder","harness":"claude","access":"subscription","mode":"direct"}`)
@@ -641,15 +749,15 @@ func TestAKeyForANamedSessionOpensNone(t *testing.T) {
 		with map[string]any
 		want string
 	}{
-		"own":   {map[string]any{"scout": own}, `{"allow":[` + scout + `]}`},
-		"other": {map[string]any{"scout": other}, `{"allow":[` + scout + `]}`},
-		"none":  {nil, `{"allow":[` + scout + `,` + open + `]}`},
+		"own":   {map[string]any{"scout": own}, `{"allow":[` + scout + `,` + on + `]}`},
+		"other": {map[string]any{"scout": other}, `{"allow":[` + scout + `,` + on + `]}`},
+		"none":  {nil, `{"allow":[` + scout + `,` + open + `,` + on + `]}`},
 	} {
-		v := x.added(t, bearer, strings.Replace(startedBy(only, hourly), "scans", name, 1), c.with)
-		k, err := x.q.Key(queue.DefaultTeam, v.Key)
-		if got, _ := json.Marshal(k.Policy); err != nil || string(got) != c.want {
-			t.Errorf("%s: %s %v, want %s", name, got, err, c.want)
+		file := strings.Replace(startedBy(only, hourly), "scans", name, 1)
+		if got := x.lines(t, bearer, file, c.with); got != c.want {
+			t.Errorf("%s: %s, want %s", name, got, c.want)
 		}
+		x.added(t, bearer, file, c.with)
 	}
 	x.goes(t, time.Hour)
 	if j := x.theTurn(t, x.nRuns(t, "own", 1)[0].ID, "scan"); j.Session != own {
@@ -744,8 +852,8 @@ func TestAStepRunsAnotherAutomation(t *testing.T) {
 	}
 }
 
-// The key of an automation that runs another has the lines of both.
-func TestTheKeyOfBoth(t *testing.T) {
+// An automation that runs another asks what both do.
+func TestThePlanOfBoth(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
 	upper := startedBy(runsAnother("upper", "gap_scan"), hourly)
@@ -753,10 +861,10 @@ func TestTheKeyOfBoth(t *testing.T) {
 		t.Fatalf("%d %s", code, raw)
 	}
 	x.add(t, gapScan)
-	k, err := x.q.Key(queue.DefaultTeam, x.added(t, token, upper, nil).Key)
-	got, _ := json.Marshal(k.Policy)
-	if want := `{"allow":[{"action":"runAutomation","on":"Automation::gap_scan"},{"action":"startTurn","on":"Agent::Scout"},{"action":"startTurn","on":"Agent::Steward"},{"action":"startTurn","on":"Agent::Writer"}]}`; err != nil || string(got) != want {
-		t.Errorf("%s %v", got, err)
+	got := x.lines(t, token, upper, nil)
+	x.added(t, token, upper, nil)
+	if want := `{"allow":[{"action":"runAutomation","on":"Automation::gap_scan"},{"action":"startTurn","on":"Agent::Scout"},{"action":"startTurn","on":"Agent::Steward"},{"action":"startTurn","on":"Agent::Writer"},{"action":"registerOn"}]}`; got != want {
+		t.Error(got)
 	}
 	x.goes(t, time.Hour)
 	low := x.nRuns(t, "gap_scan", 1)[0]
@@ -766,7 +874,7 @@ func TestTheKeyOfBoth(t *testing.T) {
 }
 
 // An event is heard only of a session who added the automation may watch. One a
-// turn added works below that turn's session, by its limits, and tells it nothing.
+// turn added works below that turn's session, by its limits, and tells it alone.
 func TestAnAutomationGivesItsMakerNothing(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
@@ -797,14 +905,13 @@ func TestAnAutomationGivesItsMakerNothing(t *testing.T) {
 	}
 	y.ends(t, r.ID, "scan", "read", "")
 	y.ends(t, r.ID, "file", "filed", "")
-	told := len(kindEvents(t, y.env, event.AutomationRunDelivered)) + len(y.results(t, r.ID))
-	if v := y.view(t, r.ID); v.State != "completed" || told != 0 {
-		t.Errorf("%+v, told %d times", v, told)
+	if got := y.results(t, r.ID); y.view(t, r.ID).State != "completed" || len(got) != 1 || got[0].Session != turn.Session {
+		t.Errorf("told %+v", got)
 	}
 }
 
-// Control stopped as an automation was added, with its record written and its key
-// and ons not: it is removed, and its name is free.
+// Control stopped as an automation was added, with its record written and its
+// ons not: it is removed, and its name is free.
 func TestAnAddCutShortIsMended(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
@@ -989,8 +1096,8 @@ func TestARemovalCutShortIsFinished(t *testing.T) {
 			if slices.Contains(x.openTurns(t), turn) {
 				t.Errorf("cut %d: the turn works on", cuts)
 			}
-			if _, err := x.q.Key(queue.DefaultTeam, upper.Key); err == nil || len(x.list(t)) != 0 {
-				t.Errorf("cut %d: its key works (%v), %d ons", cuts, err == nil, len(x.list(t)))
+			if _, err := x.q.Key(queue.DefaultTeam, upper.Key); err != nil || len(x.list(t)) != 0 {
+				t.Errorf("cut %d: the key it belonged to: %v, %d ons", cuts, err, len(x.list(t)))
 			}
 			gone := kindEvents(t, x.env, event.AutomationRemoved)
 			if len(gone) != 1 || gone[0].By == nil || gone[0].By.KeyID == "" {
@@ -1026,7 +1133,7 @@ func (x *autoEnv) sameWords(t *testing.T, what, bearer string, asks func() []str
 }
 
 // A dry run and the lists tell a key that may read all but one thing what they
-// tell it when that thing is not there: an automation, an agent and a session.
+// tell it when that thing is not there: an automation and an agent.
 func TestWhatMayNotBeReadIsNotThere(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
@@ -1069,7 +1176,7 @@ func TestWhatMayNotBeReadIsNotThere(t *testing.T) {
 		if err := json.Unmarshal([]byte(get(bearer, "/api/v0/keys/"+root+"/made")), &m); err != nil {
 			t.Fatal(err)
 		}
-		b, _ := json.Marshal([]any{m.Ends.Ons, m.GoesOn.Ons})
+		b, _ := json.Marshal([]any{m.Ends.Ons, m.Ends.Automations, m.GoesOn.Ons})
 		return string(b)
 	}
 	if !strings.Contains(get(token, "/api/v0/ons"), `"skipped"`) || !strings.Contains(made(token), "gap_scan") {
@@ -1096,20 +1203,6 @@ func TestWhatMayNotBeReadIsNotThere(t *testing.T) {
 		return []string{dry(blind, asks("scout"), nil), dry(blind, asks(scout), nil), dry(blind, asks("Scout"), nil)}
 	}, remove("/api/v0/agents/"+scout))
 
-	// The session a report goes to, against one that never was.
-	to := x.session(t, "Writer").Session
-	deaf := madeWith(t, x, `{"forbid":[{"action":"getSession","on":"Session::`+to+`"}]}`)
-	reports := startedBy(strings.Replace(strings.Replace(gapScan, "gap_scan", "upper", 1), "steps:", "report_to: \"{inputs.repo}\"\nsteps:", 1), hourly)
-	reports = strings.ReplaceAll(reports, "[Scout, Steward]", "[Writer, Steward]")
-	reports = strings.ReplaceAll(reports, "agent: Scout", "agent: Writer")
-	if got, never := dry(deaf, reports, map[string]any{"repo": to}), dry(deaf, reports, map[string]any{"repo": "s_never"}); got != never || !strings.Contains(got, "no such session") {
-		t.Errorf("a session: %s\nand one that never was: %s", got, never)
-	}
-	// And the same of an automation that a step would run.
-	x.added(t, token, strings.Replace(strings.Replace(reports, "upper", "below", 1), hourly, "  call: {}", 1), map[string]any{"repo": to})
-	if got := dry(deaf, startedBy(runsAnother("upper", "below"), hourly), nil); !strings.Contains(got, "no such session") || strings.Contains(got, to) {
-		t.Errorf("a step's automation that reports there: %s", got)
-	}
 }
 
 // Every event of an on is read by who may read all it refers to, and an on that

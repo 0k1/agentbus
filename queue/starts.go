@@ -6,10 +6,9 @@ package queue
 // is an on over the record's turn.ended (watchon.go), read once for every on
 // there. Both fire here.
 //
-// They are made with the automation and its key, in the write that records it
-// (AddAutomation), and go with it (EndAutomation). The key is made by the key of
-// who adds the automation, so it ends with that one, and its ons with it
-// (endKeyOnsTx).
+// They are made with the automation, in the write that records it
+// (AddAutomation), and go with it (EndAutomation). They ask with the key that
+// added it, and end with that one (endKeyOnsTx).
 //
 // One write fires one: the queue's, which keeps the firing in on_fires and moves
 // a due time, with the start of the run written to control's record last, inside
@@ -25,8 +24,6 @@ import (
 	"errors"
 	"fmt"
 	"time"
-
-	"github.com/staysup/agentbus/policy"
 )
 
 // RunHooks is what the queue asks control for an on whose action is an
@@ -39,8 +36,8 @@ type RunHooks struct {
 	// Fired is the run a firing's key started, "" for none, and whether it has
 	// ended.
 	Fired func(key string) (run string, ended bool, err error)
-	// Watches says the ended turn j is one on's filter names, and one the maker
-	// of its automation may watch.
+	// Watches says the ended turn j is one on's filter names, and one the key it
+	// asks with may watch.
 	Watches func(on On, j Job) (bool, error)
 }
 
@@ -55,18 +52,14 @@ func CheckSchedule(every, cron, zone string, now time.Time) error {
 	return err
 }
 
-// NewAutomation is an automation to add that starts by itself.
+// NewAutomation is an automation to add.
 type NewAutomation struct {
 	ID, Name string
 	// Ref is the key or the turn that adds it, and Maker the same as its ons
-	// name it. By is who it was, as the record's by.
+	// name it. Key is the key it belongs to, which that one acts with.
 	Ref   string
 	Maker Maker
-	By    json.RawMessage
-	// Spec is the lines of its key: what its steps need, and nothing else. Needs
-	// is the same as the policy is asked it as they work.
-	Spec  policy.Spec
-	Needs []policy.Ask
+	Key   string
 	// Timer is its schedule and Event its event's filter; either may be nil.
 	Timer *Timer
 	Event *OnFilter
@@ -74,68 +67,13 @@ type NewAutomation struct {
 	From int64
 }
 
-// NotAllowed: the maker's key refuses Ask, which a step of the automation needs.
-type NotAllowed struct {
-	Ask      policy.Ask
-	Decision policy.Decision
-}
-
-func (e *NotAllowed) Error() string { return "queue: " + e.Decision.Rule }
-
-// NeedsRefused is the first of needs that chain refuses, nil for none. A key's
-// allow lines may cover a line that a forbid of it, or of one above it, takes
-// away: covering says what may be handed down, and this what then works.
-func NeedsRefused(chain []policy.Link, needs []policy.Ask) *NotAllowed {
-	for _, ask := range needs {
-		if d := policy.Decide(chain, ask); !d.Allow {
-			return &NotAllowed{Ask: ask, Decision: d}
-		}
-	}
-	return nil
-}
-
-// maxStartKeyName is what of an automation's name its key's name holds.
-const maxStartKeyName = MaxKeyName - len("automation ")
-
-// AddAutomation makes the key and the ons of n, and has record write the
-// automation, with its key's id, last in the same write: all of it is there, or
-// nothing. A line the maker's key does not cover is a *policy.Gap, and one it
-// refuses, as it is now, a *NotAllowed.
-func (q *Queue) AddAutomation(team string, n NewAutomation, record func(key string) error) error {
+// AddAutomation makes the ons of n, and has record write the automation last in
+// the same write: all of it is there, or nothing.
+func (q *Queue) AddAutomation(team string, n NewAutomation, record func() error) error {
 	now := q.now()
 	err := q.tx(func(tx *sql.Tx) error {
-		if err := live(tx, team, []string{n.Ref}); err != nil {
+		if err := live(tx, team, []string{n.Ref, n.Key}); err != nil {
 			return err
-		}
-		maker, err := actingKey(tx, team, n.Ref)
-		if err != nil {
-			return err
-		}
-		if maker == "" {
-			return ErrMakerRevoked
-		}
-		if err := live(tx, team, []string{maker}); err != nil {
-			return err
-		}
-		if others, err := liveKeys(tx, team, false); err != nil {
-			return err
-		} else if len(others) >= MaxKeys {
-			return ErrTooManyKeys
-		}
-		name := n.Name
-		if len(name) > maxStartKeyName {
-			name = name[:maxStartKeyName]
-		}
-		key, err := valuelessKeyTx(tx, "automation "+name, "", maker, n.Spec, n.By, now)
-		if err != nil {
-			return err
-		}
-		chain, err := chainOf(tx, team, maker)
-		if err != nil {
-			return err
-		}
-		if no := NeedsRefused(chain, n.Needs); no != nil {
-			return no
 		}
 		below, err := q.runsFor(tx, team, n.Maker.cause())
 		if err != nil {
@@ -151,7 +89,7 @@ func (q *Queue) AddAutomation(team string, n NewAutomation, record func(key stri
 			}
 			return out, nil
 		}
-		act := Action{Automation: n.ID, Name: n.Name, Key: key}
+		act := Action{Automation: n.ID, Name: n.Name, Key: n.Key}
 		if t := n.Timer; t != nil {
 			due, err := t.next(now, now)
 			if err != nil {
@@ -181,7 +119,7 @@ func (q *Queue) AddAutomation(team string, n NewAutomation, record func(key stri
 				return err
 			}
 		}
-		return record(key)
+		return record()
 	})
 	if err == nil {
 		q.tell()
@@ -237,25 +175,18 @@ func (q *Queue) OnKey(team, id string) (key string, err error) {
 	return key, err
 }
 
-// EndAutomation takes the ons of automation id off, ends its key, and has record
-// write its end last in the same write, asked by ref. key is "" for one that has
-// none. It is safe to repeat.
-func (q *Queue) EndAutomation(team, id, key, ref string, by json.RawMessage, record func() error) error {
+// EndAutomation takes the ons of automation id off, and has record write its end
+// last in the same write, asked by ref. It is safe to repeat.
+func (q *Queue) EndAutomation(team, id, ref string, record func() error) error {
 	q.watchMu.Lock()
 	defer q.watchMu.Unlock()
-	now := q.now()
 	err := q.tx(func(tx *sql.Tx) error {
 		if err := live(tx, team, []string{ref}); err != nil {
 			return err
 		}
-		if key != "" {
-			if _, err := tx.Exec(`UPDATE ons SET off = ?, off_why = ? WHERE team = ? AND off IS NULL AND json_extract(action, '$.automation') = ?`,
-				nanos(now), OnWithdrawn, team, id); err != nil {
-				return fmt.Errorf("queue: end an automation's ons: %w", err)
-			}
-			if _, err := revokeTx(tx, team, key, by, now); err != nil && !errors.Is(err, ErrNotFound) {
-				return err
-			}
+		if _, err := tx.Exec(`UPDATE ons SET off = ?, off_why = ? WHERE team = ? AND off IS NULL AND action IS NOT NULL AND json_extract(action, '$.automation') = ?`,
+			nanos(q.now()), OnWithdrawn, team, id); err != nil {
+			return fmt.Errorf("queue: end an automation's ons: %w", err)
 		}
 		return record()
 	})

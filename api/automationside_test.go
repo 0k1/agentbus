@@ -42,7 +42,6 @@ needs:
   integrations: [gh, mail]
 on:
   call: {}
-report_to: "{inputs.session}"
 steps:
   - id: open
     uses: gh/list_pull_requests
@@ -336,7 +335,7 @@ func TestTheDailyPRsAndMailRunByHand(t *testing.T) {
 	x.add(t, dailyFile)
 	to := x.session(t, "Writer")
 	release := s.holds()
-	run := x.begin(t, token, "daily_prs_mail", `{"inputs":{"session":"`+to.Session+`"}}`)
+	run := x.begin(t, "tok_"+to.Turn, "daily_prs_mail", `{"inputs":{"session":"`+to.Session+`"}}`)
 	testwait.Recv(t, "open's call", s.came)
 	testwait.Until(t, "mail's turn", func() bool { return len(x.stepJobs(t, run, "mail")) == 1 })
 	x.want(t, run, "working", "working", "waiting", "working")
@@ -356,7 +355,7 @@ func TestTheDailyPRsAndMailRunByHand(t *testing.T) {
 	x.want(t, run, "working", "completed", "working", "completed")
 	x.finish(t, prs, "two PRs", "")
 	v := x.want(t, run, "completed", "completed", "completed", "completed")
-	if !strings.Contains(string(v.Outputs), "two PRs") || !strings.Contains(string(v.Outputs), "one draft") || v.ReportTo != to.Session {
+	if !strings.Contains(string(v.Outputs), "two PRs") || !strings.Contains(string(v.Outputs), "one draft") || v.Session != to.Session {
 		t.Errorf("%+v", v)
 	}
 	x.again(t)
@@ -364,10 +363,10 @@ func TestTheDailyPRsAndMailRunByHand(t *testing.T) {
 	if len(got) != 1 || got[0].Session != to.Session || !strings.Contains(got[0].Spec.Prompt, "one draft") {
 		t.Errorf("the report: %+v", got)
 	}
-	want := event.Origin{Kind: event.OriginAutomation, Automation: "daily_prs_mail", Run: run, Step: "open"}
+	want := event.Origin{Kind: event.OriginAutomation, Automation: "daily_prs_mail", Run: run, Step: "open", Session: to.Session, Turn: to.Turn}
 	for _, k := range []event.Kind{event.IntegrationRequested, event.IntegrationCompleted} {
 		evs := slices.DeleteFunc(kindEvents(t, x.env, k), func(e event.Event) bool { return e.ToolName != "gh_list_pull_requests" })
-		if len(evs) != 1 || evs[0].Origin == nil || *evs[0].Origin != want || evs[0].By == nil || evs[0].By.KeyID != v.Key {
+		if len(evs) != 1 || evs[0].Origin == nil || *evs[0].Origin != want || evs[0].By == nil || evs[0].By.Turn != to.Turn {
 			t.Errorf("%s: %+v", k, evs)
 		}
 	}
@@ -606,84 +605,58 @@ func TestAnIntegrationsInputs(t *testing.T) {
 	}
 }
 
-// The run's key must be let start a turn in the report_to session, as the run
-// starts and as its result is delivered. What is refused then, and a session
-// that is archived or gone, is told once in the record and not tried again.
-func TestWhereARunReports(t *testing.T) {
+// A run's result goes to whoever asked, as an ask's answer does: the session it was
+// called from, or that added what a schedule started. With none it goes to nobody. A
+// session that is archived or gone is told once in the record, and not tried again.
+func TestWhereARunsResultGoes(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
 	x.delivers()
 	(&jobs.Lifecycle{Queue: x.q, Record: x.store}).Install() // so the queue reads who is archived
-	own, m := x.folderRef(t, namedDir(t, "own"))             // before the runner reports its folders
-	x.add(t, strings.Replace(strings.Replace(gapScan, "steps:", "report_to: \"{inputs.to}\"\nsteps:", 1), "    repo:", "    to: {type: string}\n    repo:", 1))
-	start := func(bearer, to string) (int, string) {
-		return with(t, x.env, bearer, "POST", "/api/v0/automations/gap_scan/runs", `{"inputs":{"to":"`+to+`"}}`)
-	}
-	to := x.session(t, "Writer")
-	narrow := makeKeyAs(t, x.env, token, "narrow")
-	ends := func(bearer, to string) string {
+	x.add(t, gapScan)
+	fails := func(run string) {
 		t.Helper()
-		run := x.run(t, bearer, "gap_scan", `{"inputs":{"to":"`+to+`"}}`)
-		x.want(t, run, "working", "working", "waiting")
-		return run
-	}
-	end := func(run string) {
-		t.Helper()
-		x.finish(t, x.theTurn(t, run, "scan"), "", "over")
-		x.settle(t)
-	}
-	refused := func(run, session, why string) {
-		t.Helper()
+		x.ends(t, run, "scan", "", "over")
 		x.again(t)
-		var got []event.Event
-		for _, e := range kindEvents(t, x.env, event.DeliveryRefused) {
-			if e.Origin != nil && e.Origin.Run == run {
-				got = append(got, e)
-			}
-		}
-		if len(got) != 1 || got[0].Session != session || !strings.Contains(got[0].Error, why) || len(x.results(t, run)) != 0 {
-			t.Errorf("want one refusal, %q: %+v", why, got)
-		}
 		if left, err := x.store.RunsToDeliver(0, 100); err != nil || len(left) != 0 {
 			t.Errorf("%d are tried again: %v", len(left), err)
 		}
 	}
-	good, later := ends(narrow.Key, to.Session), ends(narrow.Key, to.Session)
-	end(good)
-	if got := x.results(t, good); len(got) != 1 || got[0].Session != to.Session {
-		t.Errorf("delivered %+v", got)
+	refused := func(run, session, why string) {
+		t.Helper()
+		got := slices.DeleteFunc(kindEvents(t, x.env, event.DeliveryRefused), func(e event.Event) bool { return e.Origin == nil || e.Origin.Run != run })
+		if len(got) != 1 || got[0].Session != session || !strings.Contains(got[0].Error, why) || len(x.results(t, run)) != 0 {
+			t.Errorf("want one refusal, %q: %+v", why, got)
+		}
 	}
-	if code, raw := with(t, x.env, token, "PATCH", "/api/v0/keys/"+narrow.ID, `{"version":1,"policy":{"forbid":[{"action":"startTurn","on":"Agent::Writer"}]}}`); code != 200 {
-		t.Fatalf("narrow: %d %s", code, raw)
+	by := x.adder(t)
+	called, plain := x.run(t, "tok_"+by.Turn, "gap_scan", `{}`), x.run(t, token, "gap_scan", `{}`)
+	x.added(t, "tok_"+by.Turn, startedBy(strings.Replace(gapScan, "gap_scan", "timed", 1), hourly), nil)
+	x.goes(t, time.Hour)
+	heard := func(run string, want int) {
+		t.Helper()
+		fails(run)
+		if got := x.results(t, run); len(got) != want || want == 1 && got[0].Session != by.Session {
+			t.Errorf("%s: %d heard it, want %d: %+v", x.view(t, run).Automation, len(got), want, got)
+		}
 	}
-	end(later)
-	refused(later, to.Session, "the policy refuses startTurn")
-	if code, raw := start(narrow.Key, to.Session); code != http.StatusForbidden || !strings.Contains(raw, "startTurn") {
-		t.Errorf("a key that may not: %d %s", code, raw)
-	}
-	if code, raw := start(token, "s_nobody"); code != http.StatusBadRequest || !strings.Contains(raw, "no such session") {
-		t.Errorf("no session: %d %s", code, raw)
-	}
-	// A turn in a copy sends work to no session outside its reach.
-	turn := x.copyTurn(t, own, m)
-	if code, raw := start("tok_"+turn.Turn, to.Session); code != http.StatusForbidden {
-		t.Errorf("a copy's turn: %d %s", code, raw)
-	}
-	// With nothing named it is the caller's own.
-	mine := ends("tok_"+turn.Turn, "")
-	end(mine)
-	if got := x.results(t, mine); len(got) != 1 || got[0].Session != turn.Session {
-		t.Errorf("delivered %+v", got)
-	}
+	// In the order they started: the runner takes the oldest first.
+	heard(called, 1)
+	heard(plain, 0)
+	heard(x.nRuns(t, "timed", 1)[0].ID, 1)
 
-	shut := x.session(t, "Writer")
-	run := ends(token, shut.Session)
-	x.finish(t, turnJob(t, x.env, shut.Turn), "done", "")
-	if code, raw := with(t, x.env, token, "PATCH", "/api/v0/sessions/"+shut.Session, `{"archived":true}`); code >= 300 {
+	x.goes(t, time.Hour)
+	run := x.nRuns(t, "timed", 2)[1].ID
+	for _, j := range x.jobs(t) {
+		if j.Session == by.Session && j.Ended == nil {
+			x.finish(t, j, "done", "")
+		}
+	}
+	if code, raw := with(t, x.env, token, "PATCH", "/api/v0/sessions/"+by.Session, `{"archived":true}`); code >= 300 {
 		t.Fatalf("archive: %d %s", code, raw)
 	}
-	end(run)
-	refused(run, shut.Session, "archived")
+	fails(run)
+	refused(run, by.Session, "archived")
 
 	// One the record holds no more: a start that names it, as an older record has.
 	evs, err := x.store.EventsByID(runStartedID(run))
@@ -691,15 +664,20 @@ func TestWhereARunReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	of := *evs[0].Automation
-	of.Run, of.ReportTo = "ar_gone", "s_gone"
-	for _, e := range []event.Event{{ID: runStartedID(of.Run), Kind: event.AutomationRunStarted, Time: time.Now(), Automation: &of}} {
-		if _, err := x.store.AppendOnce(e); err != nil {
-			t.Fatal(err)
-		}
+	of.Run, of.Session = "ar_gone", "s_gone"
+	if _, err := x.store.AppendOnce(event.Event{ID: runStartedID(of.Run), Kind: event.AutomationRunStarted, Time: time.Now(), Automation: &of}); err != nil {
+		t.Fatal(err)
 	}
 	x.settle(t)
-	end(of.Run)
+	fails(of.Run)
 	refused(of.Run, "s_gone", "not in the record")
+
+	x.added(t, token, startedBy(strings.Replace(gapScan, "gap_scan", "keyed", 1), hourly), nil)
+	if code, raw := with(t, x.env, token, "DELETE", "/api/v0/automations/timed", ""); code != http.StatusNoContent {
+		t.Fatalf("%d %s", code, raw)
+	}
+	x.goes(t, time.Hour)
+	heard(x.nRuns(t, "keyed", 1)[0].ID, 0)
 }
 
 // A stop finds both steps at work: the turn ends, the integration's call is cut
@@ -734,7 +712,7 @@ func TestAStopFindsEveryStepAtWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	who, _, err := x.api.stepCaller(st, st.steps[0].def)
+	who, err := x.api.stepCaller(st, st.steps[0].def)
 	c, bad := x.api.callOf(st, st.steps[0].def)
 	if err != nil || bad != "" {
 		t.Fatal(err, bad)
@@ -745,13 +723,13 @@ func TestAStopFindsEveryStepAtWork(t *testing.T) {
 	}
 }
 
-// A dry run says in words what waits for what, and where the result goes.
+// A dry run says in words what waits for what.
 func TestThePlanSaysWhatWaits(t *testing.T) {
 	t.Parallel()
 	x, _ := newSideEnv(t)
-	_, raw := x.addAs(t, token, strings.Replace(joined, "on: {call: {}}", "on: {call: {}}\nreport_to: s_1", 1), true)
+	_, raw := x.addAs(t, token, strings.Replace(joined, "on: {call: {}}", "on: {call: {}}", 1), true)
 	var plan AutomationPlan
-	if json.Unmarshal([]byte(raw), &plan) != nil || !plan.Valid || plan.ReportTo != "s_1" || !strings.HasPrefix(plan.Steps[0], "First, one") ||
+	if json.Unmarshal([]byte(raw), &plan) != nil || !plan.Valid || !strings.HasPrefix(plan.Steps[0], "First, one") ||
 		!strings.HasPrefix(plan.Steps[1], "Once one and two have ended, last") || !strings.HasPrefix(plan.Steps[2], "At once, two") {
 		t.Errorf("%s", raw)
 	}

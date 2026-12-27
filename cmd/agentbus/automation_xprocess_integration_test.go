@@ -215,20 +215,13 @@ func TestXProcStepsSideBySide(t *testing.T) {
 	if i := x.saveSecret(t, "integration/github", ghMarked).Integration; i == nil || !i.Ready {
 		t.Fatalf("the integration: %+v", i)
 	}
-	code, raw := x.post("/api/v0/turns", map[string]any{"agent": "Scout", "prompt": "hear"})
-	var hears struct{ Session, Turn string }
-	if code != 202 || json.Unmarshal(raw, &hears) != nil {
-		t.Fatalf("a session: %d %s", code, raw)
-	}
 	const file = `package: beside
 kind: automation
 version: 1
 title: Beside
 description: A tool and a turn, side by side.
-inputs: {type: object, properties: {to: {type: string}}, required: [to]}
 needs: {agents: [Scout], integrations: [github]}
 on: {call: {}}
-report_to: "{inputs.to}"
 steps:
   - id: me
     uses: github/get_me
@@ -240,7 +233,7 @@ steps:
 	if code, raw := x.post("/api/v0/automations", map[string]any{"file": file}); code != 201 {
 		t.Fatalf("add: %d %s", code, raw)
 	}
-	code, raw = x.post("/api/v0/automations/beside/runs", map[string]any{"inputs": map[string]any{"to": hears.Session}})
+	code, raw := x.post("/api/v0/automations/beside/runs", map[string]any{})
 	var st struct{ Run string }
 	if code != 202 || json.Unmarshal(raw, &st) != nil {
 		t.Fatalf("run: %d %s", code, raw)
@@ -258,20 +251,6 @@ steps:
 	waitFor(t, "the run ends", func() bool { r = x.automationRun(st.Run); return r.State != "working" })
 	if r.State != queue.TurnFailed || r.Steps[1].State != "completed" || r.Steps[1].Turn != turn || calls.Load() != 1 {
 		t.Fatalf("%d calls: %+v", calls.Load(), r)
-	}
-	heard := func() (n int) {
-		for _, e := range x.onControl(event.TurnStarted) {
-			if o := e.Origin; o != nil && o.Kind == event.OriginResult && o.Run == st.Run {
-				if n++; e.Session != hears.Session {
-					t.Errorf("told session %s, want %s", e.Session, hears.Session)
-				}
-			}
-		}
-		return n
-	}
-	waitFor(t, "the run's result is heard", func() bool { return heard() > 0 })
-	if n := heard(); n != 1 {
-		t.Errorf("heard %d times", n)
 	}
 }
 
@@ -463,5 +442,97 @@ func TestXProcWhoRefusedAStepsModelCall(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+// An automation an agent's turn adds, across control and a runner process of its own.
+// It belongs to the agent's key: its run acts with that key and is heard once in the
+// turn's session. The agent is removed while the next run's turn is at work, and
+// control is stopped before it can act on that: the run and its turn are stopped, and
+// the next due time starts nothing.
+func TestXProcAnAutomationEndsWithItsAddersKey(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	clock, release := filepath.Join(dir, "clock"), filepath.Join(dir, "release")
+	x := startServerEnv(t, []string{"AGENTBUS_TEST_CLOCK_SKEW_FILE=" + clock}, "claude")
+	adder := boxAgent(t, x, "Adder", "")
+	boxAgent(t, x, "Scout", "")
+	const file = "package: timed\nkind: automation\nversion: 1\ntitle: T\ndescription: D.\nneeds: {agents: [Scout]}\non: {schedule: {every: 2h}}\nsteps:\n  - id: ask\n    uses: ask_agent\n    with: {agent: Scout, prompt: look}\n"
+	body, _ := json.Marshal(map[string]any{"file": file})
+	steps, _ := json.Marshal(map[string]any{"add it": []any{map[string]any{"Post": "/api/v0/automations " + string(body), "Out": filepath.Join(dir, "added")}}, "look": []any{map[string]any{"Wait": release}}})
+	x.setAgentEnv("ABTEST_FAKE_STEPS="+string(steps), `ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`)
+	x.addRunner("far")
+	code, raw := x.post("/api/v0/turns", map[string]any{"agent": "Adder", "prompt": "add it"})
+	var by struct{ Session, Turn string }
+	if code != 202 || json.Unmarshal(raw, &by) != nil {
+		t.Fatalf("the adding turn: %d %s", code, raw)
+	}
+	x.waitTurnEnd(by.Turn, "completed")
+	type view struct {
+		Key   string
+		Due   *time.Time
+		Ended []struct{ Start, Reason string } `json:"ended_starts"`
+	}
+	get := func() (v view) {
+		if code, raw := x.get("/api/v0/automations/timed"); code != 200 || json.Unmarshal(raw, &v) != nil {
+			t.Fatalf("the automation: %d %s", code, raw)
+		}
+		return v
+	}
+	v := get()
+	if v.Key != keyOfAgent(t, x, adder) || v.Due == nil {
+		t.Fatalf("%+v", v)
+	}
+	runs := func() (ids []string) {
+		for _, e := range x.onControl(event.AutomationRunStarted) {
+			ids = append(ids, e.Automation.Run)
+		}
+		return ids
+	}
+	due := func(n int) string {
+		moveClockOn(t, clock, get().Due.Sub(time.Now()))
+		waitFor(t, "a run starts", func() bool { return len(runs()) == n })
+		waitFor(t, "its turn is at work", func() bool {
+			s := x.automationRun(runs()[n-1]).Steps[0]
+			return s.Turn != "" && x.turnState(s.Turn) == queue.TurnWorking
+		})
+		return runs()[n-1]
+	}
+	first := due(1)
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the run ends", func() bool { return x.automationRun(first).State == queue.TurnCompleted })
+	heard := func() (n int) {
+		for _, e := range x.onControl(event.TurnStarted) {
+			if o := e.Origin; o != nil && o.Kind == event.OriginResult && o.Run == first {
+				if n++; e.Session != by.Session {
+					t.Errorf("told session %s, want %s", e.Session, by.Session)
+				}
+			}
+		}
+		return n
+	}
+	waitFor(t, "the result is heard", func() bool { return heard() > 0 })
+
+	if err := os.Remove(release); err != nil {
+		t.Fatal(err)
+	}
+	second := due(2)
+	turn := x.automationRun(second).Steps[0].Turn
+	if code, raw := x.do("DELETE", "/api/v0/agents/"+adder, nil); code != 204 {
+		t.Fatalf("remove the agent: %d %s", code, raw)
+	}
+	x.whileStopped(func() {})
+	waitFor(t, "the run is stopped", func() bool { return x.automationRun(second).State == queue.TurnCanceled })
+	x.waitTurnEnd(turn, "canceled")
+	if v := get(); v.Due != nil || len(v.Ended) != 1 || v.Ended[0].Start != "schedule" || v.Ended[0].Reason != queue.OnKeyEnded {
+		t.Errorf("after the end: %+v", v)
+	}
+	moveClockOn(t, clock, 7*time.Hour)
+	x.whileStopped(func() {})
+	waitFor(t, "the end is dealt with", func() bool { return len(x.onControl(event.AutomationRunDelivered)) == 2 })
+	if n := len(runs()); n != 2 || heard() != 1 {
+		t.Errorf("%d runs, heard %d times", n, heard())
 	}
 }

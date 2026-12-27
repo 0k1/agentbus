@@ -10,12 +10,14 @@ package api
 //	turn.ended, of a step's turn                  -> automation.step.ended
 //	automation.removed                            -> the removal again, whole
 //	    (endAutomation), which finishes one that control stopped in
+//	key.revoked                                   -> stop the open runs that act
+//	    with that key or one below it, and those of an automation of theirs
 //	automation.run.ended                          -> stop what carries the run, if
 //	    it was stopped (queue/carries.go), and the calls it has under way, and,
 //	    of a run a step started, that step's automation.step.ended
 //
-// and delivers the result of each ended run to the session its file names, or
-// the one whose turn started it, from the store's index of those that wait
+// and delivers the result of each ended run to the session whose turn started it,
+// or added the automation that started by itself, from the store's index of those that wait
 // (RunsToDeliver).
 //
 // A step that failed starts nothing more: those at work end, and then the run
@@ -111,7 +113,7 @@ const (
 	pointCalled   = "called"  // the call is made, its end not written
 	pointBetween  = "between" // a step has ended, the next not started
 	stepUnknown   = "unknown: control stopped while this step's call was made, so whether it was done is not known, and it cannot be made twice safely"
-	stepKeyEnded  = "the key the run's steps are asked with has ended"
+	stepKeyEnded  = "the key the run acts with, or the one its automation belongs to, has ended"
 	stepCanceled  = "its turn was stopped"
 	stepsToolGone = "the tool it uses cannot be called: "
 	stepToolSaid  = "the integration's tool answered with an error; the step's result holds its words"
@@ -185,11 +187,12 @@ func reactorCursor(k event.Kind) string { return "automations/" + string(k) }
 
 const cursorStops = "automations/stops"
 
-// read handles each event past the cursors, the removals and then the stops first,
+// read handles each event past the cursors, the removals, the ends of keys and the stops first,
 // so no step of a run below a stopped one starts. An error is a fault of a store: the cursor stays,
 // and the event is read again.
 func (r *reactor) read() error {
 	err := r.past(reactorCursor(event.AutomationRemoved), event.AutomationRemoved, r.removed)
+	err = errors.Join(err, r.past(reactorCursor(event.KeyRevoked), event.KeyRevoked, r.keyEnded))
 	err = errors.Join(err, r.past(cursorStops, event.AutomationRunEnded, r.ended))
 	for _, kind := range reactorKinds {
 		err = errors.Join(err, r.past(reactorCursor(kind), kind, r.on))
@@ -246,13 +249,48 @@ func (r *reactor) deliveries() error {
 }
 
 // removed does the removal e tells of again, from the record: the automation is as
-// its add wrote it, so its key is found with no on of it left.
+// its add wrote it, so it is found with no on of it left.
 func (r *reactor) removed(e event.Event) error {
 	added, err := r.a.cfg.Store.EventsByID(automationAddedID(e.Automation.ID))
 	if err != nil || len(added) == 0 {
 		return err
 	}
 	return r.a.endAutomation(added[0].Automation, "", e.Error, e.By)
+}
+
+// keyEnded stops each open run whose key, or whose automation's, has ended by now:
+// it is e's, or one below it. No run of theirs starts after it (FireRun,
+// runAutomation).
+func (r *reactor) keyEnded(e event.Event) error {
+	open, err := r.a.runsOfKeys(r.a.keyEnded)
+	if err != nil || len(open) == 0 {
+		return err
+	}
+	return r.a.cfg.Queue.WithLive(queue.DefaultTeam, "control", func() error {
+		for _, run := range open {
+			if _, err := r.a.cancelRun(run.Automation, stepKeyEnded, e.By); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// runsOfKeys are the open runs that act with a key of is, or whose automation
+// belongs to one.
+func (a *API) runsOfKeys(is func(key string) bool) (out []event.Event, err error) {
+	open, err := a.cfg.Store.OpenRuns()
+	for _, run := range open {
+		of := run.Automation
+		added, err := a.cfg.Store.EventsByID(automationAddedID(of.ID))
+		if err != nil {
+			return nil, err
+		}
+		if is(of.KeyID) || len(added) > 0 && is(added[0].Automation.KeyID) {
+			out = append(out, run)
+		}
+	}
+	return out, err
 }
 
 func (r *reactor) on(e event.Event) error {
@@ -509,13 +547,15 @@ func (r *reactor) turnEnded(st *runState, s packages.AutomationStep, j queue.Job
 		why = because(event.WhyStopped, stepCanceled)
 	default:
 		res, _ := queue.ReadResult(j.Result)
+		var by event.ErrorOf // none, or one that cannot be read, is AgentBus's
+		_ = json.Unmarshal(res.ErrorOf, &by)
 		switch {
 		case j.Reason == queue.ReasonTimeout:
 			why = because(event.WhyStopped, queue.TimedOutWhy(j.Spec.TimeLimit))
 		case res.Refused != "":
 			why = because(whyOf(res.Status), res.Refused)
-		case res.Error != "" && (&event.ErrorOf{Author: res.ErrorAuthor}).Content():
-			why = reason{res.Error, event.ErrorOf{Author: res.ErrorAuthor}}
+		case res.Error != "" && by.Content():
+			why = reason{res.Error, by}
 		default:
 			why = because(event.WhyFailed, firstNonEmpty(firstNonEmpty(res.Error, j.Reason), "its turn failed"))
 		}
@@ -572,20 +612,16 @@ func (r *reactor) answer(ctx context.Context, st *runState, s packages.Automatio
 		})
 	}
 	var who *caller
-	gone := ""
 	r.keep(func() (err error) {
 		if err = r.a.runOpen(st.id())(); errors.Is(err, queue.ErrRunEnded) {
 			return nil // stopped: no call
 		}
 		if err == nil {
-			who, gone, err = r.a.stepCaller(st, s)
+			who, err = r.a.stepCaller(st, s)
 		}
 		return err
 	})
 	if who == nil {
-		if gone != "" {
-			locked(func() error { return r.end(st, s, event.Automation{}, because(event.WhyNotAllowed, gone), true) })
-		}
 		return
 	}
 	var text string
@@ -874,37 +910,37 @@ func (st *runState) outputs() (json.RawMessage, string) {
 
 // runCaller is who the run of asks as: its key, as it is now, and, for a run a
 // turn started, or whose automation a turn added, as that turn, by its limits.
-// why says that the key has ended.
-func (a *API) runCaller(of *event.Automation) (c *caller, why string, err error) {
+// It is nil when the key has ended: the run is stopped for that (keyEnded).
+func (a *API) runCaller(of *event.Automation) (c *caller, err error) {
 	k, err := a.cfg.Keys.Key(queue.DefaultTeam, of.KeyID)
 	if errors.Is(err, queue.ErrTreeRevoked) || errors.Is(err, queue.ErrNotFound) {
-		return nil, stepKeyEnded, nil
+		return nil, nil
 	}
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	c = &caller{Grant: run.KeyGrant(a.grantOwner(), k.ID, k.Name, k.Chain), limits: noLimits{}}
 	if of.Turn != "" {
 		j, err := a.cfg.Queue.JobByTurn(queue.DefaultTeam, of.Turn)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		c.Grant = jobs.TurnGrant(j)
 		c.Chain = k.Chain
 		c.limits = agentLimits{a: a, g: c.Grant}
 	}
-	return c, "", nil
+	return c, nil
 }
 
 // stepCaller is runCaller for step s of run st.
-func (a *API) stepCaller(st *runState, s packages.AutomationStep) (c *caller, why string, err error) {
+func (a *API) stepCaller(st *runState, s packages.AutomationStep) (c *caller, err error) {
 	of := st.start.Automation
-	if c, why, err = a.runCaller(of); c == nil {
-		return nil, why, err
+	if c, err = a.runCaller(of); c == nil {
+		return nil, err
 	}
 	c.runs, c.via = append([]string{of.Run}, of.Runs...), append([]string{of.Name}, of.Via...)
 	c.step = &stepOf{key: of.KeyID, StepAsk: queue.StepAsk{Runs: c.runs, Via: c.via, Step: queue.Step{Automation: of.Name, Run: of.Run, Step: s.ID}, Open: a.runOpen(of.Run)}}
-	return c, "", nil
+	return c, nil
 }
 
 // serveCall makes call c as who, through the route table: the door and the
@@ -1018,7 +1054,7 @@ func (r *reactor) delivered(of *event.Automation) error {
 	if r.deliver == nil {
 		return nil
 	}
-	refused, to := "evt_ad_"+of.Run, firstNonEmpty(of.ReportTo, of.Session)
+	refused, to := "evt_ad_"+of.Run, of.Session
 	was, told, err := r.a.cfg.Store.EventByID(to, "", refused)
 	if err != nil {
 		return err
@@ -1029,12 +1065,7 @@ func (r *reactor) delivered(of *event.Automation) error {
 		if err != nil {
 			return err
 		}
-		// A run no turn called is delivered by its key.
-		session, turn, key := of.Session, of.Turn, ""
-		if of.Turn == "" || !called(of) {
-			session, turn, key = "", "", of.KeyID
-		}
-		why, err = r.deliver(queue.RunResult{Automation: of.Name, Run: of.Run, To: to, Maker: queue.MakerOf(runCause(of), session, turn, key), Prompt: st.notice()})
+		why, err = r.deliver(queue.RunResult{Automation: of.Name, Run: of.Run, Maker: queue.MakerOf(runCause(of), of.Session, of.Turn, ""), Prompt: st.notice()})
 		if errors.Is(err, queue.ErrFull) {
 			return nil
 		}

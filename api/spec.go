@@ -119,7 +119,7 @@ var turnTokenDoc = map[string]string{
 	"addAutomation":      "A turn token checks a file with dry_run as its key's lines allow checkAutomation, and adds one as they allow addAutomation, at permissions.",
 	"listAutomations":    "A turn token is shown the automations its key's lines let it list.",
 	"getAutomation":      "A turn token reads one as its key's lines allow getAutomation on it.",
-	"runAutomation":      "A turn token runs one as its key's lines allow runAutomation on it, and hears the result in its session, or in the one the file's report_to names, where its key must allow startTurn.",
+	"runAutomation":      "A turn token runs one as its key's lines allow runAutomation on it, and hears the result in its session.",
 	"listRuns":           "A turn token is shown the runs of the automations its key's lines allow getRun on.",
 	"getRun":             "A turn token reads a run as its key's lines allow getRun on its automation.",
 	"stopRun":            "A turn token stops a run as its key's lines allow stopRun on its automation, its own step's run too.",

@@ -387,25 +387,6 @@ func (r *eventReader) automationNamed(name string) (automation, bool, error) {
 	return r.a.liveAutomation(name)
 }
 
-// reportsTo is the agent of session, which a run's result goes to, or why it can
-// go nowhere, alike.
-func (r *eventReader) reportsTo(session string) (id ids.AgentID, why string) {
-	switch {
-	case !sessionID.MatchString(session):
-		return "", badReportTo
-	case !r.c.keepsIn("getSession", session):
-		return "", noReportTo
-	}
-	id, found, err := r.a.cfg.Store.SessionAgent(ids.SessionID(session))
-	if err == nil && found && r.agent(id) {
-		return id, ""
-	}
-	if _, there, err := r.a.workspaceOf(session); err != nil || !there {
-		return "", noReportTo
-	}
-	return "", noReportAgent
-}
-
 func byWorkspace(action string) eventGuard {
 	return func(r *eventReader, e *event.Event) bool {
 		return e.Workspace != "" && r.workspace(action, e.Workspace)

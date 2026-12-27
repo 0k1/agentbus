@@ -70,16 +70,12 @@ func indexed(e event.Event) bool {
 	return e.Automation != nil && (e.Kind == event.AutomationRunStarted || e.Kind == event.AutomationRunEnded || e.Kind == event.AutomationRunDelivered)
 }
 
-// hears says a session hears how the run of ends: the one its file names, or that
-// of the turn that called it. A run another step, a schedule or an event started
-// has no such caller. hearsSQL is the same of an event's data.
-func hears(of *event.Automation) bool {
-	called := of.Trigger != "step" && of.Trigger != "schedule" && of.Trigger != "event"
-	return of.ReportTo != "" || called && of.Turn != ""
-}
+// hears says a session hears how the run of ends: that of the turn that called it,
+// or that added the automation. A step that started one reads its end itself.
+// hearsSQL is the same of an event's data.
+func hears(of *event.Automation) bool { return of.Turn != "" && of.Trigger != "step" }
 
-const hearsSQL = `(COALESCE(json_extract(data, '$.automation.report_to'), '') != '' OR COALESCE(json_extract(data, '$.automation.turn'), '') != ''
-				AND COALESCE(json_extract(data, '$.automation.trigger'), '') NOT IN ('step', 'schedule', 'event'))`
+const hearsSQL = `(COALESCE(json_extract(data, '$.automation.turn'), '') != '' AND COALESCE(json_extract(data, '$.automation.trigger'), '') != 'step')`
 
 // indexRun keeps left_runs and runs_below with e, in e's own write.
 func indexRun(x execer, e event.Event) error {
@@ -114,7 +110,7 @@ const endBelowSQL = `DELETE FROM runs_below WHERE seq = (SELECT seq FROM left_ru
 
 // indexRunsMark says left_runs and runs_below are made, and by which shape of
 // the two: a record marked with another makes them again.
-const indexRunsMark = "2"
+const indexRunsMark = "3"
 
 // indexRunsSQL makes left_runs and runs_below of the events, and marks them made.
 const indexRunsSQL = `DELETE FROM left_runs; DELETE FROM runs_below;

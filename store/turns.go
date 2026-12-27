@@ -69,10 +69,10 @@ type Turn struct {
 	// copy. A turn id is in a workspace.discarded's dropped_turns for its own
 	// workspace.
 	Discarded bool   `json:"discarded,omitempty" doc:"The turn's file changes were dropped by a discard of its workspace. Its conversation stays in the record; its edits are gone from the copy, as after a discard."`
-	Error     string `json:"error,omitempty" doc:"A failed run's turn: why it failed, why its child could not start, from its run.ended; else the error of its last model call's reply, when the vendor or control's relay refused that call with a status other than 200; else its run.ended's error: the agent's own error line from its stderr (the first line that starts with error or fatal, else the first that is not a list item, at most 300 bytes), or its exit code. A failure its harness knows reads in plain words that say what to do, and the agent's line is then in error_tail. Its state is then failed. A turn from before 0.5.7 whose run.ended has no error takes the error line of error_tail."`
-	// ErrorAuthor is who wrote Error (event.ErrorOf), for a runner's finish.
-	ErrorAuthor string `json:"-"`
-	ErrorTail   string `json:"error_tail,omitempty" doc:"A run's turn whose agent exited with an error: the last lines it wrote to stderr, from its run.ended (at most 20 lines and 2 KiB, anything shaped like a secret hidden)."`
+	Error     string `json:"error,omitempty" doc:"A failed run's turn: why it failed, why its child could not start, from its run.ended; else the error of its last model call's reply, when the vendor or control's relay refused that call with a status other than 200, or of what AgentBus's gateway refused after that call and did not send; else its run.ended's error: the agent's own error line from its stderr (the first line that starts with error or fatal, else the first that is not a list item, at most 300 bytes), or its exit code. A failure its harness knows reads in plain words that say what to do, and the agent's line is then in error_tail. Its state is then failed. A turn from before 0.5.7 whose run.ended has no error takes the error line of error_tail."`
+	// ErrorOf is who wrote Error, for a runner's finish.
+	ErrorOf   *event.ErrorOf `json:"-"`
+	ErrorTail string         `json:"error_tail,omitempty" doc:"A run's turn whose agent exited with an error: the last lines it wrote to stderr, from its run.ended (at most 20 lines and 2 KiB, anything shaped like a secret hidden)."`
 	// OutputBytes: how much a turn with no model's command line wrote, from
 	// its run.ended. The output itself is text, which the list never carries:
 	// the single turn reads it (TurnOutput).
@@ -180,7 +180,10 @@ func turnsSQL(where string) string {
 					WHERE p.kind = 'model.responded' AND p.session = t.session AND p.turn = t.turn
 					AND COALESCE(json_extract(p.data, '$.exchange'), '') = COALESCE(json_extract(a.data, '$.exchange'), '')
 					AND p.seq <= ? AND (COALESCE(json_extract(a.data, '$.exchange'), '') <> '' OR p.seq > a.seq)
-					ORDER BY p.seq LIMIT 1) AS refusal
+					ORDER BY p.seq LIMIT 1) AS refusal,
+				(SELECT MAX(p.seq) FROM events p WHERE p.session = t.session AND p.turn = t.turn
+					AND p.kind IN ('replay.failed', 'call.refused', 'vendor.called') AND p.seq > COALESCE(t.last_any, 0) AND p.seq <= ?
+					AND json_extract(p.data, '$.error') IS NOT NULL) AS unsent
 			FROM t LEFT JOIN events a ON a.seq = t.last_any
 		), nb AS MATERIALIZED (
 			SELECT x.session,
@@ -193,13 +196,28 @@ func turnsSQL(where string) string {
 			COALESCE(json_extract(s.data, '$.folder'), ''), COALESCE(json_extract(s.data, '$.idempotency_key'), ''), COALESCE(json_extract(s.data, '$.message'), ''),
 			COALESCE(json_extract(s.data, '$.origin'), ''),
 			u.calls, COALESCE(json_extract(q.data, '$.model'), ''),
-			COALESCE(json_extract(r.data, '$.status'), 0), COALESCE(json_extract(r.data, '$.error'), ''), COALESCE(json_extract(r.data, '$.error_of.author'), ''),
+			CASE WHEN COALESCE(json_extract(r.data, '$.status'), 0) NOT IN (0, 200) THEN ` + errorSQL("r") + ` ELSE ` + errorSQL("x") + ` END,
 			nb.base + ROW_NUMBER() OVER (PARTITION BY s.session ORDER BY s.seq)
 		FROM u JOIN events s ON s.seq = u.seq
 			JOIN nb ON nb.session = s.session
 			LEFT JOIN events q ON q.seq = u.last_call
 			LEFT JOIN events r ON r.seq = u.refusal
+			LEFT JOIN events x ON x.seq = u.unsent
 		ORDER BY s.seq DESC`
+}
+
+// errorSQL is the error of event row e with who wrote it, as one JSON value, so
+// that one is never read of another event than the other. NULL for no error.
+func errorSQL(e string) string {
+	return `CASE WHEN json_extract(` + e + `.data, '$.error') <> '' THEN json_object('error', json_extract(` + e + `.data, '$.error'), 'error_of', json_extract(` + e + `.data, '$.error_of')) END`
+}
+
+// errorIn gives t the error that errorSQL read; none changes nothing.
+func (t *Turn) errorIn(raw sql.NullString) {
+	var e event.Event
+	if raw.Valid && json.Unmarshal([]byte(raw.String), &e) == nil {
+		t.Error, t.ErrorOf = e.Error, e.ErrorOf
+	}
 }
 
 // turnTotalsSQL adds up the events of n turns. Its arguments are each turn's
@@ -240,15 +258,14 @@ func turnTotalsSQL(n int) string {
 			json_extract(e.data, '$.usage.output_incomplete') AS output_incomplete,
 			json_extract(e.data, '$.cost_usd') AS cost_usd,
 			COALESCE(json_extract(e.data, '$.cost_complete'), 0) AS cost_complete,
-			NULL AS exit_code, NULL AS error, NULL AS error_author, NULL AS error_tail, NULL AS output_bytes, NULL AS stopped, NULL AS unsettled, NULL AS resources
+			NULL AS exit_code, NULL AS error, NULL AS error_tail, NULL AS output_bytes, NULL AS stopped, NULL AS unsettled, NULL AS resources
 			FROM pick CROSS JOIN events e INDEXED BY events_replies ON e.kind = 'model.responded'
 				AND e.session = pick.session AND e.turn = pick.turn AND e.seq <= (SELECT hi FROM bound)
 		UNION ALL
 		SELECT pick.session, pick.turn, e.kind, e.time,
 			NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
 			CASE WHEN e.kind = 'run.ended' THEN json_extract(e.data, '$.exit_code') END AS exit_code,
-			CASE WHEN e.kind = 'run.ended' THEN COALESCE(json_extract(e.data, '$.error'), '') END AS error,
-			CASE WHEN e.kind = 'run.ended' THEN COALESCE(json_extract(e.data, '$.error_of.author'), '') END AS error_author,
+			CASE WHEN e.kind = 'run.ended' THEN ` + errorSQL("e") + ` END AS error,
 			CASE WHEN e.kind = 'run.ended' THEN COALESCE(json_extract(e.data, '$.error_tail'), '') END AS error_tail,
 			CASE WHEN e.kind = 'run.ended' THEN json_extract(e.data, '$.output_bytes') END AS output_bytes,
 			CASE WHEN e.kind = 'run.ended' THEN json_extract(e.data, '$.stopped') END AS stopped,
@@ -269,7 +286,7 @@ func turnTotalsSQL(n int) string {
 			SUM(kind = 'run.started'),
 			SUM(kind = 'run.ended'),
 			MAX(CASE WHEN kind = 'run.ended' THEN time END),
-			MAX(exit_code), MAX(error), MIN(error_author), MAX(error_tail), MAX(output_bytes),
+			MAX(exit_code), MAX(error), MAX(error_tail), MAX(output_bytes),
 			COALESCE(MAX(stopped), 0), COALESCE(MAX(unsettled), 0), MAX(resources),
 			MAX(CASE WHEN kind = 'turn.completed' THEN time END),
 			(SELECT json_extract(e2.data, '$.outcome') FROM events e2 INDEXED BY events_turn_kind
@@ -300,7 +317,7 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 		where += ` AND e.seq < ?`
 		args = append(args, q.Before)
 	}
-	args = append(args, q.Limit+1, hi)
+	args = append(args, q.Limit+1, hi, hi)
 	// The list carries no prompt or reply text; the single turn serves them
 	// (api.Turn, store.TurnText).
 	//
@@ -320,8 +337,11 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 	type key struct{ session, turn string }
 	at := map[key]int{}
 	// refused: the error of a turn's newest call, a side call's too, when the
-	// vendor, or the relay on its way, refused it with a status other than 200.
-	refused := map[key]Turn{}
+	// vendor, or the relay on its way, refused it with a status other than 200;
+	// else of what a gateway refused after that call and sent nowhere: a request
+	// whose history could not be put in front, or was too large, or a call that
+	// gets no credential. The agent may repeat any of them as a line of its own.
+	refused := map[key]sql.NullString{}
 	size := 0
 	stop := func() {
 		last := list.Turns[len(list.Turns)-1].StartedSeq
@@ -335,10 +355,9 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 		var t Turn
 		var tm int64
 		var origin string
-		var replyStatus int64
-		var replyErr, replyAuthor string
+		var refusal sql.NullString
 		if err := rows.Scan(&t.StartedSeq, &t.Session, &t.ID, &tm, &t.Harness, &t.AgentID, &t.Folder, &t.IdempotencyKey, &t.Message, &origin,
-			&t.ModelCalls, &t.Model, &replyStatus, &replyErr, &replyAuthor, &t.Number); err != nil {
+			&t.ModelCalls, &t.Model, &refusal, &t.Number); err != nil {
 			rows.Close()
 			return list, fmt.Errorf("store: read turns: %w", err)
 		}
@@ -350,9 +369,7 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 		}
 		t.Started = time.Unix(0, tm).UTC()
 		t.State = TurnWorking
-		if replyStatus != 0 && replyStatus != 200 {
-			refused[key{t.Session, t.ID}] = Turn{Error: replyErr, ErrorAuthor: replyAuthor}
-		}
+		refused[key{t.Session, t.ID}] = refusal
 		b, err := json.Marshal(t)
 		if err != nil {
 			rows.Close()
@@ -400,14 +417,14 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 		var u event.Usage
 		var cost float64
 		var closedAt, exitCode, completedAt sql.NullInt64
-		var closeErr, closeAuthor, errTail, outcome sql.NullString
+		var closeErr, errTail, outcome sql.NullString
 		var outputBytes sql.NullInt64
 		var resources sql.NullString
 		if err := rows.Scan(&session, &turn, &withUsage, &usageMissing,
 			&u.InputTokens, &u.OutputTokens, &u.CacheReadTokens, &u.CacheWriteTokens,
 			&u.CacheWrite5mTokens, &u.CacheWrite1hTokens, &u.CacheWrite30mTokens, &u.CacheWrite12hTokens,
 			&outputIncomplete, &cost, &costMissing,
-			&opened, &closed, &closedAt, &exitCode, &closeErr, &closeAuthor, &errTail, &outputBytes, &stopped, &unsettled, &resources, &completedAt, &outcome); err != nil {
+			&opened, &closed, &closedAt, &exitCode, &closeErr, &errTail, &outputBytes, &stopped, &unsettled, &resources, &completedAt, &outcome); err != nil {
 			return list, fmt.Errorf("store: read turns: %w", err)
 		}
 		i, ok := at[key{session, turn}]
@@ -432,7 +449,7 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 			}
 			t.Stopped = stopped
 			t.Unsettled = unsettled
-			t.Error, t.ErrorAuthor = closeErr.String, closeAuthor.String
+			t.errorIn(closeErr)
 			t.ErrorTail = errTail.String
 			t.OutputBytes = outputBytes.Int64
 			if resources.Valid {
@@ -444,7 +461,7 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 			switch {
 			case stopped:
 				t.State = TurnCanceled
-			case exitCode.Valid && exitCode.Int64 == 0 && closeErr.String == "":
+			case exitCode.Valid && exitCode.Int64 == 0 && t.Error == "":
 				t.State = TurnCompleted
 			default:
 				t.State = TurnFailed
@@ -453,13 +470,13 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 				// own words (a model the vendor does not serve, no codex
 				// sign-in connected), over the agent's own error line. A
 				// child that could not start (no exit code) keeps why.
-				if r := refused[key{session, turn}]; r.Error != "" && (t.Error == "" || exitCode.Valid) {
-					t.Error, t.ErrorAuthor = r.Error, r.ErrorAuthor
+				if t.Error == "" || exitCode.Valid {
+					t.errorIn(refused[key{session, turn}])
 				}
 				// A record from before 0.5.7 has no error on an exited
 				// child's run.ended: the error line of its tail.
 				if t.Error == "" {
-					t.Error, t.ErrorAuthor = event.ErrorLine(t.ErrorTail), event.ErrorTurn
+					t.Error, t.ErrorOf = event.ErrorLine(t.ErrorTail), &event.ErrorOf{Author: event.ErrorTurn}
 				}
 			}
 		case opened == 0 && completedAt.Valid:

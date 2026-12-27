@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
@@ -246,17 +245,16 @@ type RunList struct {
 // RunView is one run.
 type RunView struct {
 	RunFacts
-	Key      string                 `json:"key" doc:"The id of the key its steps are asked with."`
-	Session  string                 `json:"session,omitempty" doc:"The session of turn. Absent for an API key's."`
-	ReportTo string                 `json:"report_to,omitempty" doc:"The session its result is delivered to, by the file's report_to. Absent: that of the turn that started it by a call, if one did."`
-	Turn     string                 `json:"turn,omitempty" doc:"The turn that started it, or that added the automation a schedule or an event started."`
-	Due      *time.Time             `json:"due,omitempty" doc:"For schedule: when it was due, in UTC."`
-	Event    *event.AutomationEvent `json:"event,omitempty" names:",leave" doc:"For event: the turn whose end started it. Absent when your key may not read that turn or its agent."`
-	Origin   *event.Origin          `json:"origin,omitempty" names:"run:Run,leave" doc:"For step: the step that started it, as the origin of a turn names one: kind automation, automation, run and step, and session and turn, those of the turn that started that run. Absent when your key may not read that run."`
-	Via      []string               `json:"via,omitempty" names:"automation,leave" doc:"The automations on the way to this run, by name. None of them starts, by an event or as a step, for work below it. One your key may not read is left out."`
-	Inputs   json.RawMessage        `json:"inputs,omitempty"`
-	Steps    []RunStep              `json:"steps" doc:"Every step of the file, in order."`
-	Outputs  json.RawMessage        `json:"outputs,omitempty" doc:"Once completed: its result, by name."`
+	Key     string                 `json:"key" doc:"The id of the key its steps are asked with."`
+	Session string                 `json:"session,omitempty" doc:"The session of turn. Absent for an API key's."`
+	Turn    string                 `json:"turn,omitempty" doc:"The turn that started it, or that added the automation a schedule or an event started."`
+	Due     *time.Time             `json:"due,omitempty" doc:"For schedule: when it was due, in UTC."`
+	Event   *event.AutomationEvent `json:"event,omitempty" names:",leave" doc:"For event: the turn whose end started it. Absent when your key may not read that turn or its agent."`
+	Origin  *event.Origin          `json:"origin,omitempty" names:"run:Run,leave" doc:"For step: the step that started it, as the origin of a turn names one: kind automation, automation, run and step, and session and turn, those of the turn that started that run. Absent when your key may not read that run."`
+	Via     []string               `json:"via,omitempty" names:"automation,leave" doc:"The automations on the way to this run, by name. None of them starts, by an event or as a step, for work below it. One your key may not read is left out."`
+	Inputs  json.RawMessage        `json:"inputs,omitempty"`
+	Steps   []RunStep              `json:"steps" doc:"Every step of the file, in order."`
+	Outputs json.RawMessage        `json:"outputs,omitempty" doc:"Once completed: its result, by name."`
 }
 
 // RunStep is one step of a run.
@@ -280,12 +278,12 @@ const (
 	runCircle     = "skipped, reason circle: this step is below a run of that automation, which starts neither by an event nor as a step for work it is on the way to"
 	noCall        = "this automation has no on.call, so only its schedule or its event starts it; add call: {} to its file to run it"
 	runOver       = "this run has ended"
+	ownerEnded    = "the key this automation belongs to has ended, so nothing starts it; remove it and add it again"
 	runKeyUsed    = "idempotency_key already started a run with other inputs; send a new key"
 	runTooBig     = "inputs are at most 256 KiB"
-	noReportTo    = "report_to: no such session, so the run's result could go nowhere"
-	noReportAgent = "report_to: that session has no agent yet to hear the result; ask it a first turn"
-	badReportTo   = "report_to must be the id of a session, as GET /api/v0/sessions lists it"
 )
+
+var errOwnerEnded = errors.New("api: the automation's key has ended")
 
 // maxRunInputs bounds a run's inputs, in bytes of JSON.
 const maxRunInputs = 256 << 10
@@ -303,45 +301,6 @@ func (a *API) startsRun(c queue.Cause, e event.Event, of event.Automation) (even
 	}
 	e.Kind, e.Automation = event.AutomationRunStarted, &of
 	return e, err
-}
-
-// reportTo is the session the file p names for a run's result, its inputs vals
-// filled in: "" for none, or for an input left out. It has answered, and says
-// ok false, when there is no such session, or c may not send there: its key must
-// allow a turn of that session's agent, and a turn that starts the run be let
-// work there, as for an on that delivers there (limits.watch). The delivery is
-// checked again when it is made (queue.DeliverRun). hears says c's own session
-// hears the result as it is, being the caller's.
-func (a *API) reportTo(w http.ResponseWriter, c *caller, p packages.Package, vals map[string]any, hears bool) (to string, ok bool) {
-	v, _ := toolreg.FillInputs(p.ReportTo, vals)
-	if to = toolreg.InputText(v); to == "" || hears && to == c.Session {
-		return "", true // the caller's own, which it needs no leave to hear in
-	}
-	if !sessionID.MatchString(to) {
-		writeError(w, http.StatusBadRequest, badReportTo)
-		return "", false
-	}
-	id, found, err := a.cfg.Store.SessionAgent(ids.SessionID(to))
-	if err == nil && !found {
-		_, there, err := a.workspaceOf(to)
-		switch {
-		case err != nil:
-			a.internal(w)
-		case !there:
-			writeError(w, http.StatusBadRequest, noReportTo)
-		default:
-			writeError(w, http.StatusBadRequest, noReportAgent)
-		}
-		return "", false
-	}
-	if err != nil {
-		a.internal(w)
-		return "", false
-	}
-	if _, ok = c.limits.watch(a, w, &OnRequest{Session: to}); !ok {
-		return "", false
-	}
-	return to, c.decide(a, w, "startTurn", a.agentResource(id))
 }
 
 // POST /api/v0/automations/{id}/runs. It writes the run's start and answers:
@@ -410,8 +369,6 @@ func (a *API) runAutomation(w http.ResponseWriter, r *http.Request, name string)
 		writeJSON(w, http.StatusAccepted, StartedRun{Run: run, Existing: true})
 	}
 	if e.IdempotencyKey != "" {
-		// Before anything is read that may have changed since, such as what the
-		// caller may do in report_to.
 		run, hash, there, err := a.cfg.Store.CreatedByKey(event.AutomationRunStarted, "$.automation.run", e.IdempotencyKey)
 		if err != nil {
 			a.internal(w)
@@ -422,16 +379,15 @@ func (a *API) runAutomation(w http.ResponseWriter, r *http.Request, name string)
 			return
 		}
 	}
-	var ok bool
-	if of.ReportTo, ok = a.reportTo(w, c, m.file, vals, of.Trigger == byCall); !ok {
-		return
-	}
 	var was, wasHash string
 	err = a.withLive(r, func() error {
 		// Removed since it was read, and perhaps another added under its name.
 		now, there, err := a.liveAutomation(name)
 		if found = there && now.ID == m.ID; err != nil || !found {
 			return err
+		}
+		if a.keyEnded(m.KeyID) {
+			return errOwnerEnded
 		}
 		start, err := a.startsRun(c.cause(), e, of)
 		if err != nil {
@@ -444,6 +400,8 @@ func (a *API) runAutomation(w http.ResponseWriter, r *http.Request, name string)
 	case writeRevoked(w, err):
 	case errors.Is(err, queue.ErrCircle):
 		writeError(w, http.StatusConflict, runCircle)
+	case errors.Is(err, errOwnerEnded):
+		writeError(w, http.StatusConflict, ownerEnded)
 	case err != nil:
 		a.internal(w)
 	case !found:
@@ -542,7 +500,7 @@ func (a *API) getRun(w http.ResponseWriter, r *http.Request, id string) {
 
 func (a *API) runView(st *runState) (RunView, error) {
 	of := st.start.Automation
-	v := RunView{RunFacts: runFacts(st.start, st.end), Key: of.KeyID, Session: of.Session, ReportTo: of.ReportTo, Turn: of.Turn, Inputs: of.Inputs,
+	v := RunView{RunFacts: runFacts(st.start, st.end), Key: of.KeyID, Session: of.Session, Turn: of.Turn, Inputs: of.Inputs,
 		Due: of.Due, Event: of.Event, Origin: of.Origin, Via: of.Via}
 	if st.end != nil {
 		v.Outputs = st.end.Automation.Outputs
@@ -629,24 +587,23 @@ var qAutomation = param{name: "automation", doc: "Only the runs of the automatio
 var automationRoutes = []route{
 	{method: "POST", path: "/api/v0/automations", op: "addAutomation", action: "checkAutomation", level: policy.Read, perCall: true, in: inNone, res: policy.Automation,
 		tag: "Automations", summary: "Add an automation",
-		doc: "Add an automation from its file, or from a package control serves. The file is a package of kind automation: a header, inputs, needs.agents and needs.integrations, on with call, 1 to 20 steps, and optionally outputs and report_to. " +
+		doc: "Add an automation from its file, or from a package control serves. The file is a package of kind automation: a header, inputs, needs.agents and needs.integrations, on with call, 1 to 20 steps, and optionally outputs. " +
 			"A step has an id, a tool it uses and with, that tool's inputs. The tool is a tool package, such as ask_agent, an integration's tool, such as github/list_pull_requests, or call_api. " +
 			"needs lists the steps that must have ended completed before it starts: absent, the step written before it; [], none, so it starts at once and runs beside the others. {inputs.<name>} in with is an input of the run; {steps.<id>.result}, or another field, what a step it needs, directly or through others, ended with. " +
-			"report_to is the session a run's result goes to, an id or an input that holds one; absent, the session whose turn starts the run by a call. " +
 			"with gives inputs as it is added: a run takes one from its call, else from with, else its default.\n\n" +
 			"on says what starts it, one or more: call; schedule, {every: 30m} or {cron, timezone}; and event, {event: turn.completed, filter: {agent, session, origin: {automation}}}, whose {event.turn}, {event.session} and {event.agent} its steps may read. " +
 			"A schedule and an event are ons, made with it (GET /api/v0/ons shows them) and gone with it. Each starts a run with the inputs of with, so with must give every required one. A due time control was away for is skipped (missed), and so is a start while the run that on started before has not ended (overlap), and an event of work the automation is itself on the way to (circle): on.skipped says so. " +
-			"Such a run asks with the automation's own key, made as it is added, by your key and with only the lines its steps need: startTurn on each agent and on the one of the report_to session, use of each integration at the level of its tools, and the action of each other call. A line your key does not hold, or an action of theirs that it forbids, is 403, and nothing is made; you need registerOn too. The key has no value and ends with yours, and its schedule and event with it (on.removed, key_ended). " +
-			"So such a file writes out each agent and automation its steps name, and what it uses is added first. Added by a turn, its runs reach no further than that turn. " +
+			"The automation belongs to your key, and such a run acts with it, as that key is when each step starts. So your key must allow what its steps ask: startTurn on each agent, each integration at the level of its tools, and the action of each other call; and registerOn. One it refuses is 403, and nothing is made. To give it less than your key has, add it with a narrower key (POST /api/v0/keys). When your key ends, or one above it, so does all of it: nothing starts it again (ended_starts, key_ended), and its open runs are stopped. " +
+			"So such a file writes out each agent and automation its steps name, and what it uses is added first. Added by a turn, its runs reach no further than that turn, and each result comes back to that turn's session, as the answer to an ask does. Added with an API key, a result is delivered to nobody: read the run. " +
 			"For a step that goes on in one session in every run, so that its agent remembers, open the session once (POST /api/v0/sessions with that agent, and from a turn with report none, else you hear each of its turns), have the step give ask_agent session: \"{inputs.<name>}\", and add the automation with that id as the input. It is an ask in that session like any other: its turn waits behind an earlier one there.\n\n" +
 			"The check refuses, by field and saying how to fix it: a step with no id or two with one, a tool that is not there, an input the tool does not have or lacks, needs that name no step or go in a circle, a reference to a step this one does not need, an agent not in needs.agents, an integration not in needs.integrations, and more than 20 steps. " +
 			"An integration's tool is checked against its service's own schema when the integration is there and your key may read it (getIntegration), and in any case when the step starts. " +
 			"A step calls no route at permissions, as no tool package does, and none that makes something new and takes no idempotency_key: each call carries one made of the run's id and the step's, so a call sent again gets the same result. " +
 			"The agents are not made or changed by it, and one that is missing stops no add. An agent, a session, an integration or an automation your key may not read is answered as one that is not there.\n\n" +
-			"With dry_run nothing is stored: the reply is the plan, each step in words and the lines of its own key, or the refusal. A dry run is checkAutomation, at read; an add is addAutomation, at permissions. To change an automation, remove it and add the new file.",
+			"With dry_run nothing is stored: the reply is the plan, each step in words and what it asks of your key, or the refusal. A dry run is checkAutomation, at read; an add is addAutomation, at permissions. To change an automation, remove it and add the new file.",
 		body: NewAutomation{},
 		replies: []reply{ok(201, AutomationView{}, "Added."), ok(200, AutomationPlan{}, "With dry_run: the plan, or why the file is refused."), badRequest,
-			fail(404, "This service keeps no queue."), fail(403, "Your key may not add it, or does not hold a line its own key needs: rule names it."), fail(409, "An automation of that name is there, or there are too many keys."), storeFailed},
+			fail(404, "This service keeps no queue."), fail(403, "Your key may not add it, or refuses what its steps ask: rule names the line."), fail(409, "An automation of that name is there."), storeFailed},
 		serve: plain((*API).addAutomation)},
 	{method: "GET", path: "/api/v0/automations", op: "listAutomations", level: policy.Read, in: inNone, res: policy.Automation,
 		tag: "Automations", summary: "List automations",
@@ -684,23 +641,23 @@ var automationRoutes = []route{
 	{method: "DELETE", path: "/api/v0/automations/{id}", op: "removeAutomation", level: policy.Permissions, in: inNone, res: policy.Automation,
 		idDoc: "The automation's name.",
 		tag:   "Automations", summary: "Remove an automation",
-		doc:     "Remove an automation. Its schedule and its event start nothing more, and its own key ends. Its runs that have not ended end canceled, and everything below their steps is stopped. Its agents stay, and the record keeps its file and its runs.",
+		doc:     "Remove an automation. Its schedule and its event start nothing more. The key it belongs to stays, and so do that key's other automations. Its runs that have not ended end canceled, and everything below their steps is stopped. Its agents stay, and the record keeps its file and its runs.",
 		replies: []reply{{status: 204, doc: "Removed.", empty: true}, fail(404, "No such automation."), storeFailed},
 		serve:   (*API).removeAutomation},
 	{method: "POST", path: "/api/v0/automations/{id}/runs", op: "runAutomation", level: policy.Write, in: inNone, res: policy.Automation,
 		idDoc: "The automation's name.",
 		tag:   "Automations", summary: "Run an automation",
 		doc: "Start a run. The reply names it at once. Each step starts once the steps it needs have ended completed, so steps that do not need each other run side by side.\n\n" +
-			"A step's call is made with your key, as that key is when the step starts: an API key's own, or the key of the agent whose turn asks. (A run a schedule or an event starts asks with the automation's own.) So a step does nothing you could not do by hand, and a key that ends in between ends the run failed. " +
+			"A step's call is made with your key, as that key is when the step starts: an API key's own, or the key of the agent whose turn asks. (A run a schedule or an event starts acts with the key that added the automation.) So a step does nothing you could not do by hand, and a run is stopped when that key ends, or the one the automation belongs to. " +
 			"A run a turn starts reaches no further than that turn: a step's session opens below the turn's own, where an ask of it would, and from a copy no step works in the folder as it is or asks an agent that runs with no box.\n\n" +
 			"A step whose call starts a turn ends when that turn ends, with its last reply. One that starts a run of another automation ends when that run does, with its outputs by name, and result the one named result; stopping this run stops that one, and no automation is started so for work it is on the way to (409, circle: the step fails). Any other ends with its call's answer. A result over 32 KiB is cut, with a line that says so. Where a step's result goes into a prompt it is marked and fenced as that step's, never the person's words; an integration's answer is marked as an outside service's. " +
 			"A step that calls an integration's tool needs use on that integration, at the tool's level, and is recorded as any such call (integration.requested, with the step in origin). " +
 			"After a step fails no other starts, and none is tried again. Those at work finish and are recorded; then the run ends failed and names the first that failed. " +
 			"Control may stop at any point: the run goes on from the record, and no step starts two turns. A call that cannot be made twice safely, and whose end is not known, fails the step (unknown); an integration's call always is one.\n\n" +
-			"When the run ends, its result is delivered once, as a later turn, to the session the file's report_to names, else to the one whose turn started it. Your key must allow startTurn on the agent of the report_to session: it is asked now (403), and again when the result is delivered. A delivery that is refused then, or whose session is archived or gone, is delivery.refused in the record, and is not tried again. Any other run is read at GET /api/v0/automations/runs/{id}.",
+			"When the run ends, its result is delivered once, as a later turn, to the session whose turn started it, or, for one a schedule or an event started, whose turn added the automation. A delivery to a session that is archived or gone, or whose agent is, is delivery.refused in the record, and is not tried again. Any other run is read at GET /api/v0/automations/runs/{id}.",
 		body: RunRequest{},
 		replies: []reply{ok(202, StartedRun{}, "The run, started or, for a retry, the one the key started."), badRequest,
-			fail(403, "The key may not start a turn in the report_to session."), fail(404, "No such automation."), fail(409, "idempotency_key started a run with other inputs, the automation has no on.call, or a step asks and the automation is on the way to it."), storeFailed},
+			fail(404, "No such automation."), fail(409, "idempotency_key started a run with other inputs, the automation has no on.call, its key has ended, or a step asks and the automation is on the way to it."), storeFailed},
 		serve: (*API).runAutomation},
 }
 

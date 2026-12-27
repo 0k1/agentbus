@@ -1072,7 +1072,7 @@ func failNotKept(f *queue.Finish, message string) {
 	}
 	res, _ := queue.ReadResult(f.Result)
 	res.State = "failed"
-	res.Error, res.ErrorAuthor = message, ""
+	res.Error, res.ErrorOf = message, nil
 	f.Status, f.Reason, f.Result = queue.Failed, ReasonChangesNotKept, mustJSON(res)
 }
 
@@ -3086,7 +3086,10 @@ wait:
 	}
 	if list, err := r.cfg.Store.Turns(store.TurnQuery{Session: turn.Session, Turn: turn.ID, Limit: 1}); err == nil && len(list.Turns) > 0 {
 		t := list.Turns[0]
-		res.State, res.Error, res.ErrorAuthor, res.ModelCalls, res.CostUSD = t.State, t.Error, t.ErrorAuthor, t.ModelCalls, t.CostUSD
+		res.State, res.Error, res.ModelCalls, res.CostUSD = t.State, t.Error, t.ModelCalls, t.CostUSD
+		if t.ErrorOf != nil {
+			res.ErrorOf = mustJSON(t.ErrorOf)
+		}
 	}
 	// A harness with no model: its result is its output's end and its exit
 	// code, as a command's was. How long it ran is the record's, from the
@@ -3098,7 +3101,7 @@ wait:
 		noModel = true
 		res.Output, res.OutputBytes = end.Output, end.OutputBytes
 		// Its error line is its own stderr, already at the end of its output.
-		res.Error, res.ErrorAuthor = "", ""
+		res.Error, res.ErrorOf = "", nil
 	}
 	res.TimedOut = timedOut
 	// The turn's reply is not copied into the result: it lives once in the

@@ -93,7 +93,6 @@ type Package struct {
 	On          *AutomationStarts `json:"on,omitempty" doc:"An automation's: what starts it."`
 	Steps       []AutomationStep  `json:"steps,omitempty" doc:"An automation's: 1 to 20 steps. Each starts once the steps it needs have ended completed: those its needs names, or the one written before it."`
 	Outputs     map[string]any    `json:"outputs,omitempty" doc:"An automation's: its run's result, by name, each a text with references as a step's with has. Absent: result, the result of the step written last."`
-	ReportTo    string            `json:"report_to,omitempty" doc:"An automation's: the session a run's result is delivered to, a session's id or {inputs.<name>}. The run's key must be allowed to start a turn there, as the run starts and again as it ends. Absent or left empty by the inputs: the session whose turn started the run, if one did."`
 	Source      string            `json:"source,omitempty" doc:"Where it comes from, set by control: builtin (from the registry repository, bundled into this build)."`
 }
 
@@ -152,7 +151,7 @@ func refuse(field, why string, args ...any) *Refusal {
 
 // header are the fields a package's writer sets, in the order a file has
 // them.
-var header = []string{"package", "kind", "version", "title", "description", "inputs", "uses", "needs", "spec", "call", "on", "steps", "outputs", "report_to"}
+var header = []string{"package", "kind", "version", "title", "description", "inputs", "uses", "needs", "spec", "call", "on", "steps", "outputs"}
 
 // Parse reads one package from data, YAML or JSON, and checks it (Check).
 func Parse(data []byte) (Package, error) {
@@ -382,7 +381,7 @@ func fromTree(tree any) (Package, error) {
 		}
 		return p, nil
 	}
-	for _, k := range []string{"on", "steps", "outputs", "report_to"} {
+	for _, k := range []string{"on", "steps", "outputs"} {
 		if _, there := m[k]; there {
 			return Package{}, refuse(k, "only an automation has it")
 		}
