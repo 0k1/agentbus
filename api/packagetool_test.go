@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -196,13 +197,14 @@ func TestAskAgentGivesItsCallerNothing(t *testing.T) {
 func TestEveryPackageCallCarriesItsKey(t *testing.T) {
 	t.Parallel()
 	rs, g := routeIndex(), run.Grant{Session: "s_1", Turn: "t_1"}
+	param := regexp.MustCompile(`\{[^}]*\}`)
 	for path, rt := range rs {
 		if _, bad := packageRoute(rs, toolreg.Run{Method: rt.method, Path: rt.path}); bad != nil || !structFields(rt.body)["idempotency_key"] {
 			continue
 		}
 		for _, fields := range []map[string]any{nil, {"title": "x"}} {
 			st := servedTool{rt: rt, def: toolreg.Tool{Name: "one_tool", Inputs: map[string]any{"properties": map[string]any{}},
-				Run: toolreg.Run{Kind: toolreg.RunAPI, Method: rt.method, Path: rt.path, Fields: fields}}}
+				Run: toolreg.Run{Kind: toolreg.RunAPI, Method: rt.method, Path: param.ReplaceAllString(rt.path, "an_id"), Fields: fields}}}
 			key := func(callID string) string {
 				_, _, body, why := packageRequest(&g, st, map[string]any{}, callID)
 				var sent struct {
