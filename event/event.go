@@ -1408,7 +1408,8 @@ func StepOrigin(automation, run, step, session, turn string) *Origin {
 // a key's name or a turn beside its session, is <kind>:<Field>, and that field is
 // asked; of a struct, Field is one of its own. What a reader may not read makes what
 // holds the field unread too, up to the
-// first field tagged leave, which is left out alone: in an event that is by. api's
+// first field tagged leave, which is left out alone: in an event, by and an
+// automation's key_id. api's
 // eventReader asks (api/names.go), and its test holds each field to a tag or to a
 // reason for none.
 //
@@ -1434,7 +1435,7 @@ type Automation struct {
 	// Origin is the step whose call started it.
 	Origin  *Origin         `json:"origin,omitempty" names:"run:Run" doc:"On automation.run.started, for step: the step that started it, as the origin of a turn names one (kind automation). That step ends when this run does."`
 	Inputs  json.RawMessage `json:"inputs,omitempty" doc:"On automation.run.started: the run's inputs, with the defaults of those left out."`
-	KeyID   string          `json:"key_id,omitempty" doc:"On automation.run.started: the id of the key every step is asked with, as that key is when the step starts: the API key that started the run, the key of the agent whose turn did, or, started by a schedule or an event, the key that added the automation. On automation.added: that key."`
+	KeyID   string          `json:"key_id,omitempty" names:"key,leave" doc:"On automation.run.started: the id of the key every step is asked with, as that key is when the step starts: the API key that started the run, the key of the agent whose turn did, or, started by a schedule or an event, the key that added the automation. On automation.added: that key. Left out for a reader whose own key it is not and who may not read it (getKey)."`
 	Session string          `json:"session,omitempty" doc:"On automation.run.started: the session of turn, where the run's result is delivered, but a step's. On automation.step.ended: the session of the step's turn."`
 	Turn    string          `json:"turn,omitempty" doc:"On automation.run.started: the turn that started it, or, for a schedule or an event, that added the automation: its steps reach no further than it. Absent for an API key. On automation.step.ended: the turn the step started."`
 

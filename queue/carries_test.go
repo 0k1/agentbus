@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/policy"
 )
 
 // makesWork is SQL that writes a job, an on or what they carry.
@@ -469,6 +471,99 @@ func TestAStopEndsFolderWorkNotStarted(t *testing.T) {
 	}
 	x.want("the one whose lease ran out", gone, Cancelled)
 	x.want("the one told to stop as it started", late, Cancelled)
+}
+
+// All the work below a run belongs to the run's keys: once one has ended, or one above
+// it, none of it is made, taken, started, offered, delivered or gone on with, though
+// the keys it acts with live. Other work is as it was.
+func TestWorkOfAnEndedKeyNeverStarts(t *testing.T) {
+	x := newRunRig(t)
+	x.q.ReadReplyWith(func(_, _ string) (string, error) { return "the answer", nil })
+	above, _, err := x.q.CreateKey(DefaultTeam, "above", false, policy.Spec{}, "", "h-above", x.c.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, _, err := x.q.CreateKey(DefaultTeam, "owner", false, policy.Spec{}, above.ID, "h-owner", x.c.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.keys["ar_1"], x.keys["ar_2"] = []string{x.key, owner.ID}, []string{x.key}
+	step, other := x.step("ar_1", "one"), x.step("ar_2", "one")
+	r := capsRunner(t, x.q, nil, &Capabilities{Wall: testWall(), Machine: conA})
+	folder := func(by *By) (Job, error) {
+		j, _, err := x.q.create(DefaultTeam, KindFolder, "", Spec{Machine: conA}, Links{ApplyBy: by}, "", nil)
+		return j, err
+	}
+	command := func(key string) (Job, error) {
+		j, _, err := x.q.CreateCommand(DefaultTeam, key, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Workspace: "ws_1", Folder: "/x", Command: "true"}, askedBy(step), nil)
+		return j, err
+	}
+	made := func(j Job, err error) Job {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	held := made(folder(&By{Turn: step.Turn}))
+	got, at := takeFolder(t, x.q, r)
+	if got.ID != held.ID {
+		t.Fatalf("took %s", got.ID)
+	}
+	folderWaits, commandWaits, turnWaits := made(folder(&By{Turn: step.Turn})), made(command("k1")), x.must(askedBy(step))
+	x.c.add(time.Second) // a runner takes the oldest first
+	beside := made(folder(&By{Turn: other.Turn}))
+	if err := x.q.Live(DefaultTeam, step.Turn); err != nil {
+		t.Fatalf("before the end: %v", err)
+	}
+
+	if _, err := x.q.RevokeKey(DefaultTeam, above.ID, x.c.now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, cancel, err := x.q.Start(r.ID, at.ID, at.Number, lease); err != nil || !cancel {
+		t.Errorf("the folder job a runner holds starts: %v %v", cancel, err)
+	}
+	if got, _ := takeFolder(t, x.q, r); got.ID != beside.ID {
+		t.Errorf("took %s, want the other run's", got.ID)
+	}
+	x.want("the folder job that waits", folderWaits, Cancelled)
+	if err := x.q.tx(func(tx *sql.Tx) error {
+		for what, j := range map[string]Job{"the command": commandWaits, "the turn": turnWaits} {
+			if revoked, err := x.q.revokedJob(tx, DefaultTeam, j.ID, x.c.now()); err != nil || !revoked {
+				t.Errorf("%s that waits may be taken: %v", what, err)
+			}
+			if ok, err := x.q.noteLive(tx, step, j.ID); err != nil || ok {
+				t.Errorf("%s is offered as a note: %v", what, err)
+			}
+		}
+		why, err := x.q.continueTurn(tx, get2(t, tx, step.ID), x.c.now())
+		if err != nil || why != ReasonUnreachable {
+			t.Errorf("a turn that failed is gone on with: %q %v", why, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, turnErr := x.below(askedBy(step))
+	_, folderErr := folder(&By{Turn: step.Turn})
+	_, commandErr := command("k2")
+	_, timerErr := x.q.RegisterTimer(DefaultTeam, Timer{Every: "1h", Key: x.key, Turn: json.RawMessage(`{}`)}, "", "", Maker{Session: step.Session, Turn: step.Turn})
+	_, _, runErr := x.q.RunsFor(DefaultTeam, Cause{Turns: []string{step.Turn}})
+	for what, err := range map[string]error{"a turn": turnErr, "a folder job": folderErr, "a command": commandErr, "a timer": timerErr, "a run": runErr, "a call out": x.q.Live(DefaultTeam, step.Turn)} {
+		var ended *KeyEnded
+		if !errors.As(err, &ended) || !ended.OfWork || ended.ID != above.ID || strings.Contains(ended.Why(), above.ID) {
+			t.Errorf("%s below it: %v", what, err)
+		}
+	}
+	if why, err := x.q.DeliverRun(DefaultTeam, RunResult{Automation: "b", Run: "ar_3", Maker: Maker{Session: step.Session, Turn: step.Turn}, Prompt: "p"}, nil, nil); err != nil || !strings.Contains(why, "a key this work belongs to has ended") {
+		t.Errorf("a result is delivered below it: %q %v", why, err)
+	}
+	if _, err := x.below(askedBy(other)); err != nil {
+		t.Errorf("below the other run: %v", err)
+	}
+	if err := x.q.Live(DefaultTeam, other.Turn); err != nil {
+		t.Errorf("the other run's turn: %v", err)
+	}
 }
 
 // Work has the via of what caused it, however that did, and of the turn whose

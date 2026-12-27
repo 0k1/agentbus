@@ -207,7 +207,8 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 	g.ServeRelayed(w, r, rl)
 }
 
-// mayStillSend refuses a model call of j's turn once the turn was stopped
+// mayStillSend refuses a model call of j's turn once the turn was stopped, or a key
+// its work belongs to has ended
 // (queue.Live), or is nil. The runner may not have ended the agent yet.
 func (s *Server) mayStillSend(j queue.Job) *gateway.Refusal {
 	switch err := s.cfg.Queue.Live(j.Team, j.Turn); {
@@ -215,6 +216,8 @@ func (s *Server) mayStillSend(j queue.Job) *gateway.Refusal {
 		return nil
 	case errors.Is(err, queue.ErrTurnStopped):
 		return refusal(http.StatusForbidden, turnStopped)
+	case errors.Is(err, queue.ErrTreeRevoked):
+		return refusal(http.StatusForbidden, turnKeyEnded)
 	}
 	return refusal(http.StatusInternalServerError, "control could not read whether this turn goes on, so the call was not sent")
 }
@@ -235,6 +238,8 @@ const (
 	noTurn  = "the call carries no stand-in of a turn running now; control adds credentials only to a running turn's calls"
 	// turnStopped: the vendor got nothing.
 	turnStopped = "this turn was stopped, so its model call was not sent"
+	// turnKeyEnded: the same.
+	turnKeyEnded = "a key this turn's work belongs to has ended, so its model call was not sent"
 	// otherTurn: a gateway of agentbus up took a call on another turn's
 	// path than its stand-in's.
 	otherTurn = "the call's stand-in is another turn's than its path names; control adds a credential only to a turn's own calls"

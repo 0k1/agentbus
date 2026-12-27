@@ -10,8 +10,9 @@ package api
 //	turn.ended, of a step's turn                  -> automation.step.ended
 //	automation.removed                            -> the removal again, whole
 //	    (endAutomation), which finishes one that control stopped in
-//	key.revoked                                   -> stop the open runs that act
-//	    with that key or one below it, and those of an automation of theirs
+//	key.revoked                                   -> stop the open runs that
+//	    belong to that key or to one below it. The queue starts nothing of them
+//	    from the moment the key ends (queue/live.go): here it is recorded
 //	automation.run.ended                          -> stop what carries the run, if
 //	    it was stopped (queue/carries.go), and the calls it has under way, and,
 //	    of a run a step started, that step's automation.step.ended
@@ -113,7 +114,7 @@ const (
 	pointCalled   = "called"  // the call is made, its end not written
 	pointBetween  = "between" // a step has ended, the next not started
 	stepUnknown   = "unknown: control stopped while this step's call was made, so whether it was done is not known, and it cannot be made twice safely"
-	stepKeyEnded  = "the key the run acts with, or the one its automation belongs to, has ended"
+	stepKeyEnded  = "a key the run belongs to has ended"
 	stepCanceled  = "its turn was stopped"
 	stepsToolGone = "the tool it uses cannot be called: "
 	stepToolSaid  = "the integration's tool answered with an error; the step's result holds its words"
@@ -258,35 +259,27 @@ func (r *reactor) removed(e event.Event) error {
 	return r.a.endAutomation(added[0].Automation, "", e.Error, e.By)
 }
 
-// keyEnded stops each open run whose key, or whose automation's, has ended by now:
-// it is e's, or one below it. No run of theirs starts after it (FireRun,
-// runAutomation).
-func (r *reactor) keyEnded(e event.Event) error {
-	open, err := r.a.runsOfKeys(r.a.keyEnded)
-	if err != nil || len(open) == 0 {
-		return err
-	}
-	return r.a.cfg.Queue.WithLive(queue.DefaultTeam, "control", func() error {
-		for _, run := range open {
-			if _, err := r.a.cancelRun(run.Automation, stepKeyEnded, e.By); err != nil {
-				return err
-			}
+// keyEnded stops each open run that belongs to a key that has ended by now: e's, or
+// one below it. No run starts with one after it (startsRun), so none is missed.
+func (r *reactor) keyEnded(event.Event) error {
+	open, err := r.a.cfg.Store.OpenRuns()
+	for _, run := range open {
+		if _, more := r.a.stopIfKeyEnded(run.Automation); more != nil {
+			return more
 		}
-		return nil
-	})
+	}
+	return err
 }
 
-// runsOfKeys are the open runs that act with a key of is, or whose automation
-// belongs to one.
+// runsOfKeys are the open runs that belong to a key of is.
 func (a *API) runsOfKeys(is func(key string) bool) (out []event.Event, err error) {
 	open, err := a.cfg.Store.OpenRuns()
 	for _, run := range open {
-		of := run.Automation
-		added, err := a.cfg.Store.EventsByID(automationAddedID(of.ID))
+		keys, err := a.keysOf(run.Automation)
 		if err != nil {
 			return nil, err
 		}
-		if is(of.KeyID) || len(added) > 0 && is(added[0].Automation.KeyID) {
+		if slices.ContainsFunc(keys, is) {
 			out = append(out, run)
 		}
 	}
@@ -325,6 +318,10 @@ func (r *reactor) next(run string) error {
 	}
 	if st.end != nil {
 		return r.late(st)
+	}
+	// Whatever led here: work of it the queue refused ends no step before this.
+	if stopped, err := r.a.stopIfKeyEnded(st.start.Automation); err != nil || stopped {
+		return err // its end is an event, and stops what is below it
 	}
 	working := false
 	var failed *stepState // the first to
@@ -612,12 +609,16 @@ func (r *reactor) answer(ctx context.Context, st *runState, s packages.Automatio
 		})
 	}
 	var who *caller
-	r.keep(func() (err error) {
-		if err = r.a.runOpen(st.id())(); errors.Is(err, queue.ErrRunEnded) {
-			return nil // stopped: no call
-		}
+	r.keep(func() error {
+		c, err := r.a.stepCaller(st, s)
 		if err == nil {
-			who, err = r.a.stepCaller(st, s)
+			err = c.step.Open()
+		}
+		switch {
+		case err == nil:
+			who = c
+		case errors.Is(err, queue.ErrRunEnded), errors.Is(err, queue.ErrTreeRevoked):
+			return nil // stopped, or about to be, by the end of its key: no call
 		}
 		return err
 	})
@@ -910,11 +911,11 @@ func (st *runState) outputs() (json.RawMessage, string) {
 
 // runCaller is who the run of asks as: its key, as it is now, and, for a run a
 // turn started, or whose automation a turn added, as that turn, by its limits.
-// It is nil when the key has ended: the run is stopped for that (keyEnded).
+// It is queue.ErrTreeRevoked when that key has ended.
 func (a *API) runCaller(of *event.Automation) (c *caller, err error) {
 	k, err := a.cfg.Keys.Key(queue.DefaultTeam, of.KeyID)
 	if errors.Is(err, queue.ErrTreeRevoked) || errors.Is(err, queue.ErrNotFound) {
-		return nil, nil
+		return nil, queue.ErrTreeRevoked
 	}
 	if err != nil {
 		return nil, err
@@ -935,11 +936,16 @@ func (a *API) runCaller(of *event.Automation) (c *caller, err error) {
 // stepCaller is runCaller for step s of run st.
 func (a *API) stepCaller(st *runState, s packages.AutomationStep) (c *caller, err error) {
 	of := st.start.Automation
-	if c, err = a.runCaller(of); c == nil {
+	if c, err = a.runCaller(of); err != nil {
 		return nil, err
 	}
 	c.runs, c.via = append([]string{of.Run}, of.Runs...), append([]string{of.Name}, of.Via...)
-	c.step = &stepOf{key: of.KeyID, StepAsk: queue.StepAsk{Runs: c.runs, Via: c.via, Step: queue.Step{Automation: of.Name, Run: of.Run, Step: s.ID}, Open: a.runOpen(of.Run)}}
+	c.step = &stepOf{key: of.KeyID, StepAsk: queue.StepAsk{Runs: c.runs, Via: c.via, Step: queue.Step{Automation: of.Name, Run: of.Run, Step: s.ID}, Open: func() error {
+		if err := a.runOpen(of.Run)(); err != nil {
+			return err
+		}
+		return a.cfg.Queue.RunsLive(queue.DefaultTeam, c.runs)
+	}}}
 	return c, nil
 }
 

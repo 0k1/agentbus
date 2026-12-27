@@ -601,10 +601,9 @@ func TestFailedTurnTakesItsLastCallsRefusal(t *testing.T) {
 	}
 }
 
-// What a gateway refused and sent nowhere is why a turn failed, and AgentBus's own,
-// though its agent repeated it as a line of its own: after the last call, and not
-// before it. A vendor's refusal of that call comes first, and a call that went well
-// is no refusal.
+// The last thing a turn's agent tried is why it failed, if that did, with its author:
+// a call the vendor refused, or what a gateway refused and sent nowhere, though the
+// agent repeated it as a line of its own. One that went well after it is no refusal.
 func TestAnUnsentCallsRefusalIsTheTurnsError(t *testing.T) {
 	s := newStore(t)
 	one := 1
@@ -618,7 +617,12 @@ func TestAnUnsentCallsRefusalIsTheTurnsError(t *testing.T) {
 		{[]event.Event{{Kind: event.ModelRequested, Exchange: "x"}, {Kind: event.ModelResponded, Exchange: "x", Status: 200}, {Kind: event.CallRefused, Status: 413, Error: "too large"}}, "too large", nil},
 		{[]event.Event{{Kind: event.VendorCalled, Status: 502, Error: "not reached"}}, "not reached", nil},
 		{[]event.Event{{Kind: event.CallRefused, Status: 403, Error: "no credential"}, {Kind: event.ModelRequested, Exchange: "x"}, {Kind: event.ModelResponded, Exchange: "x", Status: 200}}, "Error: own", &event.ErrorOf{Author: event.ErrorTurn}},
-		{[]event.Event{{Kind: event.ModelRequested, Exchange: "x"}, {Kind: event.ModelResponded, Exchange: "x", Status: 429, Error: "slow down", ErrorOf: vendors}, {Kind: event.CallRefused, Status: 403, Error: "no credential"}}, "slow down", vendors},
+		{[]event.Event{{Kind: event.ModelRequested, Exchange: "x"}, {Kind: event.ModelResponded, Exchange: "x", Status: 429, Error: "slow down", ErrorOf: vendors}, {Kind: event.CallRefused, Status: 403, Error: "no credential"}}, "no credential", nil},
+		{[]event.Event{{Kind: event.CallRefused, Status: 403, Error: "no credential"}, {Kind: event.ModelRequested, Exchange: "x"}, {Kind: event.ModelResponded, Exchange: "x", Status: 429, Error: "slow down", ErrorOf: vendors}}, "slow down", vendors},
+		{[]event.Event{{Kind: event.ModelRequested, Exchange: "x"}, {Kind: event.ModelResponded, Exchange: "x", Status: 429, Error: "slow down", ErrorOf: vendors}, {Kind: event.ModelRequested, Exchange: "y"}, {Kind: event.ModelResponded, Exchange: "y", Status: 200}}, "Error: own", &event.ErrorOf{Author: event.ErrorTurn}},
+		{[]event.Event{{Kind: event.VendorCalled, Status: 502, Error: "not reached"}, {Kind: event.VendorCalled, Status: 200}}, "Error: own", &event.ErrorOf{Author: event.ErrorTurn}},
+		// A call that began before the refusal and was answered after it is not the last.
+		{[]event.Event{{Kind: event.ModelRequested, Exchange: "x"}, {Kind: event.CallRefused, Status: 413, Error: "too large"}, {Kind: event.ModelResponded, Exchange: "x", Status: 429, Error: "slow down", ErrorOf: vendors}}, "too large", nil},
 		{[]event.Event{{Kind: event.VendorCalled, Status: 200}}, "Error: own", &event.ErrorOf{Author: event.ErrorTurn}},
 	} {
 		turn, hold := fmt.Sprintf("t_%d", i), fmt.Sprintf("h_%d", i)

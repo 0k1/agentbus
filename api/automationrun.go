@@ -110,6 +110,48 @@ func (a *API) runOpen(run string) func() error {
 	}
 }
 
+// runKeys is queue.RunKeys, from the record.
+func (a *API) runKeys(run string) ([]string, error) {
+	evs, err := a.cfg.Store.EventsByID(runStartedID(run))
+	if err != nil || len(evs) == 0 {
+		return nil, err
+	}
+	return a.keysOf(evs[0].Automation)
+}
+
+// keysOf are the keys the run of belongs to: the one it acts with, and the one its
+// automation belongs to.
+func (a *API) keysOf(of *event.Automation) ([]string, error) {
+	added, err := a.cfg.Store.EventsByID(automationAddedID(of.ID))
+	if err != nil || len(added) == 0 {
+		return []string{of.KeyID}, err
+	}
+	return []string{of.KeyID, added[0].Automation.KeyID}, nil
+}
+
+// stopIfKeyEnded stops the run of when a key it belongs to has ended, or one a run
+// above it does, as asked by who ended that key.
+func (a *API) stopIfKeyEnded(of *event.Automation) (stopped bool, err error) {
+	var ended *queue.KeyEnded
+	if err := a.cfg.Queue.RunsLive(queue.DefaultTeam, append([]string{of.Run}, of.Runs...)); !errors.As(err, &ended) {
+		return false, err
+	}
+	_ = a.recordKeys() // so that the record says who; what cannot be written now is still due
+	evs, err := a.cfg.Store.EventsByID("evt_kr_" + ended.ID)
+	if err != nil {
+		return false, err
+	}
+	var by *event.By
+	if len(evs) > 0 {
+		by = evs[0].By
+	}
+	err = a.cfg.Queue.WithLive(queue.DefaultTeam, "control", func() error {
+		_, err := a.cancelRun(of, stepKeyEnded, by)
+		return err
+	})
+	return err == nil, err
+}
+
 // runStopped is queue.RunStopped, from the record.
 func (a *API) runStopped(run string) (bool, error) {
 	evs, err := a.cfg.Store.EventsByID(runEndedID(run))
@@ -245,7 +287,7 @@ type RunList struct {
 // RunView is one run.
 type RunView struct {
 	RunFacts
-	Key     string                 `json:"key" doc:"The id of the key its steps are asked with."`
+	Key     string                 `json:"key,omitempty" names:"key,leave" doc:"The id of the key its steps are asked with. Absent when it is not yours and your key may not read it (getKey)."`
 	Session string                 `json:"session,omitempty" doc:"The session of turn. Absent for an API key's."`
 	Turn    string                 `json:"turn,omitempty" doc:"The turn that started it, or that added the automation a schedule or an event started."`
 	Due     *time.Time             `json:"due,omitempty" doc:"For schedule: when it was due, in UTC."`
@@ -283,8 +325,6 @@ const (
 	runTooBig     = "inputs are at most 256 KiB"
 )
 
-var errOwnerEnded = errors.New("api: the automation's key has ended")
-
 // maxRunInputs bounds a run's inputs, in bytes of JSON.
 const maxRunInputs = 256 << 10
 
@@ -292,10 +332,14 @@ const maxRunInputs = 256 << 10
 // it, or queue.ErrRunEnded. It is queue.ErrCircle for a run an event or a step
 // starts when its automation is on the way there already. Nothing else makes a run's start
 // (queue.TestAllWorkCarriesItsRuns). It is asked in the hold of the queue's lock
-// that the start is written in.
+// that the start is written in. The keys the run belongs to are asked there too:
+// a queue.ErrTreeRevoked when one has ended.
 func (a *API) startsRun(c queue.Cause, e event.Event, of event.Automation) (event.Event, error) {
-	var err error
-	of.Runs, of.Via, err = a.cfg.Queue.RunsFor(queue.DefaultTeam, c)
+	keys, err := a.keysOf(&of)
+	if err != nil {
+		return e, err
+	}
+	of.Runs, of.Via, err = a.cfg.Queue.RunsFor(queue.DefaultTeam, c, keys...)
 	if err == nil && (of.Trigger == byEvent || of.Trigger == byStep) && slices.Contains(of.Via, of.Name) {
 		err = queue.ErrCircle
 	}
@@ -386,9 +430,6 @@ func (a *API) runAutomation(w http.ResponseWriter, r *http.Request, name string)
 		if found = there && now.ID == m.ID; err != nil || !found {
 			return err
 		}
-		if a.keyEnded(m.KeyID) {
-			return errOwnerEnded
-		}
 		start, err := a.startsRun(c.cause(), e, of)
 		if err != nil {
 			return err
@@ -397,11 +438,11 @@ func (a *API) runAutomation(w http.ResponseWriter, r *http.Request, name string)
 		return err
 	})
 	switch {
-	case writeRevoked(w, err):
+	case errors.Is(err, queue.ErrTreeRevoked) && a.keyEnded(m.KeyID):
+		writeError(w, http.StatusConflict, ownerEnded)
+	case a.writeKeyEnded(w, r, err):
 	case errors.Is(err, queue.ErrCircle):
 		writeError(w, http.StatusConflict, runCircle)
-	case errors.Is(err, errOwnerEnded):
-		writeError(w, http.StatusConflict, ownerEnded)
 	case err != nil:
 		a.internal(w)
 	case !found:

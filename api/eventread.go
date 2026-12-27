@@ -81,20 +81,33 @@ func (r *eventReader) serves(data []byte) (out []byte, ok bool) {
 			r.sent["error"] = text
 		}
 	}
-	if len(r.sent) == 0 {
-		return data, true
-	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(data, &fields) != nil {
-		return nil, false
-	}
-	for name, text := range r.sent {
-		if delete(fields, name); text != "" {
-			fields[name], _ = json.Marshal(text)
+	for path, text := range r.sent {
+		var err error
+		if data, err = resent(data, path, text); err != nil {
+			return nil, false
 		}
 	}
-	out, err := json.Marshal(fields)
-	return out, err == nil
+	return data, true
+}
+
+// resent is the JSON object data with text in place of the field at path, its names
+// joined with dots, or without that field for "".
+func resent(data []byte, path, text string) ([]byte, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	name, below, deep := strings.Cut(path, ".")
+	var err error
+	if deep {
+		fields[name], err = resent(fields[name], below, text)
+	} else if delete(fields, name); text != "" {
+		fields[name], err = json.Marshal(text)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(fields)
 }
 
 // keptOf is what decides who reads the error of e, an event of an on or an

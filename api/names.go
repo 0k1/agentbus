@@ -27,22 +27,22 @@ func named(f reflect.StructField) (kind, by string, leave bool) {
 // shows says the caller may be told v, a pointer to a struct: it may read each
 // thing v names. A field tagged leave that names one it may not read is taken out
 // of v in place, and of a list the items that do, and a reason is told as it may be
-// (reason); r.sent says which. A session or a turn is asked by action, which reads
+// (reason); r.sent says which, by its path from v. A session or a turn is asked by action, which reads
 // the like of v in that session.
 func (r *eventReader) shows(v any, action string) bool {
-	return r.all || r.walk(reflect.ValueOf(v), action)
+	return r.all || r.walk(reflect.ValueOf(v), action, "")
 }
 
-func (r *eventReader) walk(v reflect.Value, action string) bool {
+func (r *eventReader) walk(v reflect.Value, action, at string) bool {
 	switch v.Kind() {
 	case reflect.Pointer:
-		return v.IsNil() || r.walk(v.Elem(), action)
+		return v.IsNil() || r.walk(v.Elem(), action, at)
 	case reflect.Slice:
 		if v.Type().Elem().Kind() == reflect.Uint8 {
 			return true
 		}
 		for i := range v.Len() {
-			if !r.walk(v.Index(i), action) {
+			if !r.walk(v.Index(i), action, at) {
 				return false
 			}
 		}
@@ -61,8 +61,10 @@ func (r *eventReader) walk(v reflect.Value, action string) bool {
 		reads := func(x reflect.Value) bool { return x.Len() == 0 || r.names(kind, x.String(), action) }
 		ok := true
 		switch {
+		case kind == "" && f.Anonymous:
+			ok = r.walk(in, action, at)
 		case kind == "":
-			ok = r.walk(in, action)
+			ok = r.walk(in, action, at+jsonName(f)+".")
 		case kind == "reason":
 			in.SetString(r.reason(in.String(), v.FieldByName("Kept").Interface().(kept)))
 		case in.Kind() == reflect.Pointer: // named by a field of its own
@@ -91,7 +93,7 @@ func (r *eventReader) walk(v reflect.Value, action string) bool {
 			return false
 		}
 		in.SetZero()
-		r.sent[jsonName(f)] = ""
+		r.sent[at+jsonName(f)] = ""
 	}
 	return true
 }
@@ -147,8 +149,8 @@ func (r *eventReader) names(kind, value, action string) bool {
 		return r.automation(value)
 	case "agent":
 		return r.agentCalled(value)
-	case "key":
-		return r.key(value, "")
+	case "key": // the caller's own it knows
+		return value == ownKey(r.c) || r.key(value, "")
 	}
 	return false
 }

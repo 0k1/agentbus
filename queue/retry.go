@@ -367,7 +367,7 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 		return "", err
 	}
 	below, err := q.runsFor(tx, j.Team, links.cause())
-	if errors.Is(err, ErrRunEnded) {
+	if errors.Is(err, ErrRunEnded) || errors.Is(err, ErrTreeRevoked) {
 		return ReasonUnreachable, nil
 	} else if err != nil {
 		return "", err

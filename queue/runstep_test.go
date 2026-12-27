@@ -13,11 +13,13 @@ import (
 type runRig struct {
 	*timerRig
 	stopped map[string]bool
+	keys    map[string][]string // those each run belongs to
 }
 
 func newRunRig(t *testing.T) *runRig {
-	x := &runRig{timerRig: newTimerRig(t), stopped: map[string]bool{}}
+	x := &runRig{timerRig: newTimerRig(t), stopped: map[string]bool{}, keys: map[string][]string{}}
 	x.q.ReadRunStoppedWith(func(run string) (bool, error) { return x.stopped[run], nil })
+	x.q.ReadRunKeysWith(func(run string) ([]string, error) { return x.keys[run], nil })
 	return x
 }
 

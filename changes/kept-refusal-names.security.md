@@ -4,4 +4,4 @@
   other reader gets a fixed sentence. What an agent, a service or a model's
   vendor said is content, as a step's result is. The event says which of the two
   it is (`error_of`). A request AgentBus's gateway refused is AgentBus's own
-  reason, though the agent repeats it.
+  reason, though the agent repeats it, when it is the last thing the turn tried.

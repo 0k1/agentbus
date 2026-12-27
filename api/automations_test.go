@@ -464,8 +464,9 @@ func TestAStepAsksWithTheRunsKey(t *testing.T) {
 	if code, raw := with(t, x.env, token, "DELETE", "/api/v0/keys/"+narrow.ID, ""); code != 204 {
 		t.Fatalf("revoke: %d %s", code, raw)
 	}
-	x.finish(t, x.theTurn(t, runs[1], "scan"), "a reply", "")
-	if v := x.want(t, runs[1], "canceled", "completed", "waiting"); !strings.Contains(v.Error, stepKeyEnded) || len(x.stepJobs(t, runs[1], "file")) != 0 {
+	// Its turn that waits is never taken: the queue asks the run's key too.
+	x.settle(t)
+	if v := x.want(t, runs[1], "canceled", "canceled", "waiting"); !strings.Contains(v.Error, stepKeyEnded) || len(x.stepJobs(t, runs[1], "file")) != 0 {
 		t.Errorf("revoked: %+v", v)
 	}
 }

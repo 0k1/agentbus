@@ -282,6 +282,7 @@ var agentRefusals = map[string]string{
 	// The owner ended a key the work needs: the agent's, or one above it.
 	`API.turnAgent: why.Error()`: limBrake,
 	`API.writeKeyEnded: why + ", so nothing new is started or made with it or below it"`: limBrake,
+	`writeRevoked: ended.Why() + ", so nothing new is started or made for it"`:           limBrake, // the same, of a key its work belongs to
 	// Sessions and workspaces.
 	// An archive removes files: the person's own hand only
 	// (his call, 2026-12-22, DESIGN_session_lifecycle).

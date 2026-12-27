@@ -8,7 +8,8 @@
   work it is on the way to: `on.skipped` says why.
 - **Ending a key stops its automations**, and those of the keys below it: nothing
   starts them again, and their open runs are stopped. So is a run started with
-  such a key. `GET /api/v0/keys/{id}/made` lists them first
+  such a key. From the moment the key ends, no turn, command or other work of
+  such a run starts, and its turns send nothing more out. `GET /api/v0/keys/{id}/made` lists them first
   (`ends.automations`).
 - **Automations: a step may run another automation.** The step ends when that
   run does, with its outputs, and a stop reaches it.

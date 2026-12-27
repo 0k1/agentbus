@@ -73,7 +73,7 @@ type OnView struct {
 	Every    string     `json:"every,omitempty" doc:"For a timer: its interval."`
 	Cron     string     `json:"cron,omitempty" doc:"For a timer: its cron fields."`
 	Timezone string     `json:"timezone,omitempty" doc:"For a timer with cron: its timezone."`
-	Key      string     `json:"key,omitempty" doc:"For a timer, and for one that starts an automation: the id of the key that asks for each turn or run."`
+	Key      string     `json:"key,omitempty" names:"key,leave" doc:"For a timer, and for one that starts an automation: the id of the key that asks for each turn or run. Absent when it is not yours and your key may not read it (getKey)."`
 	Starts   *OnTurn    `json:"starts,omitempty" doc:"For a timer: the turn it starts, as turn was sent."`
 	Due      *time.Time `json:"due,omitempty" doc:"For a timer: when it is next due, in UTC."`
 	Skipped  *OnSkip    `json:"skipped,omitempty" doc:"For a timer, and for one that starts an automation: the last start it skipped, and why. Absent once it has started one since."`

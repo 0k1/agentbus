@@ -20,7 +20,8 @@ type Step struct {
 }
 
 // StepAsk is the step a turn is asked for by. Open is asked in the job's own
-// write, and its error makes no job: ErrRunEnded once the run has ended. A run
+// write, and its error makes no job: ErrRunEnded once the run has ended, or a
+// KeyEnded once a key it belongs to has. A run
 // is stopped under the same lock (WithLive), so of a stop and a step's turn
 // one is always first, and a stopped run is never left with a turn nobody
 // stops.
@@ -47,6 +48,13 @@ type RunStopped func(run string) (bool, error)
 // ReadRunStoppedWith sets how the queue reads that a run was stopped. Without
 // it no work is refused for one.
 func (q *Queue) ReadRunStoppedWith(r RunStopped) { q.runStopped = r }
+
+// RunKeys are the keys a run belongs to, from control's record.
+type RunKeys func(run string) ([]string, error)
+
+// ReadRunKeysWith sets how the queue reads them. Without it work is held to the
+// key it acts with alone.
+func (q *Queue) ReadRunKeysWith(r RunKeys) { q.runKeys = r }
 
 // RunWork are the ids of the jobs a stop of run would stop now (StopRun).
 func (q *Queue) RunWork(team, run string) ([]string, error) {

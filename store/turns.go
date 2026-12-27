@@ -69,7 +69,7 @@ type Turn struct {
 	// copy. A turn id is in a workspace.discarded's dropped_turns for its own
 	// workspace.
 	Discarded bool   `json:"discarded,omitempty" doc:"The turn's file changes were dropped by a discard of its workspace. Its conversation stays in the record; its edits are gone from the copy, as after a discard."`
-	Error     string `json:"error,omitempty" doc:"A failed run's turn: why it failed, why its child could not start, from its run.ended; else the error of its last model call's reply, when the vendor or control's relay refused that call with a status other than 200, or of what AgentBus's gateway refused after that call and did not send; else its run.ended's error: the agent's own error line from its stderr (the first line that starts with error or fatal, else the first that is not a list item, at most 300 bytes), or its exit code. A failure its harness knows reads in plain words that say what to do, and the agent's line is then in error_tail. Its state is then failed. A turn from before 0.5.7 whose run.ended has no error takes the error line of error_tail."`
+	Error     string `json:"error,omitempty" doc:"A failed run's turn: why it failed, why its child could not start, from its run.ended; else the error of the last call its agent tried, when that one failed: the vendor or control's relay refused it with a status other than 200, or AgentBus's gateway refused it and did not send it; else its run.ended's error: the agent's own error line from its stderr (the first line that starts with error or fatal, else the first that is not a list item, at most 300 bytes), or its exit code. A failure its harness knows reads in plain words that say what to do, and the agent's line is then in error_tail. Its state is then failed. A turn from before 0.5.7 whose run.ended has no error takes the error line of error_tail."`
 	// ErrorOf is who wrote Error, for a runner's finish.
 	ErrorOf   *event.ErrorOf `json:"-"`
 	ErrorTail string         `json:"error_tail,omitempty" doc:"A run's turn whose agent exited with an error: the last lines it wrote to stderr, from its run.ended (at most 20 lines and 2 KiB, anything shaped like a secret hidden)."`
@@ -172,19 +172,16 @@ func turnsSQL(where string) string {
 					AND c.kind = 'model.requested' AND c.seq <= ?) AS calls,
 				` + lastCall("AND c.seq <= ?") + ` AS last_call,
 				(SELECT MAX(c.seq) FROM events c WHERE c.session = e.session AND c.turn = e.turn
-					AND c.kind = 'model.requested' AND c.seq <= ?) AS last_any
+					AND c.kind IN ('model.requested', 'replay.failed', 'call.refused', 'vendor.called') AND c.seq <= ?) AS last_try
 			FROM events e WHERE ` + where + ` ORDER BY e.seq DESC LIMIT ?
 		), u AS (
 			SELECT t.seq, t.calls, t.last_call,
-				(SELECT p.seq FROM events p INDEXED BY events_replies
+				CASE WHEN a.kind <> 'model.requested' THEN a.seq ELSE (SELECT p.seq FROM events p INDEXED BY events_replies
 					WHERE p.kind = 'model.responded' AND p.session = t.session AND p.turn = t.turn
 					AND COALESCE(json_extract(p.data, '$.exchange'), '') = COALESCE(json_extract(a.data, '$.exchange'), '')
 					AND p.seq <= ? AND (COALESCE(json_extract(a.data, '$.exchange'), '') <> '' OR p.seq > a.seq)
-					ORDER BY p.seq LIMIT 1) AS refusal,
-				(SELECT MAX(p.seq) FROM events p WHERE p.session = t.session AND p.turn = t.turn
-					AND p.kind IN ('replay.failed', 'call.refused', 'vendor.called') AND p.seq > COALESCE(t.last_any, 0) AND p.seq <= ?
-					AND json_extract(p.data, '$.error') IS NOT NULL) AS unsent
-			FROM t LEFT JOIN events a ON a.seq = t.last_any
+					ORDER BY p.seq LIMIT 1) END AS outcome
+			FROM t LEFT JOIN events a ON a.seq = t.last_try
 		), nb AS MATERIALIZED (
 			SELECT x.session,
 				(SELECT COUNT(*) FROM events n INDEXED BY events_turn_started
@@ -196,13 +193,12 @@ func turnsSQL(where string) string {
 			COALESCE(json_extract(s.data, '$.folder'), ''), COALESCE(json_extract(s.data, '$.idempotency_key'), ''), COALESCE(json_extract(s.data, '$.message'), ''),
 			COALESCE(json_extract(s.data, '$.origin'), ''),
 			u.calls, COALESCE(json_extract(q.data, '$.model'), ''),
-			CASE WHEN COALESCE(json_extract(r.data, '$.status'), 0) NOT IN (0, 200) THEN ` + errorSQL("r") + ` ELSE ` + errorSQL("x") + ` END,
+			CASE WHEN r.kind = 'replay.failed' OR COALESCE(json_extract(r.data, '$.status'), 0) NOT IN (0, 200) THEN ` + errorSQL("r") + ` END,
 			nb.base + ROW_NUMBER() OVER (PARTITION BY s.session ORDER BY s.seq)
 		FROM u JOIN events s ON s.seq = u.seq
 			JOIN nb ON nb.session = s.session
 			LEFT JOIN events q ON q.seq = u.last_call
-			LEFT JOIN events r ON r.seq = u.refusal
-			LEFT JOIN events x ON x.seq = u.unsent
+			LEFT JOIN events r ON r.seq = u.outcome
 		ORDER BY s.seq DESC`
 }
 
@@ -317,14 +313,15 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 		where += ` AND e.seq < ?`
 		args = append(args, q.Before)
 	}
-	args = append(args, q.Limit+1, hi, hi)
+	args = append(args, q.Limit+1, hi)
 	// The list carries no prompt or reply text; the single turn serves them
 	// (api.Turn, store.TurnText).
 	//
 	// The turn's model is its last call's: its model.requested with the
 	// highest seq that is not a side call (lastCall). Its refusal is that of
-	// its newest call of any kind, a side call's too: a harness that stops
-	// when the vendor refuses its check of a command stopped for that reason.
+	// its last try alone, if that failed: a call of any kind, a side call's too
+	// (a harness that stops when the vendor refuses its check of a command
+	// stopped for that reason), or a request the gateway refused.
 	// A call's reply is the model.responded with the same exchange, the first
 	// if there are several; a request with no exchange takes the first reply
 	// after it that has none either. That is how the cockpit pairs a turn's
@@ -336,11 +333,11 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 	}
 	type key struct{ session, turn string }
 	at := map[key]int{}
-	// refused: the error of a turn's newest call, a side call's too, when the
-	// vendor, or the relay on its way, refused it with a status other than 200;
-	// else of what a gateway refused after that call and sent nowhere: a request
-	// whose history could not be put in front, or was too large, or a call that
-	// gets no credential. The agent may repeat any of them as a line of its own.
+	// refused: the error of a turn's last try, when that failed: a call the
+	// vendor, or the relay on its way, refused with a status other than 200, or
+	// what a gateway refused and sent nowhere, such as a request whose history
+	// could not be put in front, or was too large, or a call that gets no
+	// credential. The agent may repeat any of them as a line of its own.
 	refused := map[key]sql.NullString{}
 	size := 0
 	stop := func() {

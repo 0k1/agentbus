@@ -374,7 +374,7 @@ func (q *Queue) AddNote(team, turn, text string) (Note, error) {
 // oldest first, that the job's turn may be given now: AgentBus's own, and
 // the messages for its own agent that no barrier stands before (givenSQL).
 // Any other job has none.
-func pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
+func (q *Queue) pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 	if j.Kind != KindTurn || j.Session == "" {
 		return nil, nil
 	}
@@ -385,7 +385,7 @@ func pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 	}
 	var out []Note
 	for _, n := range all {
-		ok, err := noteLive(tx, j, n.job)
+		ok, err := q.noteLive(tx, j, n.job)
 		if err != nil {
 			return nil, err
 		}
@@ -398,7 +398,7 @@ func pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 
 // noteLive says whether a note whose message is job (empty for a note of
 // AgentBus's own) may be offered to turn job to, or claimed: the job's agent's
-// key is live (jobLive), the one rule every turn is held to at its use, and the
+// key, and each its work belongs to, is live (jobLive), the one rule every turn is held to at its use, and the
 // two carry the same runs (carries.go).
 // Offering a note and claiming it are its uses (private report, 2026-12-14:
 // a message a revoke could not withdraw, as a working turn held its note,
@@ -407,11 +407,11 @@ func pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 // delivered nor claimed; its job stays queued, behind the running turn in
 // its lane, and ends cancelled, reason revoked, when a runner would take it
 // (revokedJob), which withdraws the note for good (pendingNote).
-func noteLive(tx *sql.Tx, to Job, job string) (bool, error) {
+func (q *Queue) noteLive(tx *sql.Tx, to Job, job string) (bool, error) {
 	if job == "" {
 		return true, nil
 	}
-	switch err := jobLive(tx, to.Team, job); {
+	switch err := q.jobLive(tx, to.Team, job); {
 	case errors.Is(err, ErrTreeRevoked):
 		return false, nil
 	case err != nil:
@@ -515,7 +515,7 @@ func (q *Queue) AttemptNotes(runnerID, attemptID string, number int, messages bo
 		if err != nil {
 			return err
 		}
-		all, err := pendingNotes(tx, j, nanos(now))
+		all, err := q.pendingNotes(tx, j, nanos(now))
 		for _, n := range all {
 			if messages || n.Message == "" {
 				out = append(out, n)
@@ -564,7 +564,7 @@ func (q *Queue) ClaimNotes(runnerID, attemptID string, number int, ids []int64) 
 			if !job.Valid {
 				continue
 			}
-			ok, err := noteLive(tx, j, job.String)
+			ok, err := q.noteLive(tx, j, job.String)
 			if err != nil {
 				return err
 			}

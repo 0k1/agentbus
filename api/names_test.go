@@ -29,7 +29,6 @@ var notNamed = map[string]string{
 	"Automation.Name":    "what the event is about: its guard has asked",
 	"Automation.Run":     "what the event is about: its guard has asked",
 	"Automation.On":      "the automation's own schedule or event",
-	"Automation.KeyID":   "the run's own key, session and turn are shown to who may read the run",
 	"Automation.Session": "the run's own, or its step's",
 	"Automation.Turn":    "the run's own, or its step's",
 	"Automation.Step":    "a step of the run's own file",
@@ -39,13 +38,11 @@ var notNamed = map[string]string{
 
 	"OnView.ID":     "what the view is about",
 	"OnView.Turn":   "the one turn or command of an on made before 0.6.8, asked by the session it delivers to",
-	"OnView.Key":    "the on's own key: getKey is at permissions, so an agent that may read the on would lose it",
 	"OnView.Starts": "the turn a timer starts, as it was sent: who may read the timer reads it",
 
 	"RunFacts.ID":         "what the view is about: its route has asked",
 	"RunFacts.Automation": "what the view is about: its route has asked",
 	"RunFacts.FailedStep": "a step of the run's own file",
-	"RunView.Key":         "the run's own key, session and turn are shown to who may read the run",
 	"RunView.Session":     "the run's own",
 	"RunView.Turn":        "the run's own",
 	"RunStep.ID":          "a step of the run's own file",
@@ -57,7 +54,6 @@ var notNamed = map[string]string{
 	"AutomationFacts.On":   "the automation's own file",
 	"AutomationView.ID":    "what the view is about: its route has asked",
 	"AutomationView.File":  "the automation's own file",
-	"AutomationView.Key":   "the key it belongs to: who may read it is told whose it is",
 }
 
 // wordsOnly are the fields, by their JSON names, in which AgentBus puts no id and no
@@ -69,7 +65,7 @@ var wordsOnly = map[string]string{
 	"reason":       "a word of a fixed list: why an on ended or skipped",
 	"trigger":      "a word of a fixed list: what started a run",
 	"state":        "a word of a fixed list",
-	"start":        "schedule or event",
+	"start":        "schedule, event or call",
 	"every":        "an interval, as the person wrote it",
 	"cron":         "five fields of times, as the person wrote them",
 	"timezone":     "a zone of the IANA list",
@@ -90,8 +86,8 @@ var wordsOnly = map[string]string{
 func TestEveryNameSaysWhatItNames(t *testing.T) {
 	t.Parallel()
 	excused, words, seen := map[string]bool{}, map[string]bool{}, map[reflect.Type]bool{}
-	var look func(ty reflect.Type, inEvent bool)
-	look = func(ty reflect.Type, inEvent bool) {
+	var look func(ty reflect.Type, inEvent, inList bool)
+	look = func(ty reflect.Type, inEvent, inList bool) {
 		for ty.Kind() == reflect.Pointer || ty.Kind() == reflect.Slice {
 			ty = ty.Elem()
 		}
@@ -106,8 +102,8 @@ func TestEveryNameSaysWhatItNames(t *testing.T) {
 			}
 			at := ty.Name() + "." + f.Name
 			kind, by, leave := named(f)
-			if inEvent && (leave || kind == "reason") {
-				t.Errorf("%s: only a field of the event itself can be left out of it (eventReader.serves)", at)
+			if inEvent && (leave && inList || kind == "reason") {
+				t.Errorf("%s: a field in a list cannot be left out of an event, nor a reason told there (resent)", at)
 			}
 			if notNamed[at] != "" {
 				excused[at] = true
@@ -123,7 +119,7 @@ func TestEveryNameSaysWhatItNames(t *testing.T) {
 			text := in.Kind() == reflect.String || in == reflect.TypeFor[json.RawMessage]() || in.Kind() == reflect.Map || in.Kind() == reflect.Interface
 			switch {
 			case kind == "" && !text:
-				look(f.Type, inEvent)
+				look(f.Type, inEvent, inList || f.Type.Kind() == reflect.Slice)
 			case kind == "" && wordsOnly[jsonName(f)] != "":
 				words[jsonName(f)] = true
 			case kind == "reason" && f.Type.Kind() == reflect.String && by == "" && !leave:
@@ -145,10 +141,10 @@ func TestEveryNameSaysWhatItNames(t *testing.T) {
 		}
 	}
 	for _, v := range []any{event.On{}, event.Automation{}, event.By{}} {
-		look(reflect.TypeOf(v), true)
+		look(reflect.TypeOf(v), true, false)
 	}
 	for _, v := range []any{OnView{}, RunView{}, AutomationFacts{}, AutomationView{}} {
-		look(reflect.TypeOf(v), false)
+		look(reflect.TypeOf(v), false, false)
 	}
 	for at := range notNamed {
 		if !excused[at] {
@@ -307,7 +303,7 @@ func TestAnOnDoesNotSayWhoMadeIt(t *testing.T) {
 	x.added(t, "tok_"+w.Turn, startedBy(gapScan, hourly), nil)
 	list := func(bearer string) string {
 		code, raw := with(t, x.env, bearer, "GET", "/api/v0/ons", "")
-		if code != http.StatusOK || !strings.Contains(raw, `"automation":"gap_scan"`) || !strings.Contains(raw, `"key":"key_`) {
+		if code != http.StatusOK || !strings.Contains(raw, `"automation":"gap_scan"`) {
 			t.Fatalf("%d %s", code, raw)
 		}
 		return raw
@@ -321,6 +317,62 @@ func TestAnOnDoesNotSayWhoMadeIt(t *testing.T) {
 			t.Errorf("with %s: %s", lines, got)
 		}
 	}
+}
+
+// The key an automation belongs to, and the one a run acts with, are named to who may
+// read that key and to whoever acts with it, in the views, the ons and the events; to
+// another the field alone is left out, and all else is sent as it is.
+func TestAKeyIsNamedToWhoMayReadIt(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	const noKeys = `"policy":{"forbid":[{"action":"getKey"}]}`
+	owner, starter := keyWith(t, x.env, token, "owner", noKeys), keyWith(t, x.env, token, "starter", noKeys)
+	blind, reader := madeWith(t, x, `{"forbid":[{"action":"getKey"}]}`), madeWith(t, x, `{"forbid":[{"action":"removeOn"}]}`)
+	x.added(t, owner.Key, startedBy(gapScan, hourly+"\n  call: {}"), nil)
+	x.goes(t, time.Hour)
+	due, called := x.nRuns(t, "gap_scan", 1)[0].ID, x.run(t, starter.Key, "gap_scan", `{}`)
+	whole, wholeSeqs := x.stream(t, token)
+	for bearer, sees := range map[string][2]bool{token: {true, true}, reader: {true, true}, owner.Key: {true, false}, starter.Key: {false, true}, blind: {false, false}} {
+		for path, of := range map[string]struct {
+			id   string
+			sees bool
+		}{
+			"/api/v0/automations/gap_scan":       {owner.ID, sees[0]},
+			"/api/v0/ons":                        {owner.ID, sees[0]},
+			"/api/v0/automations/runs/" + due:    {owner.ID, sees[0]},
+			"/api/v0/automations/runs/" + called: {starter.ID, sees[1]},
+		} {
+			code, raw := with(t, x.env, bearer, "GET", path, "")
+			if code != http.StatusOK || strings.Contains(raw, of.id) != of.sees || strings.Contains(raw, `"key":"key_`) != of.sees {
+				t.Errorf("%s, sees %v: %d %s", path, of.sees, code, raw)
+			}
+		}
+		sent, seqs := x.stream(t, bearer)
+		n := 0
+		for i, e := range whole {
+			if e.Automation == nil || e.Automation.KeyID == "" {
+				continue
+			}
+			n++
+			j := slices.IndexFunc(sent, func(o event.Event) bool { return o.ID == e.ID })
+			if j < 0 || seqs[j] != wholeSeqs[i] {
+				t.Fatalf("%s is not sent", e.Kind)
+			}
+			told := map[string]bool{owner.ID: sees[0], starter.ID: sees[1]}[e.Automation.KeyID]
+			want, of := e, *e.Automation
+			if !told {
+				of.KeyID = ""
+			}
+			want.Automation, want.By = &of, sent[j].By
+			if !reflect.DeepEqual(sent[j], want) || !told && sent[j].By != nil && sent[j].By.KeyID != "" {
+				t.Errorf("%s, told %v, is sent as\n%+v %+v, want\n%+v", e.Kind, told, sent[j], sent[j].Automation, of)
+			}
+		}
+		if n != 3 {
+			t.Errorf("%d events name a key, want 3", n)
+		}
+	}
+	x.holdsNoOther(t)
 }
 
 // The start of a run says the runs it is below, however far up, to who may read

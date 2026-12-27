@@ -163,7 +163,7 @@ type AutomationView struct {
 	Added  time.Time        `json:"added"`
 	File   packages.Package `json:"package" doc:"Its file, as control reads it."`
 	With   json.RawMessage  `json:"with,omitempty" doc:"The inputs given as it was added."`
-	Key    string           `json:"key,omitempty" doc:"The id of the key it belongs to, which added it. A run its schedule or its event starts acts with that key, and the automation ends with it."`
+	Key    string           `json:"key,omitempty" names:"key,leave" doc:"The id of the key it belongs to, which added it. A run its schedule or its event starts acts with that key, and the automation ends with it. Absent when it is not yours and your key may not read it (getKey)."`
 	OwnStarts
 }
 

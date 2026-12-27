@@ -119,7 +119,7 @@ func runsOf(id string) string {
 }
 
 // runsFor is what work caused by c carries, or ErrRunEnded when one of those
-// runs was stopped. It is asked in the write that makes the work, and a run is
+// runs was stopped, or a KeyEnded when a key one belongs to has ended. It is asked in the write that makes the work, and a run is
 // stopped under the same lock, so of the two one is always first: the work is
 // refused, or StopRun finds it.
 func (q *Queue) runsFor(db reader, team string, c Cause) (carried, error) {
@@ -154,6 +154,9 @@ func (q *Queue) runsFor(db reader, team string, c Cause) (carried, error) {
 		} else if stopped {
 			return carried{}, ErrRunEnded
 		}
+	}
+	if err := q.runsLive(db, team, runs); err != nil {
+		return carried{}, err
 	}
 	return carried{runs: runs, via: via, read: true}, nil
 }
@@ -195,8 +198,12 @@ func carriedOf(db reader, query string, args ...any) (runs, via []string, err er
 var ErrCircle = errors.New("queue: the automation is on the way to this work")
 
 // RunsFor is runsFor for a run about to start, which control's record keeps, and
-// for a caller a due timer asks as. It may be asked inside WithLive.
-func (q *Queue) RunsFor(team string, c Cause) (runs, via []string, err error) {
+// for a caller a due timer asks as. keys are those the new run belongs to, which
+// must be live too. It may be asked inside WithLive.
+func (q *Queue) RunsFor(team string, c Cause, keys ...string) (runs, via []string, err error) {
+	if err := live(q.rd, team, keys); err != nil {
+		return nil, nil, err
+	}
 	below, err := q.runsFor(q.rd, team, c)
 	return below.runs, below.via, err
 }
