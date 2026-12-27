@@ -363,7 +363,7 @@ var routes = slices.Concat([]route{
 		tag:     "Reactions",
 		summary: "List ons",
 		doc: "The ons still waiting to react, oldest first: each one's id, its event, what it watches (filter.session for an on over a session; turn for an on over one turn or command, which control registers for a command, or was made before 0.6.8), the session it delivers to, and the turn that registered it. An on over one turn is gone once it has fired; any on is gone once removed. A timer (event timer) is listed with its schedule, its key, the turn it starts (starts), when it is next due (due) and the last due time it skipped (skipped); it is gone once its key is revoked. Control's built-in ons over the record (the put-away) are not listed.\n\n" +
-			"An on is listed to a caller whose key may read the ons of the session it delivers to and of the one it watches, for an API key and a turn token alike; a timer whose turns open new sessions, to one whose key may list ons with no session named. " +
+			"An on is listed to a caller whose key may read the ons of the session it delivers to and of the one it watches, for an API key and a turn token alike; a timer whose turns open new sessions, to one whose key may list ons with no session named. One that starts an automation is listed to a caller that may also read that automation, and the agent or the automation whose turns it watches. " +
 			"With session, only the ons that deliver to that session. No body is read.",
 		query:   []param{{name: "session", doc: "Only the ons that deliver to this session. Sent twice, empty or not a session id, it is refused (400)."}},
 		replies: []reply{ok(200, OnList{}, "The ons."), badRequest, storeFailed},
@@ -372,7 +372,7 @@ var routes = slices.Concat([]route{
 		idDoc:   "An on's id (on_...), as POST /api/v0/ons named it.",
 		tag:     "Reactions",
 		summary: "Remove an on",
-		doc:     "Remove an on, a timer too: it stops reacting. Removing one already removed, or one that has fired, is accepted. The caller's key decides, on the session it delivers to and the one it watches, for an API key and a turn token alike. One of control's built-in ons (the put-away) is 404: no caller removes it. No body is read.",
+		doc:     "Remove an on, a timer too: it stops reacting. Removing one already removed, or one that has fired, is accepted. The caller's key decides, on the session it delivers to and the one it watches, for an API key and a turn token alike. One of control's built-in ons (the put-away) is 404: no caller removes it. So is one that starts an automation your key may not read. No body is read.",
 		replies: []reply{{status: 204, doc: "Removed.", empty: true}, turnRefused,
 			fail(403, "The caller's key does not let it remove an on of that session: error names the line."),
 			fail(404, "This service keeps no queue, or no on has this id.")},

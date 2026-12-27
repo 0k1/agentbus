@@ -63,8 +63,10 @@ type NewAutomation struct {
 	Ref   string
 	Maker Maker
 	By    json.RawMessage
-	// Spec is the lines of its key: what its steps need, and nothing else.
-	Spec policy.Spec
+	// Spec is the lines of its key: what its steps need, and nothing else. Needs
+	// is the same as the policy is asked it as they work.
+	Spec  policy.Spec
+	Needs []policy.Ask
 	// Timer is its schedule and Event its event's filter; either may be nil.
 	Timer *Timer
 	Event *OnFilter
@@ -72,12 +74,33 @@ type NewAutomation struct {
 	From int64
 }
 
+// NotAllowed: the maker's key refuses Ask, which a step of the automation needs.
+type NotAllowed struct {
+	Ask      policy.Ask
+	Decision policy.Decision
+}
+
+func (e *NotAllowed) Error() string { return "queue: " + e.Decision.Rule }
+
+// NeedsRefused is the first of needs that chain refuses, nil for none. A key's
+// allow lines may cover a line that a forbid of it, or of one above it, takes
+// away: covering says what may be handed down, and this what then works.
+func NeedsRefused(chain []policy.Link, needs []policy.Ask) *NotAllowed {
+	for _, ask := range needs {
+		if d := policy.Decide(chain, ask); !d.Allow {
+			return &NotAllowed{Ask: ask, Decision: d}
+		}
+	}
+	return nil
+}
+
 // maxStartKeyName is what of an automation's name its key's name holds.
 const maxStartKeyName = MaxKeyName - len("automation ")
 
 // AddAutomation makes the key and the ons of n, and has record write the
 // automation, with its key's id, last in the same write: all of it is there, or
-// nothing. A line the maker's key does not cover is a *policy.Gap.
+// nothing. A line the maker's key does not cover is a *policy.Gap, and one it
+// refuses, as it is now, a *NotAllowed.
 func (q *Queue) AddAutomation(team string, n NewAutomation, record func(key string) error) error {
 	now := q.now()
 	err := q.tx(func(tx *sql.Tx) error {
@@ -106,6 +129,13 @@ func (q *Queue) AddAutomation(team string, n NewAutomation, record func(key stri
 		key, err := valuelessKeyTx(tx, "automation "+name, "", maker, n.Spec, n.By, now)
 		if err != nil {
 			return err
+		}
+		chain, err := chainOf(tx, team, maker)
+		if err != nil {
+			return err
+		}
+		if no := NeedsRefused(chain, n.Needs); no != nil {
+			return no
 		}
 		below, err := q.runsFor(tx, team, n.Maker.cause())
 		if err != nil {
@@ -161,7 +191,7 @@ func (q *Queue) AddAutomation(team string, n NewAutomation, record func(key stri
 
 // EndAutomation takes the ons of automation id off, ends its key, and has record
 // write its end last in the same write, asked by ref. key is "" for one that has
-// none.
+// none. It is safe to repeat.
 func (q *Queue) EndAutomation(team, id, key, ref string, by json.RawMessage, record func() error) error {
 	q.watchMu.Lock()
 	defer q.watchMu.Unlock()

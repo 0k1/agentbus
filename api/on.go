@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -317,8 +318,21 @@ func (a *API) reportBackOn(session, report, key string, c *caller, asker *event.
 		Key: key, Maker: queue.MakerOf(c.cause(), asker.Session, asker.Turn, ""), From: a.cfg.Store.Last()}
 }
 
+// onSeen is on as r's caller is shown it, seen false when it is told of none. The
+// turn whose end started nothing is left out when the caller may not read it.
+func (r *eventReader) onSeen(on queue.On) (v OnView, seen bool) {
+	if !r.on(refsOf(on.Session, jobs.OnOf(on))) {
+		return v, false
+	}
+	v = onView(on)
+	if s := v.Skipped; s != nil && s.Turn != "" && !r.turn(s.Turn) {
+		s.Turn = ""
+	}
+	return v, true
+}
+
 // GET /api/v0/ons: the ons still waiting to react, oldest first, those
-// whose sessions the caller's key may read them on. Control's own ons over the record (the
+// that refer to nothing the caller's key may not read. Control's own ons over the record (the
 // put-away) are not listed: no caller registers or removes them.
 func (a *API) listOns(w http.ResponseWriter, r *http.Request) {
 	if !noBody(w, r) {
@@ -338,13 +352,13 @@ func (a *API) listOns(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
-	c := callerOf(r)
+	see := a.seenBy(callerOf(r))
 	for _, on := range ons {
 		if !queue.Listed(on.Event) || sent && on.Session != session {
 			continue
 		}
-		// Each on is asked of the caller's policy, by the session it
-		// delivers to and the session it watches: both must be readable.
+		// Each on is asked of the caller's policy, by all it refers to
+		// (refsOf): each must be readable.
 		// An on over one turn (Turn, no Filter) is asked by the session it
 		// delivers to only, and that is enough: nothing makes one now
 		// (queue.RegisterOn and a create's Delivery have no caller but tests;
@@ -352,11 +366,9 @@ func (a *API) listOns(w http.ResponseWriter, r *http.Request) {
 		// started), and neither its view nor its removal holds the watched
 		// turn's result: the view names the turn's id, and the reply lands
 		// only in the session it delivers to, asked here.
-		if !c.keepsIn("listOns", on.Session) ||
-			on.Filter.Session != "" && !c.keepsIn("listOns", on.Filter.Session) {
-			continue
+		if v, seen := see.onSeen(on); seen {
+			out.Ons = append(out.Ons, v)
 		}
-		out.Ons = append(out.Ons, onView(on))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -374,6 +386,12 @@ func (a *API) removeOn(w http.ResponseWriter, r *http.Request, id string) {
 	if on, err := a.cfg.Queue.GetOn(queue.DefaultTeam, id); err == nil {
 		if !queue.Listed(on.Event) {
 			// Control's own, over the record: no caller's to remove (listOns).
+			writeError(w, http.StatusNotFound, noOn)
+			return
+		}
+		// One that starts an automation is not there for who may not read what it
+		// refers to. Any other is refused by its session, as it always was.
+		if _, seen := a.seenBy(c).onSeen(on); !seen && on.Action.Automation != "" {
 			writeError(w, http.StatusNotFound, noOn)
 			return
 		}

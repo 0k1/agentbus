@@ -52,6 +52,8 @@ const (
 	addCutShort    = "control stopped while it was being added, so nothing of it was made; add it again"
 )
 
+var errAutomationGone = errors.New("api: the automation was removed")
+
 // given is the text a step gives v, a value of its call. fixed is false when an
 // input of the run, a step or an event fills it.
 func (c stepCall) given(s packages.AutomationStep, v any) (text string, fixed bool) {
@@ -126,31 +128,60 @@ func checkFixed(s packages.AutomationStep, c stepCall) *packages.Refusal {
 	return nil
 }
 
-// ownStart is what an automation that starts by itself is added with.
+// asked is step s's call as the door will ask it, for its action and the object
+// it is known to name: one not known yet is asked as every one of its type, so a
+// line that refuses them all refuses it now, and one that refuses some, then.
+func (c stepCall) asked(on string) policy.Ask {
+	ask := policy.Ask{Action: c.rt.asks(), On: on}
+	switch {
+	case on != "" || c.rt.res == "":
+	case c.rt.fresh:
+		ask.On = policy.New(c.rt.res)
+	default:
+		ask.On = policy.Every(c.rt.res)
+	}
+	return ask
+}
+
+// ownStart is what an automation that starts by itself is added with: the lines of
+// its key, and what its steps ask of the policy.
 type ownStart struct {
 	spec   policy.Spec
+	needs  []policy.Ask
 	filter *queue.OnFilter
 }
 
-// linesOf are the lines the key of p needs: one for each call of a step, what the
-// steps of an automation it runs need too, as they ask with the same key, and
-// startTurn on the agent of the session to that hears the result. chain is that of
-// who adds it.
-func (a *API) linesOf(c *caller, p packages.Package, to string) (policy.Spec, *packages.Refusal) {
+// linesOf are the lines the key of p needs, and what is asked of them: one for each
+// call of a step, what the steps of an automation it runs need too, as they ask
+// with the same key, and startTurn on the agent of the session to that hears the
+// result. c is who adds it, and is told the lines: what c may not read is for them
+// as if it were not there (eventReader).
+func (a *API) linesOf(c *caller, p packages.Package, to string) (own ownStart, bad *packages.Refusal) {
+	see := a.seenBy(c)
 	var allow []policy.Rule
+	need := func(ask policy.Ask) {
+		if !slices.Contains(own.needs, ask) {
+			own.needs = append(own.needs, ask)
+		}
+	}
 	line := func(action, on string) {
 		r := policy.Rule{Action: action, On: on}
 		if !slices.ContainsFunc(allow, func(x policy.Rule) bool { return x.String() == r.String() }) {
 			allow = append(allow, r)
 		}
 	}
-	// hear is the line of a result's delivery to session.
-	hear := func(session string) bool {
-		id, found, err := a.cfg.Store.SessionAgent(ids.SessionID(session))
-		if err == nil && found {
-			line("startTurn", a.agentResource(id))
+	// hear is the line of a result's delivery to session, or why there is none.
+	hear := func(session string) (why string) {
+		if session == "" {
+			return ""
 		}
-		return err == nil && found
+		id, why := see.reportsTo(session)
+		if why == "" {
+			on := a.agentResource(id)
+			line("startTurn", on)
+			need(policy.Ask{Action: "startTurn", On: on})
+		}
+		return why
 	}
 	uses := map[string][]policy.Level{}
 	seen := map[string]bool{p.Package: true}
@@ -171,6 +202,7 @@ func (a *API) linesOf(c *caller, p packages.Package, to string) (policy.Spec, *p
 				if call.kind == "" {
 					return unknown("the integration " + call.run.Integration + " is not added here, or your key may not read it, so the line its call needs is not known; add it first")
 				}
+				need(useOf(call.run.Integration, call.kind))
 				if l := integration.Level(call.kind); !slices.Contains(uses[call.run.Integration], l) {
 					uses[call.run.Integration] = append(uses[call.run.Integration], l)
 				}
@@ -183,20 +215,24 @@ func (a *API) linesOf(c *caller, p packages.Package, to string) (policy.Spec, *p
 			on := ""
 			switch {
 			case typ == policy.Agent:
-				id, _ := a.namedAgentID(ids.AgentID(name))
-				on = a.agentResource(id)
+				on = policy.Named(policy.Agent, name)
+				if id, seen := see.agentNamed(name); seen {
+					on = a.agentResource(id)
+				}
 			case typ != "" && fixed:
 				on = policy.Named(typ, name)
 			}
 			line(call.rt.asks(), on)
+			need(call.asked(on))
 			if c.Turn != "" && call.turns() && call.opens(s) {
 				line("createSession", "") // as the ask of a turn that names no folder needs (firstTurn)
+				need(policy.Ask{Action: "createSession", On: policy.New(policy.Session)})
 			}
 			if call.rt.op != "runAutomation" || seen[name] {
 				continue
 			}
 			seen[name] = true
-			below, there, err := a.liveAutomation(name)
+			below, there, err := see.automationNamed(name)
 			if err != nil || !there {
 				return unknown("runs the automation " + name + ", which is not added here, so the lines its steps need are not known; add it first")
 			}
@@ -207,16 +243,18 @@ func (a *API) linesOf(c *caller, p packages.Package, to string) (policy.Spec, *p
 			// gives is asked for as the run starts.
 			if vals, why, err := runInputs(below, nil); err == nil && why == "" {
 				v, _ := toolreg.FillInputs(below.file.ReportTo, vals)
-				hear(toolreg.InputText(v))
+				if why := hear(toolreg.InputText(v)); why != "" {
+					return unknown("runs the automation " + name + ", and its " + why)
+				}
 			}
 		}
 		return nil
 	}
 	if bad := walk(p); bad != nil {
-		return policy.Spec{}, bad
+		return ownStart{}, bad
 	}
-	if to != "" && !hear(to) {
-		return policy.Spec{}, &packages.Refusal{Field: "report_to", Why: "that session has no agent yet to hear the result; ask it a first turn"}
+	if why := hear(to); why != "" {
+		return ownStart{}, &packages.Refusal{Why: why}
 	}
 	spec := policy.Spec{Allow: allow}
 	for _, name := range sortedNames(uses) {
@@ -239,18 +277,27 @@ func (a *API) linesOf(c *caller, p packages.Package, to string) (policy.Spec, *p
 	if spec.Allow == nil {
 		spec.Allow = []policy.Rule{} // none, which allows nothing
 	}
-	return spec, nil
+	own.spec = spec
+	return own, nil
 }
 
 // ownStartOf is what p, which starts by itself with the inputs vals, is added
 // with, as c may add it. It has answered on w when ok is false.
 func (a *API) ownStartOf(w http.ResponseWriter, c *caller, p packages.Package, vals map[string]any) (own ownStart, ok bool) {
+	// Asked before reportTo, which decides on the session's agent and names it.
+	v, _ := toolreg.FillInputs(p.ReportTo, vals)
+	if to := toolreg.InputText(v); to != "" {
+		if _, why := a.seenBy(c).reportsTo(to); why != "" {
+			writeError(w, http.StatusBadRequest, why)
+			return own, false
+		}
+	}
 	to, ok := a.reportTo(w, c, p, vals, false)
 	if !ok {
 		return own, false
 	}
 	var bad *packages.Refusal
-	if own.spec, bad = a.linesOf(c, p, to); bad != nil {
+	if own, bad = a.linesOf(c, p, to); bad != nil {
 		writeError(w, http.StatusBadRequest, bad.Error())
 		return own, false
 	}
@@ -398,6 +445,12 @@ func (a *API) startFired(on queue.On, f queue.Firing) (reason, why string, err e
 	e.RequestHash = requestHash("automation run", m.ID, string(of.Inputs))
 	a.noteKeyUse(of.KeyID)
 	err = a.cfg.Queue.FireRun(queue.DefaultTeam, of.KeyID, f, of.Run, func() error {
+		// Removed since it was read.
+		if now, there, err := a.liveAutomation(m.Name); err != nil {
+			return err
+		} else if !there || now.ID != m.ID {
+			return errAutomationGone
+		}
 		start, err := a.startsRun(timerCause(f), e, of)
 		if err == nil {
 			_, _, _, err = a.cfg.Store.AppendForKey(start, "$.automation.run")
@@ -409,6 +462,8 @@ func (a *API) startFired(on queue.On, f queue.Firing) (reason, why string, err e
 		return queue.SkipCircle, "", nil
 	case errors.Is(err, queue.ErrTreeRevoked):
 		return skipped(stepKeyEnded)
+	case errors.Is(err, errAutomationGone):
+		return skipped(automationGone)
 	}
 	return "", "", err
 }
@@ -423,50 +478,32 @@ func (w *answer) refusal() (why string, err error) {
 	return e.Error, nil
 }
 
-// mendStarts ends what control left half made as it stopped, between the record's
-// write of an automation and the queue's commit of its key and ons, which is the
-// same write: one the record holds whose key was never made is removed, as nobody
-// was told of it, and the ons and the key of one that is removed end. It is asked
-// once, as the reactor starts.
+// mendStarts removes what control left half added as it stopped, between the
+// record's write of an automation and the queue's commit of its key and ons, which
+// is the same write: the record holds it, and its key was never made. Nobody was
+// told of it. It is asked once, as the reactor starts.
 func (a *API) mendStarts() error {
 	all, err := a.liveAutomations()
 	if err != nil || a.cfg.Keys == nil {
 		return err
 	}
-	live := map[string]bool{}
 	for _, m := range all {
-		live[m.ID] = true
 		if m.KeyID == "" {
 			continue
 		}
+		half := false
 		// In the hold of the queue's lock, so an add under way is over.
 		err := a.cfg.Queue.WithLive(queue.DefaultTeam, "control", func() error {
-			if _, err := a.cfg.Keys.KeyName(queue.DefaultTeam, m.KeyID); !errors.Is(err, queue.ErrNotFound) {
-				return err
+			_, err := a.cfg.Keys.KeyName(queue.DefaultTeam, m.KeyID)
+			if half = errors.Is(err, queue.ErrNotFound); half {
+				return nil
 			}
-			_, err := a.cfg.Store.AppendOnce(a.automationRemoved(m, addCutShort, nil))
 			return err
 		})
+		if err == nil && half {
+			err = a.endAutomation(&m.Automation, "", addCutShort, nil)
+		}
 		if err != nil {
-			return err
-		}
-	}
-	ons, err := a.cfg.Queue.ListOns(queue.DefaultTeam)
-	if err != nil {
-		return err
-	}
-	for _, on := range ons {
-		id := on.Action.Automation
-		if id == "" || live[id] {
-			continue
-		}
-		// One added since all was read is live; its removal is in the record.
-		if evs, err := a.cfg.Store.EventsByID(automationRemovedID(id)); err != nil {
-			return err
-		} else if len(evs) == 0 {
-			continue
-		}
-		if err := a.cfg.Queue.EndAutomation(queue.DefaultTeam, id, on.Action.Key, "", nil, func() error { return nil }); err != nil {
 			return err
 		}
 	}

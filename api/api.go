@@ -221,6 +221,9 @@ type API struct {
 	// the record, inside its job's write: an error from it fails that write
 	// as a failed commit would, after the record took the plan. Tests only.
 	afterRecord func() error
+	// removing, when set, runs after each write of a removal (endAutomation), the
+	// queue's too: an error from it is control stopping there. Tests only.
+	removing func() error
 }
 
 // New returns the API.

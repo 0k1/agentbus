@@ -1447,7 +1447,7 @@ func TestARunBelowAStoppedRun(t *testing.T) {
 			x.stopRun(t, upper)
 			x.settle(t)
 		}
-		if v := x.view(t, lower); v.State != "canceled" || !strings.Contains(v.Error, upper) {
+		if v := x.view(t, lower); v.State != "canceled" || v.Error != "a run it was started below was stopped" {
 			t.Errorf("cut %v: the lower run is %s: %s", cut, v.State, v.Error)
 		}
 		if v := x.view(t, beside); v.State != "working" {

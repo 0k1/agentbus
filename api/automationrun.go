@@ -132,13 +132,18 @@ func (a *API) cancelRun(of *event.Automation, why string, by *event.By) (stopped
 	if _, err := a.endRun(of, queue.TurnCanceled, "", why, nil, by); err != nil {
 		return false, err
 	}
+	if err := a.removalWrote(); err != nil {
+		return false, err
+	}
 	if stopped, err = a.runStopped(of.Run); err != nil || !stopped {
 		return false, err
 	}
 	open, err := a.cfg.Store.OpenRunsBelow(of.Run)
 	for _, e := range open {
 		if err == nil {
-			_, err = a.endRun(e.Automation, queue.TurnCanceled, "", "run "+of.Run+", which it was started below, was stopped", nil, by)
+			if _, err = a.endRun(e.Automation, queue.TurnCanceled, "", "a run it was started below was stopped", nil, by); err == nil {
+				err = a.removalWrote()
+			}
 		}
 	}
 	return err == nil, err
@@ -227,9 +232,9 @@ type RunView struct {
 	Turn     string                  `json:"turn,omitempty" doc:"The turn that started it, or that added the automation a schedule or an event started."`
 	Trigger  string                  `json:"trigger" doc:"What started it: call, step (a step of another run), schedule or event."`
 	Due      *time.Time              `json:"due,omitempty" doc:"For schedule: when it was due, in UTC."`
-	Event    *event.AutomationEvent  `json:"event,omitempty" doc:"For event: the turn whose end started it."`
-	Caller   *event.AutomationCaller `json:"caller,omitempty" doc:"For step: the step that called it."`
-	Via      []string                `json:"via,omitempty" doc:"The automations on the way to this run, by name. None of them starts, by an event or as a step, for work below it."`
+	Event    *event.AutomationEvent  `json:"event,omitempty" doc:"For event: the turn whose end started it. Absent when your key may not read that turn or its agent."`
+	Caller   *event.AutomationCaller `json:"caller,omitempty" doc:"For step: the step that called it. Absent when your key may not read that run."`
+	Via      []string                `json:"via,omitempty" doc:"The automations on the way to this run, by name. None of them starts, by an event or as a step, for work below it. One your key may not read is left out."`
 	Inputs   json.RawMessage         `json:"inputs,omitempty"`
 	Steps    []RunStep               `json:"steps" doc:"Every step of the file, in order."`
 	Outputs  json.RawMessage         `json:"outputs,omitempty" doc:"Once completed: its result, by name."`
@@ -242,7 +247,7 @@ type RunStep struct {
 	State   string     `json:"state" doc:"waiting (not started, and in a run that failed or was stopped it never will), working, completed, failed, or canceled (its run was stopped)."`
 	Turn    string     `json:"turn,omitempty" doc:"The turn it started."`
 	Session string     `json:"session,omitempty" doc:"That turn's session."`
-	Run     string     `json:"run,omitempty" doc:"The run of another automation it started."`
+	Run     string     `json:"run,omitempty" doc:"The run of another automation it started. Absent when your key may not read that run."`
 	Result  string     `json:"result,omitempty" doc:"What it ended with: its turn's last reply, the result of the run it started, or its call's answer. One over 32 KiB is cut and says so, and where to read it whole when that is kept: an integration's answer is not."`
 	Error   string     `json:"error,omitempty" doc:"Why it failed."`
 	Started *time.Time `json:"started,omitempty"`
@@ -514,7 +519,7 @@ func (a *API) listRuns(w http.ResponseWriter, r *http.Request) {
 }
 
 // GET /api/v0/automations/runs/{id}
-func (a *API) getRun(w http.ResponseWriter, _ *http.Request, id string) {
+func (a *API) getRun(w http.ResponseWriter, r *http.Request, id string) {
 	st, err := a.runState(id)
 	if err == nil && st == nil {
 		writeError(w, http.StatusNotFound, noRun)
@@ -522,7 +527,7 @@ func (a *API) getRun(w http.ResponseWriter, _ *http.Request, id string) {
 	}
 	var v RunView
 	if err == nil {
-		v, err = a.runView(st)
+		v, err = a.runView(st, a.seenBy(callerOf(r)))
 	}
 	if err != nil {
 		a.internal(w)
@@ -531,10 +536,19 @@ func (a *API) getRun(w http.ResponseWriter, _ *http.Request, id string) {
 	writeJSON(w, http.StatusOK, v)
 }
 
-func (a *API) runView(st *runState) (RunView, error) {
+// runView is st as see's caller is shown it: what is not the run's own, and that
+// one may not read, is left out: the turn whose end started it, the automations on
+// the way to it, the run that started it and those its steps did.
+func (a *API) runView(st *runState, see *eventReader) (RunView, error) {
 	of := st.start.Automation
 	v := RunView{RunFacts: runFacts(st.start, st.end), Key: of.KeyID, Session: of.Session, ReportTo: of.ReportTo, Turn: of.Turn, Inputs: of.Inputs,
-		Trigger: of.Trigger, Due: of.Due, Event: of.Event, Caller: of.Caller, Via: of.Via}
+		Trigger: of.Trigger, Due: of.Due, Via: slices.DeleteFunc(slices.Clone(of.Via), func(name string) bool { return !see.automation(name) })}
+	if of.Event != nil && see.started(of.Event) {
+		v.Event = of.Event
+	}
+	if of.Caller != nil && see.run(of.Caller.Run) {
+		v.Caller = of.Caller
+	}
 	if st.end != nil {
 		v.Outputs = st.end.Automation.Outputs
 	}
@@ -561,6 +575,9 @@ func (a *API) runView(st *runState) (RunView, error) {
 			} else if below != nil {
 				x.Run = below.id()
 			}
+		}
+		if x.Run != "" && !see.run(x.Run) {
+			x.Run = ""
 		}
 		v.Steps = append(v.Steps, x)
 	}
@@ -627,13 +644,13 @@ var automationRoutes = []route{
 			"with gives inputs as it is added: a run takes one from its call, else from with, else its default.\n\n" +
 			"on says what starts it, one or more: call; schedule, {every: 30m} or {cron, timezone}; and event, {event: turn.completed, filter: {agent, session, origin: {automation}}}, whose {event.turn}, {event.session} and {event.agent} its steps may read. " +
 			"A schedule and an event are ons, made with it (GET /api/v0/ons shows them) and gone with it. Each starts a run with the inputs of with, so with must give every required one. A due time control was away for is skipped (missed), and so is a start while the run that on started before has not ended (overlap), and an event of work the automation is itself on the way to (circle): on.skipped says so. " +
-			"Such a run asks with the automation's own key, made as it is added, by your key and with only the lines its steps need: startTurn on each agent and on the one of the report_to session, use of each integration at the level of its tools, and the action of each other call. A line your key does not hold is 403, and nothing is made; you need registerOn too. The key has no value and ends with yours, and its schedule and event with it (on.removed, key_ended). " +
+			"Such a run asks with the automation's own key, made as it is added, by your key and with only the lines its steps need: startTurn on each agent and on the one of the report_to session, use of each integration at the level of its tools, and the action of each other call. A line your key does not hold, or an action of theirs that it forbids, is 403, and nothing is made; you need registerOn too. The key has no value and ends with yours, and its schedule and event with it (on.removed, key_ended). " +
 			"So such a file writes out each agent and automation its steps name, and what it uses is added first. Added by a turn, its runs reach no further than that turn. " +
 			"keep_session: true on a step that asks an agent has every run go on in the session the first one opened: a turn waits there behind an earlier one, brings the session back when it is archived, as any turn asked there does, and when it is gone the step fails and says so.\n\n" +
 			"The check refuses, by field and saying how to fix it: a step with no id or two with one, a tool that is not there, an input the tool does not have or lacks, needs that name no step or go in a circle, a reference to a step this one does not need, an agent not in needs.agents, an integration not in needs.integrations, and more than 20 steps. " +
 			"An integration's tool is checked against its service's own schema when the integration is there and your key may read it (getIntegration), and in any case when the step starts. " +
 			"A step calls no route at permissions, as no tool package does, and none that makes something new and takes no idempotency_key: each call carries one made of the run's id and the step's, so a call sent again gets the same result. " +
-			"The agents are not made or changed by it, and one that is missing stops no add.\n\n" +
+			"The agents are not made or changed by it, and one that is missing stops no add. An agent, a session, an integration or an automation your key may not read is answered as one that is not there.\n\n" +
 			"With dry_run nothing is stored: the reply is the plan, each step in words and the lines of its own key, or the refusal. A dry run is checkAutomation, at read; an add is addAutomation, at permissions. To change an automation, remove it and add the new file.",
 		body: NewAutomation{},
 		replies: []reply{ok(201, AutomationView{}, "Added."), ok(200, AutomationPlan{}, "With dry_run: the plan, or why the file is refused."), badRequest,
@@ -641,7 +658,7 @@ var automationRoutes = []route{
 		serve: plain((*API).addAutomation)},
 	{method: "GET", path: "/api/v0/automations", op: "listAutomations", level: policy.Read, in: inNone, res: policy.Automation,
 		tag: "Automations", summary: "List automations",
-		doc:     "The automations your key may run, by name: each with the first line of its description and what starts it. One whose on has call is run with POST /api/v0/automations/{name}/runs, by the tool run_automation where it is added. One your key may not both list and run is left out.",
+		doc:     "The automations your key may run, by name: each with the first line of its description and what starts it. One whose on has call is run with POST /api/v0/automations/{name}/runs, by the tool run_automation where it is added. One your key may not list, read and run is left out.",
 		query:   []param{{name: "q", doc: "Only those whose name, title or description holds this text, ignoring case."}},
 		replies: []reply{ok(200, AutomationList{}, "The automations."), storeFailed},
 		serve:   plain((*API).listAutomations)},

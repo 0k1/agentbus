@@ -24,7 +24,6 @@ import (
 
 	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/packages"
@@ -221,7 +220,7 @@ func (a *API) addAutomation(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.On.ByItself() {
 		by, _ := json.Marshal(e.By)
-		n := queue.NewAutomation{ID: id, Name: p.Package, Ref: c.ref(), Maker: c.maker(), By: by, Spec: own.spec, Event: own.filter, From: a.cfg.Store.Last()}
+		n := queue.NewAutomation{ID: id, Name: p.Package, Ref: c.ref(), Maker: c.maker(), By: by, Spec: own.spec, Needs: own.needs, Event: own.filter, From: a.cfg.Store.Last()}
 		if s := p.On.Schedule; s != nil {
 			n.Timer = &queue.Timer{Every: s.Every, Cron: s.Cron, Timezone: s.Timezone}
 		}
@@ -232,9 +231,12 @@ func (a *API) addAutomation(w http.ResponseWriter, r *http.Request) {
 		err = a.withLive(r, func() error { return record("") })
 	}
 	var gap *policy.Gap
+	var no *queue.NotAllowed
 	switch {
 	case errors.As(err, &gap):
 		a.refuse(w, c, add, policy.Decision{Rule: gap.Error()})
+	case errors.As(err, &no):
+		a.refuse(w, c, no.Ask, no.Decision)
 	case errors.Is(err, errAutomationTaken):
 		writeError(w, http.StatusConflict, automationTaken)
 	case errors.Is(err, queue.ErrTooManyKeys):
@@ -284,8 +286,9 @@ func (a *API) listAutomations(w http.ResponseWriter, r *http.Request) {
 	c, q := callerOf(r), strings.ToLower(r.URL.Query().Get("q"))
 	out := AutomationList{Automations: []AutomationFacts{}}
 	for _, m := range all {
+		// What starts it is of its file, which getAutomation reads.
 		on := policy.Named(policy.Automation, m.Name)
-		if !c.keeps("listAutomations", on) || !c.keeps("runAutomation", on) ||
+		if !c.keeps("listAutomations", on) || !c.keeps("runAutomation", on) || !c.keeps("getAutomation", on) ||
 			!strings.Contains(strings.ToLower(m.Name+"\n"+m.file.Title+"\n"+m.file.Description), q) {
 			continue
 		}
@@ -307,17 +310,65 @@ func (a *API) getAutomation(w http.ResponseWriter, _ *http.Request, name string)
 	}
 }
 
-// automationRemoved is the event of m's removal.
-func (a *API) automationRemoved(m automation, why string, by *event.By) event.Event {
-	return event.Event{ID: automationRemovedID(m.ID), Kind: event.AutomationRemoved, Time: a.cfg.Now().UTC(), By: by, Error: why,
-		Automation: &event.Automation{ID: m.ID, Name: m.Name}}
+// endAutomation is the whole removal of the automation of, as its add recorded
+// it, asked by ref, a key or a turn, or "" for control: its ons and its key end,
+// the record holds that it is removed, and its open runs end stopped, all in one
+// hold of the queue's lock, with the queue's commit last; then what is below those
+// runs is stopped. No run of it starts once the record holds its removal.
+//
+// Each part is safe to repeat, and does nothing the second time. So it is the one
+// way an automation is removed: the reactor does it again from the record for each
+// removal (reactor.removed), and one that control stopped in is finished so.
+func (a *API) endAutomation(of *event.Automation, ref, why string, by *event.By) error {
+	actor, err := json.Marshal(by)
+	if err != nil {
+		return err
+	}
+	var ended []string
+	err = a.cfg.Queue.EndAutomation(queue.DefaultTeam, of.ID, of.KeyID, ref, actor, func() error {
+		if _, err := a.cfg.Store.AppendOnce(event.Event{ID: automationRemovedID(of.ID), Kind: event.AutomationRemoved, Time: a.cfg.Now().UTC(), By: by, Error: why,
+			Automation: &event.Automation{ID: of.ID, Name: of.Name}}); err != nil {
+			return err
+		}
+		if err := a.removalWrote(); err != nil {
+			return err
+		}
+		open, err := a.cfg.Store.OpenRunsBelow(of.ID)
+		if err != nil {
+			return err
+		}
+		for _, run := range open {
+			if _, err := a.cancelRun(run.Automation, automationGone, by); err != nil {
+				return err
+			}
+			ended = append(ended, run.Automation.Run)
+		}
+		return nil
+	})
+	if err == nil {
+		err = a.removalWrote()
+	}
+	if err != nil {
+		return err
+	}
+	if of.KeyID != "" {
+		a.keyUse.forget(of.KeyID)
+	}
+	for _, run := range ended {
+		_ = a.cfg.Queue.StopRun(queue.DefaultTeam, run) // the reactor does it again from the run's end
+	}
+	return nil
 }
 
-// DELETE /api/v0/automations/{id}. Its ons and its key end, and its runs that have not ended end stopped in
-// the same hold of the lock, and the reactor stops their turns.
+func (a *API) removalWrote() error {
+	if a.removing == nil {
+		return nil
+	}
+	return a.removing()
+}
+
+// DELETE /api/v0/automations/{id}
 func (a *API) removeAutomation(w http.ResponseWriter, r *http.Request, name string) {
-	found, by := false, jobs.EventBy(callerOf(r).actor())
-	var ended []string
 	m, there, err := a.liveAutomation(name)
 	if err != nil {
 		a.internal(w)
@@ -327,50 +378,16 @@ func (a *API) removeAutomation(w http.ResponseWriter, r *http.Request, name stri
 		writeError(w, http.StatusNotFound, noAutomation)
 		return
 	}
-	actor, _ := json.Marshal(by)
-	err = a.cfg.Queue.EndAutomation(queue.DefaultTeam, m.ID, m.KeyID, callerRef(r), actor, func() error {
-		// Removed since it was read, and perhaps another added under its name.
-		now, there, err := a.liveAutomation(name)
-		if found = there && now.ID == m.ID; err != nil {
-			return err
-		}
-		if !found {
-			return errNoAutomation
-		}
-		open, err := a.cfg.Store.OpenRunsBelow(m.ID)
-		if err != nil {
-			return err
-		}
-		if _, err := a.cfg.Store.AppendOnce(a.automationRemoved(m, "", by)); err != nil {
-			return err
-		}
-		for _, run := range open {
-			if _, err := a.cancelRun(run.Automation, "the automation was removed", by); err != nil {
-				return err
-			}
-			ended = append(ended, run.Automation.Run)
-		}
-		return nil
-	})
-	switch {
+	// One removed since, or another added under its name: this is of m alone.
+	switch err := a.endAutomation(&m.Automation, callerRef(r), "", jobs.EventBy(callerOf(r).actor())); {
 	case writeRevoked(w, err):
-	case errors.Is(err, errNoAutomation):
-		writeError(w, http.StatusNotFound, noAutomation)
 	case err != nil:
 		a.internal(w)
 	default:
-		if m.KeyID != "" {
-			a.keyUse.forget(m.KeyID)
-			_ = a.recordKeys() // what cannot be written now is still due
-		}
-		for _, run := range ended {
-			_ = a.cfg.Queue.StopRun(queue.DefaultTeam, run) // the reactor does it again from the record
-		}
+		_ = a.recordKeys() // what cannot be written now is still due
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
-
-var errNoAutomation = errors.New("api: no such automation")
 
 // stepTools are the tools of this service, as a check that answers c reads them.
 func (a *API) stepTools(c *caller) stepTools {
@@ -759,6 +776,10 @@ func (a *API) automationPlan(who *caller, p packages.Package, vals map[string]an
 			if err != nil {
 				why = "it could not be checked now; ask again"
 			}
+			var no Error
+			if _ = json.Unmarshal(w.body.Bytes(), &no); no.Rule != "" {
+				return AutomationPlan{Field: "lines", Error: refusedLine(no)}
+			}
 			field, _, named := strings.Cut(why, ": ")
 			if !named || strings.Contains(field, " ") {
 				field = ""
@@ -767,8 +788,11 @@ func (a *API) automationPlan(who *caller, p packages.Package, vals map[string]an
 		}
 		if gap := policy.Covered(who.Chain, own.spec); gap != nil {
 			out.Valid, out.Field, out.Error = false, "lines."+gap.Field, "your key does not hold a line its own key needs: "+gap.Error()
+		} else if no := queue.NeedsRefused(who.Chain, own.needs); no != nil {
+			out.Valid, out.Field, out.Error = false, "lines", refusedLine(a.refusalOf(who, no.Ask, no.Decision))
 		}
 	}
+	see := a.seenBy(who)
 	for i, s := range p.Steps {
 		c, _ := stepCallOf(a.routes, a.stepTools(who), s)
 		var with []string
@@ -803,9 +827,7 @@ func (a *API) automationPlan(who *caller, p packages.Package, vals map[string]an
 		for _, n := range p.Needs.Agents {
 			need := PlanNeed{Name: n}
 			if who.Decide(policy.Ask{Action: "getAgent", On: policy.Named(policy.Agent, n)}).Allow {
-				id, why := a.namedAgentID(ids.AgentID(n))
-				_, err := a.resolveAgent(id)
-				met := why == "" && err == nil
+				_, met := see.agentNamed(n)
 				need.Met = &met
 			}
 			out.Agents = append(out.Agents, need)
@@ -824,6 +846,9 @@ func (a *API) automationPlan(who *caller, p packages.Package, vals map[string]an
 	}
 	return out
 }
+
+// refusedLine is a refusal by the policy, as a plan tells it.
+func refusedLine(no Error) string { return no.Error + " The line: " + no.Rule }
 
 // cutRunes is the first n characters of s, with … when more were there.
 func cutRunes(s string, n int) string {

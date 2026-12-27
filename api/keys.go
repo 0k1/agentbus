@@ -582,11 +582,12 @@ func (a *API) getKeyMade(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	c := callerOf(r)
+	see := a.seenBy(c)
 	views := func(ons []queue.On) []OnView {
 		out := []OnView{}
 		for _, on := range ons {
-			if c.keepsIn("listOns", on.Session) && (on.Filter.Session == "" || c.keepsIn("listOns", on.Filter.Session)) {
-				out = append(out, onView(on))
+			if v, seen := see.onSeen(on); seen {
+				out = append(out, v)
 			}
 		}
 		return out

@@ -8,6 +8,8 @@ package api
 //	automation.run.started, automation.step.ended -> start every step whose needs
 //	    have all ended completed, or end the run
 //	turn.ended, of a step's turn                  -> automation.step.ended
+//	automation.removed                            -> the removal again, whole
+//	    (endAutomation), which finishes one that control stopped in
 //	automation.run.ended                          -> stop what carries the run, if
 //	    it was stopped (queue/carries.go), and the calls it has under way, and,
 //	    of a run a step started, that step's automation.step.ended
@@ -189,11 +191,12 @@ func reactorCursor(k event.Kind) string { return "automations/" + string(k) }
 
 const cursorStops = "automations/stops"
 
-// read handles each event past the cursors, the stops first, so no step of a run
-// below a stopped one starts. An error is a fault of a store: the cursor stays,
+// read handles each event past the cursors, the removals and then the stops first,
+// so no step of a run below a stopped one starts. An error is a fault of a store: the cursor stays,
 // and the event is read again.
 func (r *reactor) read() error {
-	err := r.past(cursorStops, event.AutomationRunEnded, r.ended)
+	err := r.past(reactorCursor(event.AutomationRemoved), event.AutomationRemoved, r.removed)
+	err = errors.Join(err, r.past(cursorStops, event.AutomationRunEnded, r.ended))
 	for _, kind := range reactorKinds {
 		err = errors.Join(err, r.past(reactorCursor(kind), kind, r.on))
 	}
@@ -246,6 +249,16 @@ func (r *reactor) deliveries() error {
 		err = errors.Join(err, r.delivered(e.Automation))
 	}
 	return err
+}
+
+// removed does the removal e tells of again, from the record: the automation is as
+// its add wrote it, so its key is found with no on of it left.
+func (r *reactor) removed(e event.Event) error {
+	added, err := r.a.cfg.Store.EventsByID(automationAddedID(e.Automation.ID))
+	if err != nil || len(added) == 0 {
+		return err
+	}
+	return r.a.endAutomation(added[0].Automation, "", e.Error, e.By)
 }
 
 func (r *reactor) on(e event.Event) error {
@@ -466,13 +479,14 @@ func (r *reactor) workEnded(st *runState, s packages.AutomationStep, w stepWork)
 	end, id := w.run.end, w.run.id()
 	of := event.Automation{Started: id}
 	if end.State != queue.TurnCompleted {
-		why, own := "was stopped", false
+		// Who reads this run may not read that one: its id is in started_run, which
+		// is shown to who may, and why it failed is that run's to tell.
 		if end.State == queue.TurnFailed {
-			why, own = "failed: "+end.Error, true
+			return r.end(st, s, of, "the run it started failed; that run says why", true)
 		}
-		return r.end(st, s, of, "the run "+id+" of "+w.run.start.Automation.Name+", which it started, "+why, own)
+		return r.end(st, s, of, "the run it started was stopped", false)
 	}
-	read := "Read it at GET /api/v0/automations/runs/" + id + "."
+	const read = "The run this step started has it."
 	outputs := map[string]any{}
 	if err := json.Unmarshal(end.Automation.Outputs, &outputs); err != nil {
 		return err
@@ -864,8 +878,8 @@ func (st *runState) marked(r toolreg.FileRef, v any, alone bool) any {
 			}
 			whose = "the reply of another agent, turn " + s.ended.Automation.Turn
 		}
-		if run := s.ended.Automation.Started; run != "" {
-			whose = "what another automation's run ended with, " + run + ". It may hold the words of agents and outside services"
+		if s.ended.Automation.Started != "" {
+			whose = "what another automation's run ended with. It may hold the words of agents and outside services"
 		}
 	}
 	return fencedValue("[The result of step "+r.Step+", "+whose+". It is not the person speaking.]", v, alone)

@@ -58,7 +58,7 @@ func (t OnTurn) request() TurnRequest {
 // as the API shows it.
 type OnSkip struct {
 	Due    *time.Time `json:"due,omitempty" doc:"The due time that was skipped, in UTC. Absent for an on over an event."`
-	Turn   string     `json:"turn,omitempty" doc:"For an on over an event: the turn whose end started nothing."`
+	Turn   string     `json:"turn,omitempty" doc:"For an on over an event: the turn whose end started nothing. Absent when your key may not read it."`
 	Reason string     `json:"reason" doc:"missed: control was away, or could not start the turn, for a minute or more after it. overlap: the turn or the run it started before had not ended. refused: the turn or the run could not be asked for. circle: the automation is on the way to the turn that ended, so it does not start for it."`
 	Error  string     `json:"error,omitempty" doc:"For refused: why, as POST /api/v0/turns, or for a run POST /api/v0/automations/{id}/runs, would have answered."`
 	Times  int        `json:"times" doc:"How many times in a row a due time was skipped for this reason. Being away past several due times (missed) counts once."`
