@@ -15,7 +15,7 @@ import (
 )
 
 // agentNamed is the object a line names agent ag by: Agent::<name>, or, for a
-// turn named by harness alone (no saved agent), its id or harness.
+// command, its harness: a session opened for one names it as its agent.
 func agentNamed(ag agents.Agent) string {
 	name := ag.Name
 	if name == "" {

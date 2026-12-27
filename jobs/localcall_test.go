@@ -26,7 +26,7 @@ func newLocalWorld(t *testing.T) *localWorld {
 	t.Helper()
 	srv, q := newServerQ(t)
 	w := &localWorld{t: t, s: srv.Config.Handler.(*Server), srv: srv, q: q, tok: enroll(t, srv, 1).Token}
-	makeJob(t, q, queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"})
+	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"})
 	var got TakenWork
 	if code := send(t, srv, w.tok, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &got); code != 200 || got.Job == nil {
 		t.Fatalf("take: %d", code)

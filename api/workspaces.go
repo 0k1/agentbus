@@ -1091,6 +1091,10 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 			parts = append(parts, "narrow")
 		}
 	}
+	if _, command := agents.Command(body.Agent); command && body.Reviews != "" {
+		writeError(w, http.StatusBadRequest, "reviews needs an agent that reads: "+string(body.Agent)+" runs commands")
+		return
+	}
 	reviewsTurn, reviewsWS, ok := a.sessionReviews(w, c, body.Reviews)
 	if !ok {
 		return

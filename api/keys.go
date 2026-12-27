@@ -50,7 +50,6 @@ import (
 	"github.com/staysup/agentbus/tokenshape"
 
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/policy"
@@ -183,7 +182,7 @@ type KeyEnds struct {
 
 // KeyAgent is an agent a revoke of a key ends.
 type KeyAgent struct {
-	ID    ids.AgentID `json:"id" doc:"The agent's id, or a harness's name for a turn that names no saved agent."`
+	ID    ids.AgentID `json:"id" doc:"The agent's id."`
 	Name  string      `json:"name" doc:"Its name."`
 	KeyID string      `json:"key_id" doc:"Its own key."`
 }
@@ -275,9 +274,8 @@ var apiKeyRoutes = []route{
 		tag:     "API keys",
 		summary: "Revoke an API key",
 		doc: "Revoke a key: it is refused from its next use, with 401, and so is every key made below it, at any depth (made_by). A sign-in code it made trades for nothing. Revoking an agent's own key ends the agent: it takes no new turn, and its homes are removed from its machines once no turn of it is left. " +
-			"A built-in agent's key, one whose agent is a harness's name such as claude, can be revoked too: then no turn names that harness by itself. Only a new root key brings it back, which agentbus open makes once the root key was revoked; or save an agent on that harness and name it. " +
 			"Turns that run finish, and their own calls keep working until they end; stop one with POST /api/v0/turns/{id}/stop. An event stream open with the key, or with one below it, closes before the next event it would send, or at its next ping. " +
-			"A turn acts with its agent's key alone. The key that asked for it was checked when it asked, so revoking that one stops no turn: those it asked for run, and those that wait start. " +
+			"A turn acts with its agent's key alone. The key that asked for it was checked when it asked, so revoking that one stops no turn: those it asked for run, and those that wait start. A command (agent shell) is no agent's: it acts with the key that asked for it, so one that waits is cancelled when that key ends. " +
 			"A new turn is refused with 403, which names the ended key, when its agent's key has ended, or the key of the agent whose turn asks. So is a folder job that turn asks for, such as an apply, a discard or a preview. A turn that still waits when its agent's key ends is cancelled, with reason revoked, when a runner would take it. " +
 			"The timers (POST /api/v0/ons with every or cron) that ask with the key, or with one below it, end with it. " +
 			"A key may revoke itself. What was done stays in the record under each key's name, and one key.revoked event says who revoked this key. " +
@@ -443,8 +441,7 @@ func (a *API) existsFor(c *caller) policy.Exists {
 			if a.cfg.Agents == nil || !reads("getAgent", ask) {
 				return false, false
 			}
-			_, bare := harness.Get(name) // a turn may name a harness by itself
-			return bare || slices.ContainsFunc(a.cfg.Agents.List(), func(ag agents.Agent) bool { return ag.Name == name }), true
+			return slices.ContainsFunc(a.cfg.Agents.List(), func(ag agents.Agent) bool { return ag.Name == name }), true
 		case policy.Session:
 			if !reads("getSession", ask) {
 				return false, false

@@ -164,7 +164,7 @@ func TestTurnWaitFromSentToItsJobsEnd(t *testing.T) {
 	stillClock(e)
 	_, machine := e.folderRef(t, t.TempDir())
 	r := e.signIn(t, &queue.Capabilities{Machine: machine})
-	made, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, queue.Links{})
+	made, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, queue.Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestTurnWaitOnAMessageOfferedAsANote(t *testing.T) {
 	stillClock(e)
 	_, machine := e.folderRef(t, t.TempDir())
 	r := e.signIn(t, &queue.Capabilities{Machine: machine})
-	spec := queue.Spec{Session: ids.SessionID("s_note"), Harness: "claude", Folder: "/x", Prompt: "hi"}
+	spec := queue.Spec{Session: ids.SessionID("s_note"), Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}
 	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", spec, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}

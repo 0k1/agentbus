@@ -139,7 +139,8 @@ func askCommand(t *testing.T, line string) string {
 	return out
 }
 
-// commandOf reads the command id the run_command call answered with.
+// commandOf reads the command id the run_command call answered with, or the turn
+// an ask_agent call did.
 func commandOf(t *testing.T, out string) string {
 	t.Helper()
 	b, err := os.ReadFile(out)
@@ -160,9 +161,13 @@ func commandOf(t *testing.T, out string) string {
 		t.Fatalf("run_command: %s", b)
 	}
 	var res struct {
-		Command, State string
+		Command, Turn, State string
 	}
-	if json.Unmarshal([]byte(rpc.Result.Content[0].Text), &res) != nil || !strings.HasPrefix(res.Command, "t_") || res.State != "submitted" {
+	err = json.Unmarshal([]byte(rpc.Result.Content[0].Text), &res)
+	if res.Command == "" {
+		res.Command = res.Turn
+	}
+	if err != nil || !strings.HasPrefix(res.Command, "t_") || res.State != "submitted" {
 		t.Fatalf("run_command's result: %s", rpc.Result.Content[0].Text)
 	}
 	return res.Command

@@ -26,7 +26,7 @@ func TestTurnReadsDoNotWaitForAWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, _, err := q.Create(DefaultTeam, KindTurn, "k-reads", Spec{Harness: "claude", Folder: "/x", Session: "reads", Workspace: "reads", Prompt: "hi"}, Links{})
+	j, _, err := q.Create(DefaultTeam, KindTurn, "k-reads", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Session: "reads", Workspace: "reads", Prompt: "hi"}, Links{})
 	if err != nil {
 		t.Fatal(err)
 	}

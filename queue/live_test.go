@@ -92,7 +92,7 @@ func TestTenLinksDeepIsRefusedWhenItsTopIs(t *testing.T) {
 	if _, err := q.KeyByHash("h-link-9"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("the key ten links below a revoked key: %v, want refused", err)
 	}
-	_, _, err = q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/x", Prompt: "more"}, Links{KeyID: last.ID})
+	_, _, err = q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "more"}, Links{KeyID: last.ID})
 	var ended *KeyEnded
 	if !errors.Is(err, ErrTreeRevoked) || !errors.As(err, &ended) || ended.ID != top.ID || ended.Name != "top" {
 		t.Errorf("work with the deep key: %v, want it refused naming %s", err, top.ID)
@@ -157,7 +157,7 @@ func TestStoppedCoordinatorsBuilderStillDelivers(t *testing.T) {
 	if _, err := q.Cancel(DefaultTeam, coord.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/x", Prompt: "the result"},
+	if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "the result"},
 		Links{ResultOf: &ResultOf{Job: builder.ID, Turn: builder.Turn}, Chain: &Chain{Root: "s_root", Depth: 1, By: coord.Turn}, MadeBy: coord.Turn}); err != nil {
 		t.Fatalf("the builder's result, delivered to the stopped coordinator: %v, want made", err)
 	}
@@ -175,7 +175,7 @@ func TestQueuedApplyOfARevokedKeyNeverRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
-	makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
+	makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA, Isolate: true})
 	a := runJob(t, q, r, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	apply, _, err := q.ApplyAs(DefaultTeam, a.Turn, &By{Kind: "person", KeyID: k.ID, KeyName: k.Name})
 	if err != nil {
@@ -205,7 +205,7 @@ func TestQueuedApplyOfARevokedKeyNeverRuns(t *testing.T) {
 func TestStoppedQueuedWorkspaceJobOutcomeDue(t *testing.T) {
 	q, _ := open(t)
 	r := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
-	makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
+	makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA, Isolate: true})
 	a := runJob(t, q, r, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	apply, _, err := q.ApplyAs(DefaultTeam, a.Turn, nil)
 	if err != nil {
@@ -230,7 +230,7 @@ func TestStoppedQueuedWorkspaceJobOutcomeDue(t *testing.T) {
 	if !outcomeDue(t, q, d.ID) {
 		t.Error("the stopped discard's outcome is not due")
 	}
-	turn := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
+	turn := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA, Isolate: true})
 	if _, err := q.Cancel(DefaultTeam, turn.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +410,7 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 	// Finish one isolated turn on wsPreview so PreviewBy reaches q.create.
 	const wsPreview = ids.WorkspaceID("ws_preview00000001")
 	prevTurn, _, err := q.Create(DefaultTeam, KindTurn, "",
-		Spec{Session: "s_prev", Workspace: wsPreview, FolderRef: ref, Machine: machine, Harness: "claude", Prompt: "prev", Isolate: true},
+		Spec{Session: "s_prev", Workspace: wsPreview, FolderRef: ref, Machine: machine, Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "prev", Isolate: true},
 		Links{KeyID: beside.ID, KeyName: beside.Name})
 	if err != nil {
 		t.Fatal(err)
@@ -435,7 +435,7 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 
 	// Start an isolated running turn under child so AskCheckpoint and AskUpdate
 	// reach their in-tx live(tx) check while the turn is running.
-	turnJob, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", FolderRef: ref, Machine: machine, Prompt: "run", Isolate: true}, Links{KeyID: child.ID, KeyName: child.Name})
+	turnJob, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: ref, Machine: machine, Prompt: "run", Isolate: true}, Links{KeyID: child.ID, KeyName: child.Name})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +444,7 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	otherJob, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/x", Prompt: "other"}, Links{KeyID: beside.ID, KeyName: beside.Name})
+	otherJob, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "other"}, Links{KeyID: beside.ID, KeyName: beside.Name})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -580,7 +580,7 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 	if err := q.AskUpdate(DefaultTeam, turnJob.Turn); err != nil {
 		t.Errorf("the running turn's AskUpdate: %v, want taken", err)
 	}
-	if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/x", Prompt: "ask"},
+	if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "ask"},
 		Links{Chain: &Chain{Root: turnJob.Session, Depth: 1, By: turnJob.Turn}}); err != nil {
 		t.Errorf("the running turn's ask, made with its agent's key: %v, want made", err)
 	}

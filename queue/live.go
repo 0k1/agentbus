@@ -8,7 +8,8 @@ package queue
 // a revoke marks one key, and that key and every key below it are refused from
 // their next use.
 //
-// A turn acts with one key: its agent's (Spec.AgentKey). The key that asked for
+// A turn acts with one key: its agent's (Spec.AgentKey), or, for a command, its
+// caller's (callerKey). The key that asked for
 // it is checked once, as the ask is made (createAt). After that it is a name in
 // the record (Links.KeyID), and nothing decides by it.
 //
@@ -244,7 +245,7 @@ func (q *Queue) onMayStart(team string, maker Maker, spec Spec) (string, error) 
 	}
 	name := spec.AgentName
 	if name == "" {
-		name = agentOfSpec(spec)
+		name = string(spec.AgentID)
 	}
 	if d := policy.Decide(chain, policy.Ask{Action: "startTurn", On: policy.Named(policy.Agent, name)}); !d.Allow {
 		return "the policy refuses startTurn: " + d.Rule, nil

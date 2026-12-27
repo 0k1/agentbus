@@ -179,7 +179,7 @@ func (s *unrecordedCopy) spawn(tag string, args, env []string, ready *regexp.Reg
 }
 
 func (s *unrecordedCopy) startServer(skewMS int) {
-	env := append(os.Environ(), "AGENTBUS_HOME="+s.x.serverHome, "AGENTBUS_TEST_UPSTREAM="+s.upstream)
+	env := append(os.Environ(), usedHome(s.x.t, s.x.serverHome), "AGENTBUS_TEST_UPSTREAM="+s.upstream)
 	if skewMS > 0 {
 		env = append(env, fmt.Sprintf("AGENTBUS_TEST_CLOCK_SKEW_MS=%d", skewMS))
 	}

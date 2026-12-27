@@ -908,8 +908,6 @@ func start(c config) (*service, error) {
 			st.Close()
 			return nil, err
 		}
-		// After the first key: it is the root, and makes the built-in agents
-		// with it (queue/agents.go).
 		if saved, err = agents.Open(q, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(st.Owner())}, nil); err != nil {
 			closeQ()
 			st.Close()

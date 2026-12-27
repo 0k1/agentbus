@@ -49,7 +49,7 @@ func TestNoReplyNamesARunnersSignInID(t *testing.T) {
 		t.Fatalf("report: %d %s", resp.StatusCode, raw)
 	}
 	// A session whose copy this runner holds.
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "p",
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "p",
 		FolderRef: "fld_0123456789abcdef", Machine: machine, Isolate: true}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestMachineSignedInAgainKeepsItsRow(t *testing.T) {
 		t.Fatalf("turns at once: %d %s", resp.StatusCode, raw)
 	}
 	// A session on the machine, its copy held by the first sign-in.
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "p",
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "p",
 		FolderRef: "fld_00000000000000dd", Machine: machine, Isolate: true}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestMachineSignedInAgainKeepsItsRow(t *testing.T) {
 		t.Fatalf("the machine's row: %+v, want %s with its turns at once 5 and its folder", r, machine)
 	}
 	// The session's next turn goes to the new sign-in.
-	next, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Session: ids.SessionID(j.Session), Harness: "claude", Prompt: "again"}, queue.Links{})
+	next, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Session: ids.SessionID(j.Session), Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "again"}, queue.Links{})
 	if err != nil {
 		t.Fatal(err)
 	}

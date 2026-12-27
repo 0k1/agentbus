@@ -118,7 +118,7 @@ func TestAWaitingTurnNamesOnlyAFixedMachine(t *testing.T) {
 	}
 	ask := func(sp queue.Spec) queue.Job {
 		t.Helper()
-		sp.Harness, sp.Prompt = "claude", "p"
+		sp.Harness, sp.AgentID, sp.AgentBox, sp.Prompt = "claude", "claude", "asker", "p"
 		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", sp, queue.Links{})
 		if err != nil {
 			t.Fatal(err)

@@ -107,16 +107,28 @@ func TestXProcTheBoxInTheFolder(t *testing.T) {
 	}
 }
 
-// A command a turn hands to run_command, in the folder as it is, runs as the
-// turn does: with no wall for a turn with none, and in the wall for one in it.
-// It is no way out of the box.
+// A command a turn hands over, by run_command or by ask_agent naming shell, in the
+// folder as it is, runs as the turn does: with no wall for a turn with none, and
+// in the wall for one in it. It is no way out of the box.
 func TestXProcACommandTakesItsTurnsBox(t *testing.T) {
 	t.Parallel()
-	for box, want := range map[string]string{"none": "direct", "": "copy"} {
-		t.Run("box="+box, func(t *testing.T) {
+	const line = "echo made > by-command.txt"
+	for _, c := range []struct {
+		tool, box, want string
+		args            map[string]any
+	}{
+		{"run_command", "none", "direct", map[string]any{"command": line}},
+		{"run_command", "", "copy", map[string]any{"command": line}},
+		{"ask_agent", "none", "direct", map[string]any{"agent": "shell", "prompt": line}},
+		{"ask_agent", "", "copy", map[string]any{"agent": "shell", "prompt": line}},
+	} {
+		box, want := c.box, c.want
+		// No comma: the name is in the folder's path, which claude's edit rules
+		// must be able to hold, or its turn is read-only.
+		t.Run(c.tool+"/box="+box, func(t *testing.T) {
 			t.Parallel()
 			out := filepath.Join(t.TempDir(), "mcp-out")
-			args, _ := json.Marshal(map[string]any{"name": "run_command", "arguments": map[string]any{"command": "echo made > by-command.txt"}})
+			args, _ := json.Marshal(map[string]any{"name": c.tool, "arguments": c.args})
 			x := startServerEnv(t, nil, "claude")
 			x.setAgentEnv("ABTEST_FAKE_MCP_PROMPT=run it", "ABTEST_FAKE_MCP="+string(args), "ABTEST_FAKE_MCP_OUT="+out)
 			folder := realTemp(t)

@@ -378,7 +378,7 @@ func changesQueue(t *testing.T, waits ...time.Duration) (e *env, q *queue.Queue,
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", FolderRef: "fld_0123456789abcdef",
+	j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: "fld_0123456789abcdef",
 		Machine: con, Isolate: true, Prompt: "hi"}, queue.Links{})
 	if err != nil {
 		t.Fatal(err)
@@ -592,7 +592,7 @@ func TestSessionChangesNotReusedWhileATurnUpdates(t *testing.T) {
 		t.Fatalf("the saved preview before the update: %d %s", code, out)
 	}
 	// The session's next turn runs and asks to take in the folder.
-	next, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Session: ids.SessionID(session), Isolate: true, Prompt: "again"}, queue.Links{})
+	next, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(session), Isolate: true, Prompt: "again"}, queue.Links{})
 	if err != nil {
 		t.Fatal(err)
 	}

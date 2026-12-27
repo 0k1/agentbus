@@ -154,7 +154,7 @@ func TestSettledDoneOnFiresOnLaterWork(t *testing.T) {
 		}
 	}
 
-	again, _, err := m.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(m.builder.Session), Prompt: "again"},
+	again, _, err := m.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Session: ids.SessionID(m.builder.Session), Prompt: "again"},
 		asked(m.coord.Session, m.coord.Turn, m.coord.Session, 1), nil)
 	if err != nil {
 		t.Fatal(err)

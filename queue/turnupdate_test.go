@@ -20,7 +20,7 @@ func copyTurn(t *testing.T, q *Queue, r Runner, ws, ref string, isolate bool) Jo
 // copyTurnAt is copyTurn, with its attempt.
 func copyTurnAt(t *testing.T, q *Queue, r Runner, ws, ref string, isolate bool) (Job, Attempt) {
 	t.Helper()
-	j, _, err := q.Create(DefaultTeam, KindTurn, "k-"+ws, Spec{Harness: "claude", FolderRef: ref,
+	j, _, err := q.Create(DefaultTeam, KindTurn, "k-"+ws, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: ref,
 		Isolate: isolate, Workspace: ids.WorkspaceID(ws), Prompt: "hi"}, Links{})
 	if err != nil {
 		t.Fatal(err)
@@ -93,7 +93,7 @@ func TestFolderMovedNotesOtherCopies(t *testing.T) {
 // severalTurn is a running turn in workspace ws's copy of several folders.
 func severalTurn(t *testing.T, q *Queue, r Runner, ws string, places ...workspace.Place) Job {
 	t.Helper()
-	j, _, err := q.Create(DefaultTeam, KindTurn, "k-"+ws, Spec{Harness: "claude", Folders: places,
+	j, _, err := q.Create(DefaultTeam, KindTurn, "k-"+ws, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folders: places,
 		Isolate: true, Workspace: ids.WorkspaceID(ws), Prompt: "hi"}, Links{})
 	if err != nil {
 		t.Fatal(err)
@@ -174,9 +174,9 @@ func TestFolderMovedNotesEveryFolder(t *testing.T) {
 func TestApplyWaitsForATurnThatTookInTheFolder(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
-	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
+	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA, Isolate: true})
 	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1')})
-	next := makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session), Isolate: true})
+	next := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(first.Session), Isolate: true})
 	nj, na := take(t, q, rn)
 	if nj.ID != next.ID {
 		t.Fatalf("took %s, want the next turn %s", nj.ID, next.ID)
@@ -217,9 +217,9 @@ func TestApplyWaitsForATurnThatTookInTheFolder(t *testing.T) {
 func TestAskUpdateWaitsForAnApply(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
-	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
+	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA, Isolate: true})
 	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
-	next := makeJob(t, q, Spec{Harness: "claude", Session: ids.SessionID(first.Session), Isolate: true})
+	next := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(first.Session), Isolate: true})
 	nj, na := take(t, q, rn)
 	if nj.ID != next.ID {
 		t.Fatalf("took %s, want the next turn %s", nj.ID, next.ID)

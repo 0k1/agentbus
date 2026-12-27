@@ -476,13 +476,13 @@ type Spec struct {
 	// AgentMode: the mode of the saved agent the turn runs on, filled by the
 	// control plane when it read the agent, never by the caller. A turn whose
 	// workspace gives it more room than this is never made (ModeRefusal).
-	// Empty for a turn on no saved agent (a harness named alone, a command
-	// line), which runs in its workspace's mode.
+	// Empty for a command, and for an agent that holds none (agents.DefaultMode):
+	// each runs in its workspace's mode.
 	AgentMode string `json:"agent_mode,omitempty"`
 	// AgentBox is policy.BoxNone for a turn that asks for no box, else empty:
 	// the box. The control plane fills it with AgentMode from the saved agent
-	// (agents.Agent.Box), never the caller; for a turn on no saved agent the
-	// write that makes the job fills it (builtInBox). It is an ask: Start
+	// (agents.Agent.Box), never the caller; for a command, and an agent of box:
+	// asker, the write that makes the job settles it (askedBox). It is an ask: Start
 	// decides it by the agent's key (box.go), and only a turn it lets start
 	// runs. A runner that reads no such field, or another word, builds the box.
 	AgentBox string `json:"agent_box,omitempty"`
@@ -851,7 +851,7 @@ func TurnMode(kind string, spec Spec) string {
 // saved agent stores it). The mode its workspace gives it
 // (TurnMode) must be within its agent's (policy.Policy.Within): a Copy
 // agent always works in a copy. A Direct agent works where it is pointed, in the workspace's mode. A
-// turn on no saved agent is held to nothing here. Fixed wording: the API
+// command, and an agent that holds no mode, is held to nothing here. Fixed wording: the API
 // answers it with 409, and a delivery or a retry that it stops names it.
 func ModeRefusal(kind string, spec Spec) string {
 	agent := policy.StoredMode(spec.AgentMode)
@@ -1429,13 +1429,6 @@ func openOn(driver, path string, now func() time.Time, owner ids.OwnerID) (*Queu
 	rd, err := openFile(driver, path, true)
 	if err != nil {
 		db.Close()
-		return nil, err
-	}
-	// A built-in harness this build adds gets its agent and key, once there is
-	// a root to make them (agents.go).
-	if err := newBuiltIns(db, now()); err != nil {
-		db.Close()
-		rd.Close()
 		return nil, err
 	}
 	rd.SetMaxOpenConns(4)
@@ -2096,16 +2089,6 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 		if kind == KindTurn && session == "" {
 			session = NewID("") // the new session its first turn opens
 		}
-		// A turn on no saved agent asks for its box as the turn that asked for
-		// it runs (box.go), and the wall follows from the ask: control decides
-		// both, never a caller.
-		if kind == KindTurn && spec.AgentID == "" {
-			var err error
-			if spec.AgentBox, err = builtInBox(tx, team, links); err != nil {
-				return err
-			}
-		}
-		spec.Wall = WallOf(kind, spec)
 		tree := treeOf(kind, links, session)
 		// New work is made only with live keys (live.go): the key that makes
 		// this ask, and the one its own agent acts with, which the job
@@ -2115,14 +2098,24 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 		if err != nil {
 			return err
 		}
-		switch kind {
-		case KindTurn:
+		// What a turn asks of the box, and the wall that follows from it, are
+		// control's to decide (box.go), never a caller's.
+		switch {
+		case kind == KindTurn && isCommand(spec):
+			if spec, err = CommandOf(tx, team, spec, links); err != nil {
+				return err
+			}
+		case kind == KindTurn:
 			if spec.AgentKey, err = keyOfAgent(tx, spec); err != nil {
 				return err
 			}
-		case KindExec:
+			if spec.AgentBox, err = askedBox(tx, team, spec, links); err != nil {
+				return err
+			}
+		case kind == KindExec:
 			spec.AgentKey = asker
 		}
+		spec.Wall = WallOf(kind, spec)
 		if err := live(tx, team, []string{spec.AgentKey}); err != nil {
 			return err
 		}

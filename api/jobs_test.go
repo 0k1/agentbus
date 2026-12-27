@@ -51,7 +51,8 @@ func newJobsEnvAt(t *testing.T, now func() time.Time) *env {
 	}
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	a, err := New(Config{Store: st, Keys: keysIn(q, token), Port: port, BaseURL: "http://127.0.0.1:" + port, Jobs: js,
+	keys := keysIn(q, token)
+	a, err := New(Config{Store: st, Keys: keys, Agents: savedIn(t, q, st.Owner()), Port: port, BaseURL: "http://127.0.0.1:" + port, Jobs: js,
 		Queue: q, TurnWait: 50 * time.Millisecond, Packages: builtIns(t)})
 	if err != nil {
 		t.Fatal(err)
@@ -257,7 +258,7 @@ func TestRemovedRunnerRefusesNextTurnAndReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "p",
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "p",
 		FolderRef: "fld_0123456789abcdef", Machine: machine, Isolate: true}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}

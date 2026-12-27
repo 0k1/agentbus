@@ -65,7 +65,7 @@ func TestAnOnsDeliveryCarriesItsMakersKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	watched, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, Links{KeyID: wide.ID, KeyName: wide.Name})
+	watched, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, Links{KeyID: wide.ID, KeyName: wide.Name})
 	if err != nil {
 		t.Fatal(err)
 	}

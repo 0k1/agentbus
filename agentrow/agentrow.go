@@ -9,15 +9,13 @@ import "encoding/json"
 const (
 	// Saved is an agent the person has.
 	Saved = ""
-	// BuiltIn is a harness a turn may name by itself, such as claude or the
-	// shell. It is in no list of agents: it is here because every turn acts
-	// with its agent's key.
-	BuiltIn = "builtin"
-	// Removed is an agent that was removed. Its key has ended.
+	// Removed is an agent that was removed. Its key has ended. One with no
+	// Data was never an agent of the person's: a harness that a release before
+	// 0.7.6 let a turn name by itself.
 	Removed = "removed"
 )
 
-// Row is one agent. Data is the agent as JSON, empty for a built-in one.
+// Row is one agent. Data is the agent as JSON.
 type Row struct {
 	ID    string
 	Data  json.RawMessage

@@ -46,7 +46,7 @@ func (x *timerRig) ask(_ On, f Firing) (string, error) {
 	if x.refuse != "" || x.fault != nil {
 		return x.refuse, x.fault
 	}
-	j, created, err := x.q.CreateAskedTurn(DefaultTeam, Asked{Key: f.Key(), Sent: "sent", Fire: &f}, Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, Links{KeyID: x.key})
+	j, created, err := x.q.CreateAskedTurn(DefaultTeam, Asked{Key: f.Key(), Sent: "sent", Fire: &f}, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, Links{KeyID: x.key})
 	if err == nil && created {
 		x.started = append(x.started, j)
 	}
@@ -141,7 +141,7 @@ func TestOneDueTimeNeverStartsTwoTurns(t *testing.T) {
 	o := x.timer("1m")
 	f := Firing{On: o.ID, Due: time.Unix(0, o.Due), next: time.Unix(0, o.Due).Add(time.Minute)}
 	make := func(key string) error {
-		_, _, err := x.q.CreateAskedTurn(DefaultTeam, Asked{Key: key, Sent: "sent", Fire: &f}, Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, Links{KeyID: x.key})
+		_, _, err := x.q.CreateAskedTurn(DefaultTeam, Asked{Key: key, Sent: "sent", Fire: &f}, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, Links{KeyID: x.key})
 		return err
 	}
 	if err := make(f.Key()); err != nil {
@@ -234,7 +234,7 @@ func TestATurnThatGoesOnIsAnOverlap(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := x.started[0]
-	goesOn, _, err := x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Session: j.Spec.Session, Prompt: "go on"}, Links{}, nil)
+	goesOn, _, err := x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Session: j.Spec.Session, Prompt: "go on"}, Links{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

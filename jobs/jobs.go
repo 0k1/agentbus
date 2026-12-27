@@ -286,8 +286,8 @@ type Config struct {
 	// report's age is read in (queue.StaleAfter). Zero is
 	// harness.ProbeEvery; a test sets less.
 	ProbeEvery time.Duration
-	// Agents are the saved agents a job's spec.agent names. Nil takes
-	// spec.agent as a harness name, as before saved agents.
+	// Agents are the saved agents, by the ids jobs name in spec.agent_id. Nil
+	// has none.
 	Agents *agents.Store
 	// Packages are those of this release: the one an agent was made from says
 	// how to install what it needs. Nil has none.

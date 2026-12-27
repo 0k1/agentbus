@@ -118,7 +118,7 @@ func (l *lifeRig) session(ws ids.WorkspaceID) string {
 // turn queues a turn of session in ws on r's machine.
 func (l *lifeRig) turn(r queue.Runner, ws ids.WorkspaceID, session string, more ...func(*queue.Spec)) queue.Job {
 	l.t.Helper()
-	sp := queue.Spec{Harness: "claude", FolderRef: lifeRef, Machine: r.MachineID(), Isolate: true, Workspace: ws, Session: ids.SessionID(session), Prompt: "hi"}
+	sp := queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: lifeRef, Machine: r.MachineID(), Isolate: true, Workspace: ws, Session: ids.SessionID(session), Prompt: "hi"}
 	for _, f := range more {
 		f(&sp)
 	}

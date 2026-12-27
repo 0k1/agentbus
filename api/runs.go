@@ -21,6 +21,7 @@ import (
 
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
@@ -511,15 +512,15 @@ func (e *agentRemoved) Error() string {
 // Is says it is agents.ErrRemoved.
 func (e *agentRemoved) Is(target error) bool { return target == agents.ErrRemoved }
 
-// resolveAgent is the saved agent a turn names, or why it cannot start, in
-// fixed words fit for the caller. Without saved agents only claude and codex
-// are known, each on its own subscription.
+// resolveAgent is the saved agent a turn names, or a command, or why it cannot
+// start, in fixed words fit for the caller. A name that is no agent's but is
+// that of an agent package is refused with how to add it.
 func (a *API) resolveAgent(id ids.AgentID) (agents.Agent, error) {
 	if a.cfg.Agents == nil {
-		if !run.KnownHarness(string(id)) {
-			return agents.Agent{}, errors.New("agent must be " + harness.NameList())
+		if c, ok := agents.Command(id); ok {
+			return c, nil
 		}
-		return agents.Agent{Harness: string(id), Access: agents.Subscription}, nil
+		return agents.Agent{}, errors.New(noAgents)
 	}
 	if !sessionID.MatchString(string(id)) {
 		return agents.Agent{}, errors.New("agent must be a saved agent's id; GET /api/v0/agents lists them")
@@ -530,7 +531,11 @@ func (a *API) resolveAgent(id ids.AgentID) (agents.Agent, error) {
 		return agents.Agent{}, &agentRemoved{id, removed.KeyID}
 	}
 	if err != nil {
-		return agents.Agent{}, errors.New("agent " + strconv.Quote(string(id)) + " is not a saved agent; GET /api/v0/agents lists them")
+		why := "agent " + strconv.Quote(string(id)) + " is not a saved agent; GET /api/v0/agents lists them"
+		if p, ok := a.cfg.Packages.Get(packages.KindAgent, string(id)); ok {
+			why += ". The package " + p.Package + " makes one: POST /api/v0/agents with " + `{"from":{"package":"` + p.Package + `"}}`
+		}
+		return agents.Agent{}, errors.New(why)
 	}
 	return ag, nil
 }

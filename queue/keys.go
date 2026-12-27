@@ -137,7 +137,7 @@ type Key struct {
 	// MadeBy is the key that made it: empty for the root only.
 	MadeBy string `json:"made_by,omitempty" doc:"The key (key_...) that made it. For a key a Direct agent's turn made, that agent's key; for one a cockpit sign-in made, the key that made the sign-in. Absent for the root key only, the person's first key. Revoking a key ends every key made below it."`
 	// Agent is the agent whose key it is (agents.go).
-	Agent ids.AgentID `json:"agent,omitempty" doc:"For an agent's own key: the agent's id, or a harness's name for a turn that names no saved agent (claude, shell). Such a key is made with its agent and has no value: only the agent's turns act with it, and they may do what it may, less what their mode takes away. Absent for every other key."`
+	Agent ids.AgentID `json:"agent,omitempty" doc:"For an agent's own key: the agent's id. Such a key is made with its agent and has no value: only the agent's turns act with it, and the commands they ask for, and they may do what it may, less what their mode takes away. Absent for every other key."`
 	// ByTurn is the turn that asked for it, "" for none.
 	ByTurn string `json:"by_turn,omitempty" doc:"The agent's turn that asked for the key. Absent for a key a key made, and for an agent's own."`
 	// SignIn marks a key the cockpit's sign-in made: it holds its maker's key
@@ -271,9 +271,6 @@ func (q *Queue) CreateKeyBy(team, name string, signIn bool, spec policy.Spec, ma
 			k.ID, team, name, signIn, keyHash, nanos(now), col, nullable(maker), nullable(k.ByTurn), string(actor)); err != nil {
 			return fmt.Errorf("queue: keep key: %w", err)
 		}
-		if maker == "" {
-			return builtInsTx(tx, k.ID, true, now)
-		}
 		return nil
 	})
 	if err != nil {
@@ -310,14 +307,9 @@ func rootOf(db rowReader, team string) (string, error) {
 }
 
 // newRootTx makes a root that has no value, in place of one that was
-// revoked. The built-in agents the old root took with it get new keys below
-// it; the person's agents stay ended.
+// revoked. The agents the old root took with it stay ended.
 func newRootTx(tx *sql.Tx, now time.Time) (string, error) {
-	root, err := valuelessKeyTx(tx, "root key", "", "", policy.Root(), nil, now)
-	if err != nil {
-		return "", err
-	}
-	return root, builtInsTx(tx, root, true, now)
+	return valuelessKeyTx(tx, "root key", "", "", policy.Root(), nil, now)
 }
 
 // liveKeys are team's sign-in keys (signIn) or other keys that work: not

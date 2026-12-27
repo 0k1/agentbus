@@ -29,7 +29,7 @@ func TestSlowCheckpointHoldsNoHeartbeat(t *testing.T) {
 	t.Cleanup(func() { freeze = isolation.Freeze })
 	w := newWorld(t, 1)
 	t.Cleanup(func() { close(hold) })
-	j := w.create(t, queue.Spec{Harness: "claude", Folder: t.TempDir(), Isolate: true, Prompt: "hold"})
+	j := w.create(t, queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: t.TempDir(), Isolate: true, Prompt: "hold"})
 	waitFor(t, "the turn", func() bool { return len(w.runs()) == 1 })
 	if _, err := w.q.AskCheckpoint(queue.DefaultTeam, j.Turn); err != nil {
 		t.Fatal(err)
