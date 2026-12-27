@@ -113,7 +113,7 @@ func (a *API) checkPackage(w http.ResponseWriter, r *http.Request) {
 		if p, err = packages.Parse(data); err == nil {
 			if bad := checkToolPackage(a.routes, p); bad != nil {
 				err = bad
-			} else if bad := checkAutomation(a.routes, a.packageToolNamed, p); bad != nil {
+			} else if bad := checkAutomation(a.routes, a.stepTools(callerOf(r)), p); bad != nil {
 				err = bad
 			}
 		}

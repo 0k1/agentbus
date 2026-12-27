@@ -481,7 +481,7 @@ func (a *API) startTimer(w http.ResponseWriter, on queue.On, f queue.Firing) {
 	if !ok {
 		return
 	}
-	switch runs, err := a.cfg.Queue.RunsFor(queue.DefaultTeam, queue.Cause{Ons: []string{f.On}}); {
+	switch runs, err := a.cfg.Queue.RunsFor(queue.DefaultTeam, timerCause(f.On)); {
 	case writeRevoked(w, err):
 		return
 	case err != nil:

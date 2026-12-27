@@ -70,19 +70,27 @@ func (s *Store) wholeEvents(query string, args ...any) ([]event.Event, error) {
 	return out, nil
 }
 
-// indexed says e changes what is left to do for a run (left_runs).
+// indexed says e changes what is left to do for a run (left_runs, runs_below).
 func indexed(e event.Event) bool {
 	return e.Automation != nil && (e.Kind == event.AutomationRunStarted || e.Kind == event.AutomationRunEnded || e.Kind == event.AutomationRunDelivered)
 }
 
-// indexRun keeps left_runs with e, in e's own write.
+// indexRun keeps left_runs and runs_below with e, in e's own write.
 func indexRun(x execer, e event.Event) error {
 	run := e.Automation.Run
 	var err error
 	switch e.Kind {
 	case event.AutomationRunStarted:
-		_, err = x.Exec(`INSERT INTO left_runs(seq, run, hears, ended) VALUES(?, ?, ?, 0) ON CONFLICT DO NOTHING`, e.Seq, run, e.Automation.Turn != "")
+		_, err = x.Exec(`INSERT INTO left_runs(seq, run, hears, ended) VALUES(?, ?, ?, 0) ON CONFLICT DO NOTHING`, e.Seq, run, e.Automation.Turn != "" || e.Automation.ReportTo != "")
+		for _, above := range append([]string{e.Automation.ID}, e.Automation.Runs...) {
+			if err == nil && above != "" {
+				_, err = x.Exec(`INSERT INTO runs_below(above, seq) VALUES(?, ?) ON CONFLICT DO NOTHING`, above, e.Seq)
+			}
+		}
 	case event.AutomationRunEnded:
+		if _, err = x.Exec(endBelowSQL, run); err != nil {
+			break
+		}
 		if _, err = x.Exec(`UPDATE left_runs SET ended = 1 WHERE run = ?`, run); err == nil {
 			_, err = x.Exec(`DELETE FROM left_runs WHERE run = ? AND NOT hears`, run)
 		}
@@ -95,21 +103,40 @@ func indexRun(x execer, e event.Event) error {
 	return nil
 }
 
-// indexRunsSQL makes left_runs of the events, and marks it made.
-const indexRunsSQL = `DELETE FROM left_runs;
+// endBelowSQL takes an ended run out of runs_below.
+const endBelowSQL = `DELETE FROM runs_below WHERE seq = (SELECT seq FROM left_runs WHERE run = ?)`
+
+// indexRunsMark says left_runs and runs_below are made, and by which shape of
+// the two: a record marked with another makes them again.
+const indexRunsMark = "2"
+
+// indexRunsSQL makes left_runs and runs_below of the events, and marks them made.
+const indexRunsSQL = `DELETE FROM left_runs; DELETE FROM runs_below;
 	INSERT INTO left_runs(seq, run, hears, ended)
 		SELECT seq, run, hears, ended FROM (
-			SELECT MIN(seq) AS seq, json_extract(data, '$.automation.run') AS run, COALESCE(json_extract(data, '$.automation.turn'), '') != '' AS hears,
+			SELECT MIN(seq) AS seq, json_extract(data, '$.automation.run') AS run, COALESCE(json_extract(data, '$.automation.turn'), json_extract(data, '$.automation.report_to'), '') != '' AS hears,
 				json_extract(data, '$.automation.run') IN (SELECT json_extract(data, '$.automation.run') FROM events WHERE kind = 'automation.run.ended') AS ended
 			FROM events WHERE kind = 'automation.run.started' GROUP BY 2)
 		WHERE (hears OR NOT ended) AND run NOT IN (SELECT json_extract(data, '$.automation.run') FROM events WHERE kind = 'automation.run.delivered');
-	INSERT INTO meta(key, value) VALUES('left_runs', '1') ON CONFLICT DO NOTHING;`
+	INSERT INTO runs_below(above, seq)
+		SELECT json_extract(e.data, '$.automation.id'), l.seq FROM left_runs l JOIN events e ON e.seq = l.seq
+			WHERE l.ended = 0 AND json_extract(e.data, '$.automation.id') IS NOT NULL
+		UNION SELECT r.value, l.seq FROM left_runs l JOIN events e ON e.seq = l.seq, json_each(e.data, '$.automation.below_runs') r WHERE l.ended = 0;
+	INSERT INTO meta(key, value) VALUES('left_runs', '` + indexRunsMark + `') ON CONFLICT(key) DO UPDATE SET value = excluded.value;`
 
 const leftRunsSQL = `SELECT e.seq, e.data FROM left_runs l CROSS JOIN events e ON e.seq = l.seq WHERE l.ended = ? AND l.seq > ? ORDER BY l.seq LIMIT ?`
 
 // OpenRuns are the automation.run.started events of the runs that have not
 // ended, oldest first, however many have.
 func (s *Store) OpenRuns() ([]event.Event, error) { return s.wholeEvents(leftRunsSQL, 0, 0, -1) }
+
+const openRunsBelowSQL = `SELECT e.seq, e.data FROM runs_below b CROSS JOIN events e ON e.seq = b.seq WHERE b.above = ? ORDER BY b.seq`
+
+// OpenRunsBelow are such events of the open runs below above, at any depth: a
+// run, or an automation, which every run of it is below. It reads no other run.
+func (s *Store) OpenRunsBelow(above string) ([]event.Event, error) {
+	return s.wholeEvents(openRunsBelowSQL, above)
+}
 
 // RunsToDeliver are up to limit such events, with seq greater than after, of the
 // runs that have ended and whose result has yet to be delivered.

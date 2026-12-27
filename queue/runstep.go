@@ -68,29 +68,41 @@ func (q *Queue) StepTurn(team string, s Step, idem string) (j Job, found bool, e
 // LastReply is the last reply of turn job j, as the record holds it.
 func (q *Queue) LastReply(j Job) (string, error) { return q.replyOf(j) }
 
-// RunResult is a run's result on its way to the session whose turn started it.
+// RunResult is a run's result on its way to a session.
 type RunResult struct {
 	Automation, Run string
-	// Maker is the turn that started the run, and its session.
+	// To is the session: the one the run's file names, or that of the turn that
+	// started the run.
+	To string
+	// Maker is who started the run: its turn, or its key.
 	Maker Maker
 	// Prompt is the notice.
 	Prompt string
 }
 
 // DeliverRun queues the turn that carries r to its session, on the agent of
-// the session, once: a second call finds the first's turn. why says that it
-// never will be delivered. A full queue is ErrFull, to try again later. to and
+// the session, once: a second call finds the first's turn. To a session other
+// than that of the turn that started the run, the run's key must be allowed to
+// start a turn there now (onMayStart). why says that it never will be
+// delivered. A full queue is ErrFull, to try again later. to and
 // agent are FireOns'.
 func (q *Queue) DeliverRun(team string, r RunResult, to func(session string) (DeliverTo, bool, error), agent AgentOf) (why string, err error) {
-	key := ResultKey("automation", r.Run, r.Maker.Session)
+	key := ResultKey("automation", r.Run, r.To)
 	// Made before, by a call whose end was not recorded: whatever has changed
 	// since, such as the session's agent, it is that delivery.
 	if made, err := q.HasAskedKey(team, Asked{Key: key}); err != nil || made {
 		return "", err
 	}
+	if to != nil {
+		if _, there, err := to(r.To); err != nil {
+			return "", err
+		} else if !there {
+			return "the session it goes to is not in the record, so the result was not delivered", nil
+		}
+	}
 	d := delivery{key: key, prompt: r.Prompt,
 		of: ResultOf{Kind: ResultAutomation, Automation: r.Automation, Run: r.Run}}
-	_, why, err = q.deliver(team, r.Maker.Session, r.Maker, d, to, agent, nil)
+	_, why, err = q.deliver(team, r.To, r.Maker, d, to, agent, nil)
 	return why, err
 }
 

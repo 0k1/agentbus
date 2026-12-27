@@ -79,12 +79,27 @@ type caller struct {
 // key: what it delivers is made by it too, and goes with it when it is revoked
 // (queue.Live).
 func (c *caller) maker() queue.Maker {
-	m := queue.Maker{Session: c.Session, Turn: c.Turn, Runs: c.runs}
-	if m.Turn == "" {
-		m.Key = c.Acts
+	key := ""
+	if c.Turn == "" {
+		key = c.Acts
 	}
-	return m
+	return queue.MakerOf(c.cause(), c.Session, c.Turn, key)
 }
+
+// cause is what causes what c makes. This, runCause and timerCause are where a
+// queue.Cause is made (queue/carries.go).
+func (c *caller) cause() queue.Cause {
+	return queue.Cause{Turns: []string{c.Turn}, Runs: c.runs}
+}
+
+// runCause is what caused the run of: what its result makes is as far below as
+// the run.
+func runCause(of *event.Automation) queue.Cause {
+	return queue.Cause{Turns: []string{of.Turn}, Runs: of.Runs}
+}
+
+// timerCause is what caused the turn of timer on: whatever the timer is below.
+func timerCause(on string) queue.Cause { return queue.Cause{Ons: []string{on}} }
 
 // callerOf is r's caller. A request the door did not pass holds no grant: it
 // may do nothing.
@@ -101,9 +116,9 @@ func (c *caller) actor() *queue.By {
 	if c.Turn == "" {
 		// The person, through the API key named from control's table
 		// (never from the request).
-		return &queue.By{Kind: event.ByPerson, KeyID: c.KeyID, KeyName: c.KeyName, Runs: c.runs}
+		return queue.PersonBy(c.cause(), c.KeyID, c.KeyName)
 	}
-	return &queue.By{Kind: event.ByAgent, Session: c.Session, Turn: c.Turn, Agent: c.Agent, Runs: c.runs}
+	return queue.AgentBy(c.cause(), c.Session, c.Turn, c.Agent)
 }
 
 // origin is the origin of what c makes (a session, a workspace): the agent's

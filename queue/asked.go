@@ -356,7 +356,7 @@ func (q *Queue) deliver(team, toSession string, maker Maker, d delivery, to func
 		return "", why, nil
 	}
 	// Its maker is the on's, whose key must be live (live.go).
-	links := Links{ResultOf: &d.of, MadeBy: maker.Ref(), From: Cause{Ons: []string{d.on}, Runs: maker.Runs}}
+	links := Links{ResultOf: &d.of, MadeBy: maker.Ref(), From: maker.from.and(Cause{Ons: []string{d.on}})}
 	// Who pays for a delivered turn is decided here, once, for every on (his
 	// rule, 2026-11-28, replacing "a delivery is free"). A delivery an on of a
 	// turn makes is a turn of the tree of the turn that registered the on, as

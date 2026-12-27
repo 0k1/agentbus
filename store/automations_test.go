@@ -127,3 +127,58 @@ func TestRunsToDeliverAreTheEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The open runs below a run or an automation are what the events say, also of an
+// index made again, and of a record whose index is of an older shape.
+func TestOpenRunsBelowAreTheEvents(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(kind event.Kind, run, of string, above ...string) {
+		t.Helper()
+		if _, err := s.AppendOnce(event.Event{ID: string(kind) + run, Kind: kind, Time: time.Now(), Automation: &event.Automation{ID: of, Run: run, Runs: above, ReportTo: "s_1"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(event.AutomationRunStarted, "ar_1", "am_1")
+	put(event.AutomationRunStarted, "ar_2", "am_2", "ar_1")
+	put(event.AutomationRunStarted, "ar_3", "am_1", "ar_1", "ar_2")
+	put(event.AutomationRunStarted, "ar_4", "am_2", "ar_1")
+	put(event.AutomationRunStarted, "ar_5", "am_2")
+	put(event.AutomationRunEnded, "ar_4", "am_2")
+	for _, spoil := range []string{"", `DROP TABLE runs_below; DELETE FROM meta WHERE key = 'left_runs'`, `DELETE FROM runs_below; UPDATE meta SET value = '1' WHERE key = 'left_runs'`} {
+		if spoil != "" {
+			if _, err := s.w.Exec(spoil); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if s, err = Open(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for above, want := range map[string][]string{"ar_1": {"ar_2", "ar_3"}, "ar_2": {"ar_3"}, "ar_3": nil, "am_1": {"ar_1", "ar_3"}, "am_2": {"ar_2", "ar_5"}} {
+			evs, err := s.OpenRunsBelow(above)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, e := range evs {
+				got = append(got, e.Automation.Run)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%q: below %s are %v, want %v", spoil, above, got, want)
+			}
+		}
+		// No turn started it, and its result is still to be delivered.
+		if evs, err := s.RunsToDeliver(0, 10); err != nil || len(evs) != 1 || evs[0].Automation.Run != "ar_4" {
+			t.Errorf("%q: to deliver %+v %v", spoil, evs, err)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+}

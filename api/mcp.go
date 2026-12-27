@@ -78,6 +78,9 @@ type toolResult struct {
 	// status is the HTTP status of the route a call tool reached, for the
 	// record's tool.served only.
 	status int
+	// said says the text is the answer of an integration's tool, an error of its
+	// own too, and not AgentBus's words.
+	said bool
 }
 
 // POST /api/v0/mcp

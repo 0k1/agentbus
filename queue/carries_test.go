@@ -18,14 +18,27 @@ import (
 // makesWork is SQL that writes a job, an on or what they carry.
 var makesWork = regexp.MustCompile(`(?i)\b(INSERT|REPLACE)\b[^;]*\bINTO\s+(jobs|ons|carries)\b`)
 
+// causeMakers are the functions that make a Cause outside the queue, all of
+// api/authority.go: a caller's, a run's and a timer's.
+var causeMakers = map[string]bool{"cause": true, "runCause": true, "timerCause": true}
+
 // unruled are the places in f that make work and do not go through the one
 // function that says what it carries:
 //
 //   - SQL that writes a job or an on, handed to anything but makeWork;
-//   - a start of a run in a function that does not ask RunsFor;
-//   - outside the queue, a Maker or a By with no word of its Runs.
+//   - outside the queue, a Cause made anywhere but in causeMakers, and a Maker, a
+//     By or a RunResult not made by its constructor or lacking its Maker. The
+//     compiler refuses to set what they carry, or to take it off;
+//   - an answer of RunsFor that is dropped: one kept in a variable is used, or the
+//     compiler refuses it;
+//   - the start of a run made anywhere but in startsRun, and there without the
+//     answer of RunsFor as its Runs, which nothing else sets (an append takes none off).
 func unruled(f *ast.File, inQueue bool) (bad []ast.Node) {
-	callee := func(c *ast.CallExpr) string {
+	callee := func(e ast.Expr) string {
+		c, is := e.(*ast.CallExpr)
+		if !is {
+			return ""
+		}
 		switch f := c.Fun.(type) {
 		case *ast.Ident:
 			return f.Name
@@ -34,50 +47,88 @@ func unruled(f *ast.File, inQueue bool) (bad []ast.Node) {
 		}
 		return ""
 	}
+	field := func(e ast.Expr) string {
+		if s, is := e.(*ast.SelectorExpr); is {
+			return s.Sel.Name
+		}
+		return ""
+	}
+	// ofQueue is the queue's type e names, outside the queue.
+	ofQueue := func(e ast.Expr) string {
+		s, is := e.(*ast.SelectorExpr)
+		if !is || inQueue {
+			return ""
+		}
+		if p, is := s.X.(*ast.Ident); !is || p.Name != "queue" {
+			return ""
+		}
+		return s.Sel.Name
+	}
+	carries := func(name string) bool { return name == "Maker" || name == "By" || name == "Cause" }
 	for _, d := range f.Decls {
-		fn, _ := d.(*ast.FuncDecl)
-		asks, ok := false, map[ast.Node]bool{}
+		in := ""
+		if fn, is := d.(*ast.FuncDecl); is {
+			in = fn.Name.Name
+		}
+		ok, asked := map[ast.Node]bool{}, false
 		ast.Inspect(d, func(n ast.Node) bool {
+			flag := func(when bool) {
+				if when {
+					bad = append(bad, n)
+				}
+			}
 			switch n := n.(type) {
 			case *ast.CallExpr:
-				asks = asks || callee(n) == "RunsFor"
-				if callee(n) == "makeWork" {
+				switch callee(n) {
+				case "makeWork":
 					for _, a := range n.Args {
 						ok[a] = true
 					}
+				case "RunsFor":
+					flag(!ok[n])
+				case "new":
+					flag(len(n.Args) == 1 && carries(ofQueue(n.Args[0])))
 				}
 			case *ast.BasicLit:
-				own := inQueue && fn != nil && fn.Name.Name == "makeWork"
-				if n.Kind == token.STRING && makesWork.MatchString(n.Value) && !ok[n] && !own {
-					bad = append(bad, n)
+				own := inQueue && in == "makeWork"
+				flag(n.Kind == token.STRING && makesWork.MatchString(n.Value) && !ok[n] && !own)
+			case *ast.AssignStmt:
+				for i, l := range n.Lhs {
+					set := field(l)
+					if len(n.Rhs) == 1 && i == 0 && callee(n.Rhs[0]) == "RunsFor" {
+						id, _ := l.(*ast.Ident)
+						ok[n.Rhs[0]] = id == nil || id.Name != "_"
+						if set == "Runs" {
+							asked = true
+							continue
+						}
+					}
+					flag(set == "Runs" && !inQueue && (len(n.Rhs) != len(n.Lhs) || callee(n.Rhs[i]) != "append"))
+					if set == "Kind" && i < len(n.Rhs) && field(n.Rhs[i]) == "AutomationRunStarted" {
+						flag(in != "startsRun" || !asked)
+					}
 				}
-			}
-			return true
-		})
-		ast.Inspect(d, func(n ast.Node) bool {
-			lit, is := n.(*ast.CompositeLit)
-			if !is {
-				return true
-			}
-			has := map[string]string{}
-			for _, e := range lit.Elts {
-				if kv, is := e.(*ast.KeyValueExpr); is {
-					k, _ := kv.Key.(*ast.Ident)
-					v, _ := kv.Value.(*ast.SelectorExpr)
-					if k != nil {
-						has[k.Name] = "set"
-						if v != nil {
-							has[k.Name] = v.Sel.Name
+			case *ast.ValueSpec:
+				flag(carries(ofQueue(n.Type)))
+			case *ast.CompositeLit:
+				has := map[string]bool{}
+				for _, e := range n.Elts {
+					if kv, is := e.(*ast.KeyValueExpr); is {
+						k, _ := kv.Key.(*ast.Ident)
+						if k != nil {
+							has[k.Name] = true
+							flag(k.Name == "Kind" && field(kv.Value) == "AutomationRunStarted")
 						}
 					}
 				}
-			}
-			if has["Kind"] == "AutomationRunStarted" && !asks {
-				bad = append(bad, n)
-			}
-			if t, is := lit.Type.(*ast.SelectorExpr); is && !inQueue && (t.Sel.Name == "Maker" || t.Sel.Name == "By") && has["Runs"] == "" {
-				if p, is := t.X.(*ast.Ident); is && p.Name == "queue" {
-					bad = append(bad, n)
+				flag(field(n.Type) == "Automation" && has["Runs"])
+				switch t := ofQueue(n.Type); t {
+				case "Maker", "By":
+					flag(true)
+				case "Cause":
+					flag(!causeMakers[in] || len(has) == 0)
+				case "RunResult", "WatchOnRequest", "Delivery":
+					flag(!has["Maker"])
 				}
 			}
 			return true
@@ -130,17 +181,38 @@ func TestAllWorkCarriesItsRuns(t *testing.T) {
 // The test above sees each way to forget.
 func TestAllWorkCarriesItsRunsSeesEach(t *testing.T) {
 	t.Parallel()
+	const start = "func startsRun() { of.Runs, err = q.RunsFor(t, c); e.Kind = event.AutomationRunStarted }"
 	for src, want := range map[string]int{
-		"func f() { tx.Exec(`INSERT INTO jobs(id) VALUES(?)`) }":                                             1,
-		"func f() { tx.Exec(`INSERT OR IGNORE INTO ons(id) VALUES(?)`) }":                                    1,
-		"const q = `INSERT INTO ons (id) VALUES(?)`":                                                         1,
-		"func f() { makeWork(tx, id, below, `INSERT INTO jobs(id) VALUES(?)`) }":                             0,
-		"func f() { tx.Exec(`INSERT INTO on_fires(id) VALUES(?)`) }":                                         0,
-		"func f() { put(event.Event{Kind: event.AutomationRunStarted}) }":                                    1,
-		"func f() { runs := q.RunsFor(t, c); put(event.Event{Kind: event.AutomationRunStarted}); _ = runs }": 0,
-		"func f() { g(queue.Maker{Turn: x}) }":                                                               1,
-		"func f() { g(&queue.By{Kind: x}) }":                                                                 1,
-		"func f() { g(&queue.By{Kind: x, Runs: c.runs}) }":                                                   0,
+		"func f() { tx.Exec(`INSERT INTO jobs(id) VALUES(?)`) }":                 1,
+		"func f() { tx.Exec(`INSERT OR IGNORE INTO ons(id) VALUES(?)`) }":        1,
+		"const q = `INSERT INTO ons (id) VALUES(?)`":                             1,
+		"func f() { makeWork(tx, id, below, `INSERT INTO jobs(id) VALUES(?)`) }": 0,
+		"func f() { tx.Exec(`INSERT INTO on_fires(id) VALUES(?)`) }":             0,
+		// The three the last review found: a Maker made empty and filled later, one
+		// whose Runs are nil, and an answer of RunsFor that is dropped.
+		"func f() { m := queue.Maker{}; m.Turn = x }":  1,
+		"func f() { var m queue.Maker; m.Turn = x }":   1,
+		"func f() { m := new(queue.Maker) }":           1,
+		"func f() { g(queue.Maker{Turn: x}) }":         1,
+		"func f() { g(&queue.By{Kind: x}) }":           1,
+		"func f() { of.Runs = nil }":                   1,
+		"func f() { of := event.Automation{Runs: n} }": 1,
+		"func f() { _, err = q.RunsFor(t, c) }":        1,
+		"func f() { q.RunsFor(t, c) }":                 1,
+		"func f() { runs, err := q.RunsFor(t, c) }":    0,
+		start: 0,
+		"func f() { of.Runs, err = q.RunsFor(t, c); e.Kind = event.AutomationRunStarted }":       1,
+		"func startsRun() { e.Kind = event.AutomationRunStarted }":                               1,
+		"func startsRun() { runs, err := q.RunsFor(t, c); e.Kind = event.AutomationRunStarted }": 1,
+		"func f() { put(event.Event{Kind: event.AutomationRunStarted}) }":                        1,
+		"func f() { g(queue.MakerOf(c.cause(), s, t, k)) }":                                      0,
+		"func f() { g(queue.MakerOf(queue.Cause{}, s, t, k)) }":                                  1,
+		"func f() { g(queue.MakerOf(queue.Cause{Runs: r}, s, t, k)) }":                           1,
+		"func f() { var c queue.Cause; g(queue.MakerOf(c, s, t, k)) }":                           1,
+		"func cause() queue.Cause { return queue.Cause{Runs: r} }":                               0,
+		"func cause() queue.Cause { return queue.Cause{} }":                                      1,
+		"func f() { g(queue.RunResult{Run: r}) }":                                                1,
+		"func f() { g(queue.RunResult{Run: r, Maker: queue.MakerOf(runCause(of), s, t, k)}) }":   0,
 	} {
 		f, err := parser.ParseFile(token.NewFileSet(), "x.go", "package x\n"+src, 0)
 		if err != nil {
@@ -288,7 +360,7 @@ func TestAStopEndsItsOns(t *testing.T) {
 		}
 		return o
 	}
-	keyed := Maker{Key: x.key, Runs: []string{"ar_1"}}
+	keyed := Maker{Key: x.key, from: Cause{Runs: []string{"ar_1"}}}
 	ends := map[string]On{"two levels down": timer(Maker{Session: grandchild.Session, Turn: grandchild.Turn}), "a step's timer": timer(keyed), "a step's on": watch(keyed)}
 	stays := map[string]On{"the person's timer": timer(Maker{Key: x.key}), "the person's on": watch(Maker{Key: x.key})}
 	if ends["a step's on"].ID == stays["the person's on"].ID {
@@ -364,7 +436,7 @@ func TestAStopEndsFolderWorkNotStarted(t *testing.T) {
 		}
 		return cancel
 	}
-	started, at := taken(&By{Runs: []string{"ar_1"}})
+	started, at := taken(&By{from: Cause{Runs: []string{"ar_1"}}})
 	if start(at) {
 		t.Fatal("told to stop before the stop")
 	}

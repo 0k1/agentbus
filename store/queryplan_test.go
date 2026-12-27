@@ -60,6 +60,9 @@ func TestHotReadsUseTheirIndexes(t *testing.T) {
 		// A run of an automation and each of its steps, read at every event of it.
 		// What a start of control reads of all runs: the open ones.
 		{"OpenRuns", leftRunsSQL, []any{0, 0, -1}, []string{"SEARCH l USING COVERING INDEX left_runs_ended (ended=? AND seq>?)", "SEARCH e USING INTEGER PRIMARY KEY (rowid=?)"}, ""},
+		// What a stop of a run reads, and the end of each run writes, in the queue's one writer.
+		{"OpenRunsBelow", openRunsBelowSQL, []any{"ar_x"}, []string{"SEARCH b USING PRIMARY KEY (above=?)", "SEARCH e USING INTEGER PRIMARY KEY (rowid=?)"}, ""},
+		{"a run's end", endBelowSQL, []any{"ar_x"}, []string{"INDEX runs_below_seq (seq=?)", "SEARCH left_runs USING"}, ""},
 		{"EventsByID", eventsByIDsSQL(2), []any{"x", "y"}, []string{"INDEX events_id (session=? AND turn=? AND <expr>=?)"}, ""},
 		{"WorkspaceOutcome", workspaceOutcomeSQL, []any{"ws", "x"}, []string{"INDEX events_workspace"}, ""},
 		{"copyEnds", copyEndsSQL, []any{"s"},

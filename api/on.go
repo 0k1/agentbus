@@ -303,7 +303,7 @@ func (a *API) reportBack(session, report, key string, c *caller, asker *event.Or
 // RegisterWatchOn, or in a first turn's job write (firstTurn).
 func (a *API) reportBackOn(session, report, key string, c *caller, asker *event.Origin) queue.WatchOnRequest {
 	return queue.WatchOnRequest{Event: queue.OnTurnCompleted, Filter: queue.OnFilter{Session: session}, To: asker.Session, Report: report,
-		Key: key, Maker: queue.Maker{Session: asker.Session, Turn: asker.Turn, Runs: c.runs}, From: a.cfg.Store.Last()}
+		Key: key, Maker: queue.MakerOf(c.cause(), asker.Session, asker.Turn, ""), From: a.cfg.Store.Last()}
 }
 
 // GET /api/v0/ons: the ons still waiting to react, oldest first, those

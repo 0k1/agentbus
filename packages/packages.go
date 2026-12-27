@@ -91,8 +91,9 @@ type Package struct {
 	Spec        map[string]any    `json:"spec,omitempty" doc:"Every kind but a tool and an automation: the body of its kind's create request. For an agent: name, description (the agent's role), harness, access, model and mode, each a string or $inputs.<name>, which the input's value takes the place of. For an integration: name (the package's own), title, mcp (endpoint, headers, tools: each tool's name with its kind, tool:read, tool:send or tool:delete; repository; auth), http (endpoint, auth, user, paths) and git (endpoint, user), each value as it is: it takes no inputs, so its addresses are the package's. For a policy: allow, forbid and budget, each rule an action (a level, an operation's name or tool:<level>) with optionally on (a resource, Type::name) and except, where on and an except entry may be $inputs.<name>. No other expression, and no field that could hold a secret: key_env too is the caller's to send, and an integration's secret is set in control's store."`
 	Call        *Call             `json:"call,omitempty" doc:"A tool's, in place of spec: the one call on this API it makes, with its caller's own key. The call's own answer is the tool's."`
 	On          *AutomationStarts `json:"on,omitempty" doc:"An automation's: what starts it."`
-	Steps       []AutomationStep  `json:"steps,omitempty" doc:"An automation's: 1 to 20 steps, run in the order written, each once the one before it has ended."`
-	Outputs     map[string]any    `json:"outputs,omitempty" doc:"An automation's: its run's result, by name, each a text with references as a step's with has. Absent: result, the last step's result."`
+	Steps       []AutomationStep  `json:"steps,omitempty" doc:"An automation's: 1 to 20 steps. Each starts once the steps it needs have ended completed: those its needs names, or the one written before it."`
+	Outputs     map[string]any    `json:"outputs,omitempty" doc:"An automation's: its run's result, by name, each a text with references as a step's with has. Absent: result, the result of the step written last."`
+	ReportTo    string            `json:"report_to,omitempty" doc:"An automation's: the session a run's result is delivered to, a session's id or {inputs.<name>}. The run's key must be allowed to start a turn there, as the run starts and again as it ends. Absent or left empty by the inputs: the session whose turn started the run, if one did."`
 	Source      string            `json:"source,omitempty" doc:"Where it comes from, set by control: builtin (from the registry repository, bundled into this build)."`
 }
 
@@ -151,7 +152,7 @@ func refuse(field, why string, args ...any) *Refusal {
 
 // header are the fields a package's writer sets, in the order a file has
 // them.
-var header = []string{"package", "kind", "version", "title", "description", "inputs", "uses", "needs", "spec", "call", "on", "steps", "outputs"}
+var header = []string{"package", "kind", "version", "title", "description", "inputs", "uses", "needs", "spec", "call", "on", "steps", "outputs", "report_to"}
 
 // Parse reads one package from data, YAML or JSON, and checks it (Check).
 func Parse(data []byte) (Package, error) {
@@ -315,7 +316,7 @@ func fromTree(tree any) (Package, error) {
 		if k == "source" {
 			return Package{}, refuse(k, "is set by control, never by the package's writer")
 		}
-		if _, later := laterFields[k]; !contains(header, k) && !(later && m["kind"] == KindAutomation) {
+		if !contains(header, k) {
 			return Package{}, refuse(k, "is not a field of a package (%s)", strings.Join(header, ", "))
 		}
 	}
@@ -381,7 +382,7 @@ func fromTree(tree any) (Package, error) {
 		}
 		return p, nil
 	}
-	for _, k := range []string{"on", "steps", "outputs"} {
+	for _, k := range []string{"on", "steps", "outputs", "report_to"} {
 		if _, there := m[k]; there {
 			return Package{}, refuse(k, "only an automation has it")
 		}

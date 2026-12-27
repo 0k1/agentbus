@@ -33,7 +33,7 @@ type Needs struct {
 	Policy *policy.Spec `json:"policy,omitempty" doc:"For an agent: the lines the role needs, in the shape a key's policy has: allow and forbid. An agent made from the package gets them on its own key, unless the create sends policy. They only take away: the key that makes the agent must hold each allow line. Absent: the agent keeps every line of the key that makes it."`
 	// Agents and Integrations are an automation's.
 	Agents       []string `json:"agents,omitempty" doc:"For an automation: the saved agents its steps ask, by name. They must exist when it runs; it makes, changes and removes none."`
-	Integrations []string `json:"integrations,omitempty" doc:"For an automation: the integrations its agents use, by name. A fact for the person: nothing is added or granted by it."`
+	Integrations []string `json:"integrations,omitempty" doc:"For an automation: the integrations its steps and its agents use, by name; one whose tool a step uses must be here. A fact for the person: nothing is added or granted by it."`
 }
 
 // SecretNeed is the secret an integration's service takes.

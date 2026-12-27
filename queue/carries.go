@@ -9,7 +9,10 @@ package queue
 //
 // One function says what new work carries (runsFor), and one writes it with the
 // work (makeWork). Every INSERT of a job or an on goes through makeWork, and
-// every start of a run through RunsFor (TestAllWorkCarriesItsRuns).
+// one function in api makes the start of a run, with what RunsFor answers. Who asks
+// for work says what caused it once: a Maker and a By are made of a Cause (MakerOf, PersonBy,
+// AgentBy), which nothing outside this package can take off them or put on
+// later, and a Cause is made in api/authority.go alone (TestAllWorkCarriesItsRuns).
 //
 // Work of different runs never mixes in one turn. A message is a note only for a
 // turn that carries the same runs (addSteer, noteLive), and a waiting continue is
@@ -44,7 +47,12 @@ CREATE INDEX IF NOT EXISTS carries_run ON carries(run);
 // in. A turn that is none ("", or an API key's id) adds nothing.
 type Cause struct{ Turns, Ons, Runs []string }
 
-func (m Maker) cause() Cause { return Cause{Turns: []string{m.Turn}, Runs: m.Runs} }
+func (m Maker) cause() Cause { return m.from.and(Cause{Turns: []string{m.Turn}}) }
+
+// and is c and d.
+func (c Cause) and(d Cause) Cause {
+	return Cause{Turns: slices.Concat(c.Turns, d.Turns), Ons: slices.Concat(c.Ons, d.Ons), Runs: slices.Concat(c.Runs, d.Runs)}
+}
 
 // cause is all that caused work with links l. The turn whose result it hears
 // (ResultOf) is none of it: a session that only watches a run's is not below it.
@@ -63,7 +71,7 @@ func (l Links) cause() Cause {
 		c.Ons = append(c.Ons, l.Because.On)
 	}
 	if by := l.ApplyBy; by != nil {
-		c.Turns, c.Runs = append(c.Turns, by.Turn), append(c.Runs, by.Runs...)
+		c = c.and(by.from).and(Cause{Turns: []string{by.Turn}})
 	}
 	return c
 }

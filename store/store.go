@@ -121,7 +121,7 @@ CREATE TABLE IF NOT EXISTS call_turns (
 );
 -- The runs of automations with something left to do, by the seq of their start:
 -- those that have not ended, and those that have (ended) whose result has yet to
--- reach the turn that started them (hears). An index over the events, written in
+-- reach the session that hears it (hears). An index over the events, written in
 -- the same step as they are (appendIn), so control reads what is left and never
 -- every run (OpenRuns, RunsToDeliver). The events are the truth: without its
 -- mark in meta it is made of them again.
@@ -132,6 +132,14 @@ CREATE TABLE IF NOT EXISTS left_runs (
 	ended INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS left_runs_ended ON left_runs(ended, seq);
+-- Of the open runs of left_runs, by the seq of their start: what each is below,
+-- its automation and every run it carries. Kept and made again with left_runs.
+CREATE TABLE IF NOT EXISTS runs_below (
+	above TEXT NOT NULL,
+	seq   INTEGER NOT NULL,
+	PRIMARY KEY (above, seq)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS runs_below_seq ON runs_below(seq);
 -- folder_grants was retired with the file routes (his call, 2026-11-25). A
 -- record made before keeps its table; nothing reads or writes it.
 -- The owner of this record: one row, made once. Every event names it (owner).
@@ -413,7 +421,7 @@ func (s *Store) init() error {
 	}
 	step("plan_readings")
 	var kept int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM meta WHERE key = 'left_runs'`).Scan(&kept); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM meta WHERE key = 'left_runs' AND value = '` + indexRunsMark + `'`).Scan(&kept); err != nil {
 		return fmt.Errorf("store: index runs: %w", err)
 	}
 	if kept == 0 {

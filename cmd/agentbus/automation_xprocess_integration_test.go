@@ -4,13 +4,18 @@ package main
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/testwait"
 )
 
 const scanAndFile = `package: gap_scan
@@ -164,5 +169,107 @@ func TestXProcAStoppedRunEndsTurnsOnARunner(t *testing.T) {
 	}
 	if !ran[two] || !ran[step] || ran[late] {
 		t.Errorf("runs that ended on the runner: %v, want %s and %s, and not %s", ran, two, step, late)
+	}
+}
+
+// Steps side by side, across control and a runner process of its own. One calls
+// a service that does not answer, and the other's turn waits for a runner, as
+// control is stopped and started: the call is not made again and its step ends
+// failed, unknown; the turn is the same one, runs and is recorded; then the run
+// ends failed, told once to the session its file names.
+func TestXProcStepsSideBySide(t *testing.T) {
+	t.Parallel()
+	came := make(chan struct{}, 10)
+	var calls atomic.Int64
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		b, _ := io.ReadAll(r.Body)
+		if _ = json.Unmarshal(b, &req); req.ID == nil {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		result := map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "fake", "version": "1"}}
+		switch req.Method {
+		case "tools/list":
+			result = map[string]any{"tools": []any{map[string]any{"name": "get_me", "description": "Me.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}}}}}
+		case "tools/call":
+			calls.Add(1)
+			came <- struct{}{}
+			<-r.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	t.Cleanup(srv.Close)
+	x := startServerEnv(t, []string{"AGENTBUS_TEST_PACKAGES=" + registryAt(t, srv.URL), "AGENTBUS_TEST_INTEGRATION_ROOTS=" + certFile(t, srv)}, "claude")
+	boxAgent(t, x, "Scout", "")
+	x.setAgentEnv(`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`)
+	if code, raw := x.post("/api/v0/integrations", map[string]any{"from": map[string]any{"package": "github"}}); code != 201 {
+		t.Fatalf("add the integration: %d %s", code, raw)
+	}
+	if i := x.saveSecret(t, "integration/github", ghMarked).Integration; i == nil || !i.Ready {
+		t.Fatalf("the integration: %+v", i)
+	}
+	code, raw := x.post("/api/v0/turns", map[string]any{"agent": "Scout", "prompt": "hear"})
+	var hears struct{ Session, Turn string }
+	if code != 202 || json.Unmarshal(raw, &hears) != nil {
+		t.Fatalf("a session: %d %s", code, raw)
+	}
+	const file = `package: beside
+kind: automation
+version: 1
+title: Beside
+description: A tool and a turn, side by side.
+inputs: {type: object, properties: {to: {type: string}}, required: [to]}
+needs: {agents: [Scout], integrations: [github]}
+on: {call: {}}
+report_to: "{inputs.to}"
+steps:
+  - id: me
+    uses: github/get_me
+  - id: scan
+    needs: []
+    uses: call_api # this registry has no tool package
+    with: {method: POST, path: /api/v0/turns, body: {agent: Scout, prompt: "scan"}}
+`
+	if code, raw := x.post("/api/v0/automations", map[string]any{"file": file}); code != 201 {
+		t.Fatalf("add: %d %s", code, raw)
+	}
+	code, raw = x.post("/api/v0/automations/beside/runs", map[string]any{"inputs": map[string]any{"to": hears.Session}})
+	var st struct{ Run string }
+	if code != 202 || json.Unmarshal(raw, &st) != nil {
+		t.Fatalf("run: %d %s", code, raw)
+	}
+	testwait.Recv(t, "the service's call", came)
+	waitFor(t, "the other step's turn", func() bool { return x.automationRun(st.Run).Steps[1].Turn != "" })
+	turn := x.automationRun(st.Run).Steps[1].Turn
+	x.whileStopped(func() {})
+	waitFor(t, "the call's step ends", func() bool { return x.automationRun(st.Run).Steps[0].State == "failed" })
+	if r := x.automationRun(st.Run); r.State != "working" || !strings.HasPrefix(r.Steps[0].Error, "unknown") || r.Steps[1].State != "working" {
+		t.Fatalf("after the restart: %+v", r)
+	}
+	x.addRunner("far")
+	var r xRun
+	waitFor(t, "the run ends", func() bool { r = x.automationRun(st.Run); return r.State != "working" })
+	if r.State != queue.TurnFailed || r.Steps[1].State != "completed" || r.Steps[1].Turn != turn || calls.Load() != 1 {
+		t.Fatalf("%d calls: %+v", calls.Load(), r)
+	}
+	heard := func() (n int) {
+		for _, e := range x.onControl(event.TurnStarted) {
+			if o := e.Origin; o != nil && o.Kind == event.OriginResult && o.Run == st.Run {
+				if n++; e.Session != hears.Session {
+					t.Errorf("told session %s, want %s", e.Session, hears.Session)
+				}
+			}
+		}
+		return n
+	}
+	waitFor(t, "the run's result is heard", func() bool { return heard() > 0 })
+	if n := heard(); n != 1 {
+		t.Errorf("heard %d times", n)
 	}
 }

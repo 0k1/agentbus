@@ -16,6 +16,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
@@ -43,10 +45,11 @@ type AutomationPlan struct {
 	Field        string     `json:"field,omitempty" doc:"When not valid: the field the refusal is about, such as steps[1].with.agent."`
 	Error        string     `json:"error,omitempty" doc:"When not valid: why, and how to fix it."`
 	Name         string     `json:"name,omitempty" doc:"The name it is added under."`
-	Steps        []string   `json:"steps,omitempty" doc:"Each step in words, in order."`
+	Steps        []string   `json:"steps,omitempty" doc:"Each step in words, as the file lists them: once which steps have ended it starts, and what it calls."`
 	Agents       []PlanNeed `json:"agents,omitempty" doc:"The agents it needs. One that is not there stops no add: the step that asks it fails."`
-	Integrations []PlanNeed `json:"integrations,omitempty" doc:"The integrations it needs."`
+	Integrations []PlanNeed `json:"integrations,omitempty" doc:"The integrations it needs. One that is not there stops no add: a step that uses its tool fails."`
 	Key          string     `json:"key,omitempty" doc:"With which key its steps act."`
+	ReportTo     string     `json:"report_to,omitempty" doc:"The session a run's result goes to, as the file writes it. Absent: that of the turn that starts the run."`
 }
 
 // PlanNeed is one thing an automation needs.
@@ -154,7 +157,7 @@ func (a *API) addAutomation(w http.ResponseWriter, r *http.Request) {
 	if !body.DryRun && !c.decide(a, w, "addAutomation", policy.Every(policy.Automation)) {
 		return
 	}
-	p, bad := a.automationAsked(body)
+	p, bad := a.automationAsked(c, body)
 	if body.DryRun {
 		writeJSON(w, http.StatusOK, a.automationPlan(c, p, bad))
 		return
@@ -197,8 +200,9 @@ func (a *API) addAutomation(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// automationAsked is the checked package body names.
-func (a *API) automationAsked(body NewAutomation) (packages.Package, *packages.Refusal) {
+// automationAsked is the checked package body names, as far as c may know what
+// it is checked against.
+func (a *API) automationAsked(c *caller, body NewAutomation) (packages.Package, *packages.Refusal) {
 	var p packages.Package
 	if body.From != nil {
 		var ok bool
@@ -218,7 +222,7 @@ func (a *API) automationAsked(body NewAutomation) (packages.Package, *packages.R
 			return p, &packages.Refusal{Field: "kind", Why: "must be automation; a package of another kind is added at that kind's own route"}
 		}
 	}
-	return p, checkAutomation(a.routes, a.packageToolNamed, p)
+	return p, checkAutomation(a.routes, a.stepTools(c), p)
 }
 
 // GET /api/v0/automations
@@ -263,7 +267,7 @@ func (a *API) removeAutomation(w http.ResponseWriter, r *http.Request, name stri
 		if found = there; err != nil || !there {
 			return err
 		}
-		open, err := a.cfg.Store.OpenRuns()
+		open, err := a.cfg.Store.OpenRunsBelow(m.ID)
 		if err != nil {
 			return err
 		}
@@ -272,9 +276,6 @@ func (a *API) removeAutomation(w http.ResponseWriter, r *http.Request, name stri
 			return err
 		}
 		for _, run := range open {
-			if run.Automation.ID != m.ID {
-				continue
-			}
 			if _, err := a.cancelRun(run.Automation, "the automation was removed", by); err != nil {
 				return err
 			}
@@ -296,6 +297,22 @@ func (a *API) removeAutomation(w http.ResponseWriter, r *http.Request, name stri
 	}
 }
 
+// stepTools are the tools of this service, as a check that answers c reads them.
+func (a *API) stepTools(c *caller) stepTools {
+	return stepTools{named: a.packageToolNamed, service: func(name string) (integration.Record, bool) {
+		if a.cfg.Integrations == nil || !mayReadIntegrations(c) {
+			return integration.Record{}, false
+		}
+		return a.cfg.Integrations.Get(name)
+	}}
+}
+
+// mayReadIntegrations says c may read an integration, as its route asks. A dry
+// run is no way to ask what is there.
+func mayReadIntegrations(c *caller) bool {
+	return c.Decide(policy.Ask{Action: "getIntegration"}).Allow
+}
+
 // packageToolNamed is the tool package served as name.
 func (a *API) packageToolNamed(name string) (t toolreg.Tool, there bool) {
 	st, there := a.servedByName(name)
@@ -307,46 +324,134 @@ func (a *API) packageToolNamed(name string) (t toolreg.Tool, there bool) {
 // build carries.
 func CheckAutomation(p packages.Package, carried *packages.Set) *packages.Refusal {
 	routes := routeIndex()
-	return checkAutomation(routes, func(name string) (toolreg.Tool, bool) {
+	return checkAutomation(routes, stepTools{named: func(name string) (toolreg.Tool, bool) {
 		tp, ok := carried.Get(packages.KindTool, name)
 		if !ok {
 			return toolreg.Tool{}, false
 		}
 		t, bad := packageTool(routes, tp)
 		return t, bad == nil
-	}, p)
+	}}, p)
 }
 
 // stepCall is what a step calls, before its references are filled: a tool
-// package's one call, whose values are the step's inputs, or call_api's, whose
-// path and body are the step's own.
+// package's one call, whose values are the step's inputs; call_api's, whose
+// path and body are the step's own; or an integration's tool, which is no route's
+// (run names it, and rt is nil).
 type stepCall struct {
 	run toolreg.Run
 	rt  *route
-	// schema is a tool's inputs; nil for call_api.
+	// schema is a tool's inputs; nil for call_api, and for an integration's tool
+	// whose inputs are not known.
 	schema map[string]any
 	// query is call_api's query string, with its references.
 	query string
 }
 
 // turns says the call starts a turn, so the step ends when that turn does.
-func (c stepCall) turns() bool { return c.rt.op == "startTurn" }
+func (c stepCall) turns() bool { return c.rt != nil && c.rt.op == "startTurn" }
 
-// toolNamed is a tool served by its name.
-type toolNamed func(name string) (toolreg.Tool, bool)
+// words are the call, as a plan names it.
+func (c stepCall) words() string {
+	if c.rt == nil {
+		return "a tool of the integration " + c.run.Integration
+	}
+	return c.run.Method + " " + c.run.Path
+}
+
+// stepTools is what a step's uses is looked up in: a tool served, by its name,
+// and an integration, when it is there and the reader may know. service may be
+// nil: none is known.
+type stepTools struct {
+	named   func(name string) (toolreg.Tool, bool)
+	service func(name string) (integration.Record, bool)
+}
+
+// serviceCall is the call of tool of the integration name. One that is not there
+// stops no add, as an agent that is not: what is known of it is checked, and the
+// rest when the step starts.
+func (t stepTools) serviceCall(name, tool string) (stepCall, *packages.Refusal) {
+	c := stepCall{run: toolreg.Run{Kind: toolreg.RunIntegration, Integration: name, Tool: tool}}
+	if t.service == nil {
+		return c, nil
+	}
+	rec, there := t.service(name)
+	if !there || rec.Gone() {
+		return c, nil
+	}
+	var tools []string
+	if rec.MCP != nil {
+		for _, x := range rec.MCP.Tools {
+			if tools = append(tools, x.Name); x.Name != tool {
+				continue
+			}
+			if x.Inputs != nil {
+				c.schema = serviceInputs(x.Inputs)
+			}
+			return c, nil
+		}
+	}
+	return c, &packages.Refusal{Field: "uses", Why: "integration " + name + " has no tool " + tool + "; it has " + strings.Join(tools, ", ")}
+}
+
+// serviceInputs is what a step's inputs are checked against of schema, which an
+// outside service wrote: its inputs' names, those required, and of each a plain
+// type, bounds and a list of texts. The service decides the rest. nil: it takes
+// inputs that it does not name, so nothing is known.
+func serviceInputs(schema map[string]any) map[string]any {
+	for _, k := range []string{"$ref", "allOf", "anyOf", "oneOf", "patternProperties"} {
+		if schema[k] != nil {
+			return nil
+		}
+	}
+	if more := schema["additionalProperties"]; more != nil && more != false {
+		return nil
+	}
+	named, _ := schema["properties"].(map[string]any)
+	props := map[string]any{}
+	for name, v := range named {
+		if !plainWord.MatchString(name) {
+			return nil
+		}
+		from, _ := v.(map[string]any)
+		prop := map[string]any{}
+		if t, ok := from["type"].(string); ok {
+			prop["type"] = t
+			for _, k := range []string{"minimum", "maximum"} {
+				if n, ok := from[k].(float64); ok {
+					prop[k] = n
+				}
+			}
+			of, _ := from["enum"].([]any)
+			if t == "string" && !slices.ContainsFunc(of, func(v any) bool { s, _ := v.(string); return !plainWord.MatchString(s) }) && of != nil {
+				prop["enum"] = of
+			}
+		}
+		props[name] = prop
+	}
+	required := slices.DeleteFunc(schemaRequired(schema), func(name string) bool { return props[name] == nil })
+	return map[string]any{"type": "object", "properties": props, "required": required}
+}
+
+// plainWord is a word of a service's schema that a refusal may quote: a refusal
+// can reach an agent's prompt, and an outsider's sentence must not with it.
+var plainWord = regexp.MustCompile(`^[A-Za-z0-9_.:/-]{1,64}$`)
 
 // stepCallOf is the call of s, or why it has none, by the step's own field.
-func stepCallOf(routes map[string]*route, tools toolNamed, s packages.AutomationStep) (stepCall, *packages.Refusal) {
+func stepCallOf(routes map[string]*route, tools stepTools, s packages.AutomationStep) (stepCall, *packages.Refusal) {
 	refuse := func(field, why string) (stepCall, *packages.Refusal) {
 		return stepCall{}, &packages.Refusal{Field: field, Why: why}
 	}
+	if name, tool, ok := s.ServiceTool(); ok {
+		return tools.serviceCall(name, tool)
+	}
 	if s.Uses != CallAPITool {
-		t, there := tools(s.Uses)
+		t, there := tools.named(s.Uses)
 		switch {
 		case !there:
 			return refuse("uses", "names no tool here; GET /api/v0/tools lists them, and POST /api/v0/tools adds a tool package")
 		case t.Run.Kind == toolreg.RunIntegration:
-			return refuse("uses", s.Uses+" is an integration's tool, and one as a step is not in this release; ask an agent that uses it (ask_agent)")
+			return refuse("uses", s.Uses+" is the integration "+t.Run.Integration+"'s tool; write it "+t.Run.Integration+"/"+t.Run.Tool)
 		case t.From == nil:
 			return refuse("uses", s.Uses+" is no tool package, one call with its inputs; use one, such as ask_agent, or call_api")
 		}
@@ -402,7 +507,7 @@ func stepCallOf(routes map[string]*route, tools toolNamed, s packages.Automation
 
 // checkAutomation checks the steps of p against the tools and the routes. It is
 // nil for a package of another kind.
-func checkAutomation(routes map[string]*route, tools toolNamed, p packages.Package) *packages.Refusal {
+func checkAutomation(routes map[string]*route, tools stepTools, p packages.Package) *packages.Refusal {
 	if p.Kind != packages.KindAutomation {
 		return nil
 	}
@@ -428,10 +533,13 @@ func checkAutomation(routes map[string]*route, tools toolNamed, p packages.Packa
 		if bad != nil {
 			return in(bad)
 		}
-		if bad := checkTurnRefs(s.With, at+"with", turns); bad != nil {
+		turns[s.ID] = c.turns()
+	}
+	// Once every step is read: one may need a step written after it.
+	for i, s := range p.Steps {
+		if bad := checkTurnRefs(s.With, "steps["+strconv.Itoa(i)+"].with", turns); bad != nil {
 			return bad
 		}
-		turns[s.ID] = c.turns()
 	}
 	return checkTurnRefs(p.Outputs, "outputs", turns)
 }
@@ -540,9 +648,9 @@ func (a *API) automationPlan(who *caller, p packages.Package, bad *packages.Refu
 	if bad != nil {
 		return AutomationPlan{Field: bad.Field, Error: bad.Error()}
 	}
-	out := AutomationPlan{Valid: true, Name: p.Package, Key: callerKeyWords}
+	out := AutomationPlan{Valid: true, Name: p.Package, Key: callerKeyWords, ReportTo: p.ReportTo}
 	for i, s := range p.Steps {
-		c, _ := stepCallOf(a.routes, a.packageToolNamed, s)
+		c, _ := stepCallOf(a.routes, a.stepTools(who), s)
 		var with []string
 		for _, k := range sortedNames(s.With) {
 			with = append(with, k+" "+strconv.Quote(cutRunes(toolreg.InputText(s.With[k]), 80)))
@@ -551,11 +659,20 @@ func (a *API) automationPlan(who *caller, p packages.Package, bad *packages.Refu
 		if c.turns() {
 			ends = "It ends when the turn it starts ends."
 		}
-		after := "First"
-		if i > 0 {
-			after = "Once " + p.Steps[i-1].ID + " has ended"
+		after := "At once"
+		switch needs := p.NeedsOf(i); {
+		case len(needs) == 1:
+			after = "Once " + needs[0] + " has ended"
+		case len(needs) > 1:
+			after = "Once " + strings.Join(needs[:len(needs)-1], ", ") + " and " + needs[len(needs)-1] + " have ended"
+		case i == 0:
+			after = "First"
 		}
-		out.Steps = append(out.Steps, after+", "+s.ID+" calls "+s.Uses+" ("+c.run.Method+" "+c.run.Path+") with "+strings.Join(with, ", ")+". "+ends)
+		call := after + ", " + s.ID + " calls " + s.Uses + " (" + c.words() + ")"
+		if len(with) > 0 {
+			call += " with " + strings.Join(with, ", ")
+		}
+		out.Steps = append(out.Steps, call+". "+ends)
 	}
 	if p.Needs != nil {
 		for _, n := range p.Needs.Agents {
@@ -570,8 +687,11 @@ func (a *API) automationPlan(who *caller, p packages.Package, bad *packages.Refu
 		}
 		for _, n := range p.Needs.Integrations {
 			need := PlanNeed{Name: n}
-			if who.Decide(policy.Ask{Action: "getIntegration"}).Allow { // as its route asks
-				_, met := a.cfg.Integrations.Get(n)
+			if mayReadIntegrations(who) {
+				met := false
+				if a.cfg.Integrations != nil {
+					_, met = a.cfg.Integrations.Get(n)
+				}
 				need.Met = &met
 			}
 			out.Integrations = append(out.Integrations, need)

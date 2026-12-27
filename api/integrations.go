@@ -835,28 +835,40 @@ type integrationCall struct {
 	// form's: the bytes of the turn's request that went up.
 	repo string
 	sent int64
+	// step is the step of a run that makes the call; nil for any other caller.
+	step *event.Origin
 }
 
 func (a *API) newIntegrationCall(r *http.Request, c *caller, rec integration.Record, name, kind string) *integrationCall {
-	return &integrationCall{a: a, r: r, g: &c.Grant, rec: rec, name: name, kind: kind, id: "ic_" + randomHex(8), start: a.cfg.Now(), by: jobs.EventBy(c.actor())}
+	ic := &integrationCall{a: a, r: r, g: &c.Grant, rec: rec, name: name, kind: kind, id: "ic_" + randomHex(8), start: a.cfg.Now(), by: jobs.EventBy(c.actor())}
+	if c.step != nil {
+		ic.step = c.origin()
+	}
+	return ic
 }
 
 func (ic *integrationCall) event(kind event.Kind) event.Event {
 	// By is the resolved caller: the key's person, or the turn's agent
 	// (review P2, 2026-12-21: a key's call recorded no by).
-	return event.Event{ID: newEventID(), Kind: kind, Time: ic.a.cfg.Now().UTC(), Session: ic.g.Session, Turn: ic.g.Turn,
+	return event.Event{ID: newEventID(), Kind: kind, Time: ic.a.cfg.Now().UTC(), Session: ic.g.Session, Turn: ic.g.Turn, Origin: ic.step,
 		Integration: ic.rec.Name, ToolName: ic.name, ToolID: ic.id, IntegrationKind: ic.kind, Secret: ic.rec.Secret, SecretVersion: ic.rec.SecretVersion, By: ic.by, Repository: ic.repo, IntegrationSent: ic.sent}
 }
 
-// requested records integration.requested, if the turn's token is live:
-// false once it answered 401's words.
+// requested records integration.requested, if the caller's key is live, and, for
+// a step, its run is open. A run is stopped under the same lock, so a call whose
+// run was stopped first does not leave.
 func (ic *integrationCall) requested() error {
 	e := ic.event(event.IntegrationRequested)
 	err := ic.a.withLive(ic.r, func() error {
+		if step := callerOf(ic.r).step; step != nil {
+			if err := step.Open(); err != nil {
+				return err
+			}
+		}
 		_, _, err := ic.a.cfg.Store.Append(e)
 		return err
 	})
-	if err != nil && !errors.Is(err, queue.ErrTreeRevoked) && ic.a.cfg.Logf != nil {
+	if err != nil && !errors.Is(err, queue.ErrTreeRevoked) && !errors.Is(err, queue.ErrRunEnded) && ic.a.cfg.Logf != nil {
 		ic.a.cfg.Logf("store.error what=%s", e.Kind)
 	}
 	if err == nil && ic.a.cfg.Logf != nil {
@@ -908,7 +920,9 @@ func (a *API) runIntegration(r *http.Request, st servedTool, args map[string]any
 	ic.repo = rec.RepositoryOf(args)
 	if err := ic.requested(); err != nil {
 		res := toolFail(toolStatus(http.StatusUnauthorized) + ": a valid bearer token is required")
-		if !errors.Is(err, queue.ErrTreeRevoked) {
+		if errors.Is(err, queue.ErrRunEnded) {
+			res = toolFail(runOver)
+		} else if !errors.Is(err, queue.ErrTreeRevoked) {
 			res = toolFail(toolStatus(http.StatusInternalServerError) + ": the call could not be recorded, so it did not leave")
 		}
 		return res
@@ -932,7 +946,7 @@ func (a *API) runIntegration(r *http.Request, st servedTool, args map[string]any
 	if text == "" {
 		text = "(the tool answered with no text)"
 	}
-	return toolResult{Content: []textContent{{"text", text}}, IsError: ans.IsError}
+	return toolResult{Content: []textContent{{"text", text}}, IsError: ans.IsError, said: true}
 }
 
 // integrationHTTP passes one request of a turn through an integration's

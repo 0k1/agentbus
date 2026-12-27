@@ -1205,9 +1205,19 @@ type By struct {
 	// person: the API key the person asked with, from control's table.
 	KeyID   string `json:"key_id,omitempty"`
 	KeyName string `json:"key_name,omitempty"`
-	// Runs, of a step of a run: the runs what it asks for is below. Kept as
-	// what the job carries (carries.go).
-	Runs []string `json:"-"`
+	// from is what else caused what it asks for, such as the run a step is of.
+	// Kept as what the job carries (carries.go), and set by PersonBy and AgentBy.
+	from Cause
+}
+
+// PersonBy is a person who asks through API key keyID, as c caused it, and
+// AgentBy an agent's turn. They are the one way to a By outside this package.
+func PersonBy(c Cause, keyID, keyName string) *By {
+	return &By{Kind: SenderPerson, KeyID: keyID, KeyName: keyName, from: c}
+}
+
+func AgentBy(c Cause, session, turn string, agent ids.AgentID) *By {
+	return &By{Kind: SenderAgent, Session: session, Turn: turn, Agent: agent, from: c}
 }
 
 // ChangesReader reads what a turn job changed, from where it is kept.

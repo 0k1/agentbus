@@ -131,7 +131,7 @@ func TestAResultBelowAStoppedRunIsRefused(t *testing.T) {
 	x.q.ReadReplyWith(func(session, turn string) (string, error) { return "the answer", nil })
 	step := x.step("ar_1", "one")
 	x.stopped["ar_1"] = true
-	why, err := x.q.DeliverRun(DefaultTeam, RunResult{Automation: "b", Run: "ar_2", Maker: Maker{Session: step.Session, Turn: step.Turn}, Prompt: "p"}, nil, nil)
+	why, err := x.q.DeliverRun(DefaultTeam, RunResult{Automation: "b", Run: "ar_2", To: step.Session, Maker: Maker{Session: step.Session, Turn: step.Turn}, Prompt: "p"}, nil, nil)
 	if err != nil || !strings.Contains(why, "was stopped") {
 		t.Errorf("delivered: %q %v", why, err)
 	}
