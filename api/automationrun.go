@@ -110,17 +110,26 @@ func (a *API) runOpen(run string) func() error {
 	}
 }
 
-// runKeys is queue.RunKeys, from the record.
-func (a *API) runKeys(run string) ([]string, error) {
-	evs, err := a.cfg.Store.EventsByID(runStartedID(run))
-	if err != nil || len(evs) == 0 {
-		return nil, err
+// runKeys are the keys that runs belong to, from their starts.
+func (a *API) runKeys(runs []string) ([]string, error) {
+	ids := make([]string, len(runs))
+	for i, run := range runs {
+		ids[i] = runStartedID(run)
 	}
-	return a.keysOf(evs[0].Automation)
+	starts, err := a.cfg.Store.EventsByID(ids...)
+	var keys []string
+	for _, e := range starts {
+		if err == nil {
+			var more []string
+			more, err = a.keysOf(e.Automation)
+			keys = append(keys, more...)
+		}
+	}
+	return keys, err
 }
 
-// keysOf are the keys the run of belongs to: the one it acts with, and the one its
-// automation belongs to.
+// keysOf are the run of's own: the one it acts with, and the one its automation
+// belongs to.
 func (a *API) keysOf(of *event.Automation) ([]string, error) {
 	added, err := a.cfg.Store.EventsByID(automationAddedID(of.ID))
 	if err != nil || len(added) == 0 {
@@ -129,27 +138,29 @@ func (a *API) keysOf(of *event.Automation) ([]string, error) {
 	return []string{of.KeyID, added[0].Automation.KeyID}, nil
 }
 
-// stopIfKeyEnded stops the run of when a key it belongs to has ended, or one a run
-// above it does, as asked by who ended that key.
-func (a *API) stopIfKeyEnded(of *event.Automation) (stopped bool, err error) {
+// stopIfKeyEnded ends the run of once a key it belongs to has ended, by who ended
+// that key. over says that one has: its work is stopped already (queue/carries.go),
+// and nothing else ends the run. While the record does not hold the key's end the
+// run waits for it: that event leads here again (reactor.keyEnded).
+func (a *API) stopIfKeyEnded(of *event.Automation) (over bool, err error) {
+	keys, err := a.runKeys(append([]string{of.Run}, of.Runs...))
+	for _, key := range keys {
+		if err == nil {
+			err = a.cfg.Queue.Live(queue.DefaultTeam, key)
+		}
+	}
 	var ended *queue.KeyEnded
-	if err := a.cfg.Queue.RunsLive(queue.DefaultTeam, append([]string{of.Run}, of.Runs...)); !errors.As(err, &ended) {
+	if !errors.As(err, &ended) {
 		return false, err
 	}
-	_ = a.recordKeys() // so that the record says who; what cannot be written now is still due
 	evs, err := a.cfg.Store.EventsByID("evt_kr_" + ended.ID)
-	if err != nil {
-		return false, err
+	if err != nil || len(evs) == 0 {
+		return true, err
 	}
-	var by *event.By
-	if len(evs) > 0 {
-		by = evs[0].By
-	}
-	err = a.cfg.Queue.WithLive(queue.DefaultTeam, "control", func() error {
-		_, err := a.cancelRun(of, stepKeyEnded, by)
+	return true, a.cfg.Queue.WithLive(queue.DefaultTeam, "control", func() error {
+		_, err := a.cancelRun(of, stepKeyEnded, evs[0].By)
 		return err
 	})
-	return err == nil, err
 }
 
 // runStopped is queue.RunStopped, from the record.
@@ -339,7 +350,8 @@ func (a *API) startsRun(c queue.Cause, e event.Event, of event.Automation) (even
 	if err != nil {
 		return e, err
 	}
-	of.Runs, of.Via, err = a.cfg.Queue.RunsFor(queue.DefaultTeam, c, keys...)
+	c.Owners = append(c.Owners, keys...)
+	of.Runs, of.Via, err = a.cfg.Queue.RunsFor(queue.DefaultTeam, c)
 	if err == nil && (of.Trigger == byEvent || of.Trigger == byStep) && slices.Contains(of.Via, of.Name) {
 		err = queue.ErrCircle
 	}

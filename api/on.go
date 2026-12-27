@@ -210,7 +210,7 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 	}
 	on, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, body.Event, queue.OnFilter{Session: body.Filter.Session}, to, body.Report, body.IdempotencyKey, c.maker(), a.cfg.Store.Last())
 	switch {
-	case writeRevoked(w, err):
+	case a.writeKeyEnded(w, r, err):
 		return
 	case errors.Is(err, queue.ErrCycle):
 		writeError(w, http.StatusConflict, onCircle)

@@ -11,8 +11,8 @@ package api
 //	automation.removed                            -> the removal again, whole
 //	    (endAutomation), which finishes one that control stopped in
 //	key.revoked                                   -> stop the open runs that
-//	    belong to that key or to one below it. The queue starts nothing of them
-//	    from the moment the key ends (queue/live.go): here it is recorded
+//	    belong to that key or to one below it. Their work was stopped in the write
+//	    that ended the key (queue/carries.go): here the runs are ended, by who did
 //	automation.run.ended                          -> stop what carries the run, if
 //	    it was stopped (queue/carries.go), and the calls it has under way, and,
 //	    of a run a step started, that step's automation.step.ended
@@ -259,7 +259,7 @@ func (r *reactor) removed(e event.Event) error {
 	return r.a.endAutomation(added[0].Automation, "", e.Error, e.By)
 }
 
-// keyEnded stops each open run that belongs to a key that has ended by now: e's, or
+// keyEnded ends each open run that belongs to a key that has ended by now: e's, or
 // one below it. No run starts with one after it (startsRun), so none is missed.
 func (r *reactor) keyEnded(event.Event) error {
 	open, err := r.a.cfg.Store.OpenRuns()
@@ -269,21 +269,6 @@ func (r *reactor) keyEnded(event.Event) error {
 		}
 	}
 	return err
-}
-
-// runsOfKeys are the open runs that belong to a key of is.
-func (a *API) runsOfKeys(is func(key string) bool) (out []event.Event, err error) {
-	open, err := a.cfg.Store.OpenRuns()
-	for _, run := range open {
-		keys, err := a.keysOf(run.Automation)
-		if err != nil {
-			return nil, err
-		}
-		if slices.ContainsFunc(keys, is) {
-			out = append(out, run)
-		}
-	}
-	return out, err
 }
 
 func (r *reactor) on(e event.Event) error {
@@ -319,9 +304,9 @@ func (r *reactor) next(run string) error {
 	if st.end != nil {
 		return r.late(st)
 	}
-	// Whatever led here: work of it the queue refused ends no step before this.
-	if stopped, err := r.a.stopIfKeyEnded(st.start.Automation); err != nil || stopped {
-		return err // its end is an event, and stops what is below it
+	// Whatever led here: work that ended with the run's key fails no step.
+	if over, err := r.a.stopIfKeyEnded(st.start.Automation); err != nil || over {
+		return err
 	}
 	working := false
 	var failed *stepState // the first to
@@ -572,6 +557,9 @@ func (r *reactor) end(st *runState, s packages.AutomationStep, of event.Automati
 		} else if err != nil {
 			return err
 		}
+		if over, err := r.a.stopIfKeyEnded(st.start.Automation); err != nil || over {
+			return err
+		}
 	}
 	of.ID, of.Name, of.Run, of.Step = st.start.Automation.ID, st.start.Automation.Name, st.id(), s.ID
 	state := queue.TurnCompleted
@@ -612,7 +600,7 @@ func (r *reactor) answer(ctx context.Context, st *runState, s packages.Automatio
 	r.keep(func() error {
 		c, err := r.a.stepCaller(st, s)
 		if err == nil {
-			err = c.step.Open()
+			err = c.live(r.a)
 		}
 		switch {
 		case err == nil:
@@ -640,7 +628,7 @@ func (r *reactor) answer(ctx context.Context, st *runState, s packages.Automatio
 		// Not cut off by a stop of the run, which finds what it makes.
 		if code, text = r.a.serveCall(r.ctx, who, c); code >= 400 {
 			why = because(whyOf(code), refusalText(code, text))
-			own = !strings.HasSuffix(why.text, runOver)
+			own = !strings.HasSuffix(why.text, runOver) && who.live(r.a) == nil
 		}
 	}
 	if r.stops(pointCalled, s.ID) || why.text != "" && (r.ctx.Err() != nil || ctx.Err() != nil && !own) {
@@ -939,13 +927,10 @@ func (a *API) stepCaller(st *runState, s packages.AutomationStep) (c *caller, er
 	if c, err = a.runCaller(of); err != nil {
 		return nil, err
 	}
-	c.runs, c.via = append([]string{of.Run}, of.Runs...), append([]string{of.Name}, of.Via...)
-	c.step = &stepOf{key: of.KeyID, StepAsk: queue.StepAsk{Runs: c.runs, Via: c.via, Step: queue.Step{Automation: of.Name, Run: of.Run, Step: s.ID}, Open: func() error {
-		if err := a.runOpen(of.Run)(); err != nil {
-			return err
-		}
-		return a.cfg.Queue.RunsLive(queue.DefaultTeam, c.runs)
-	}}}
+	if c.from, err = a.runCause(of, append([]string{of.Run}, of.Runs...)); err != nil {
+		return nil, err
+	}
+	c.step = &stepOf{key: of.KeyID, StepAsk: queue.StepAsk{From: c.from, Step: queue.Step{Automation: of.Name, Run: of.Run, Step: s.ID}, Open: a.runOpen(of.Run)}}
 	return c, nil
 }
 
@@ -1071,7 +1056,11 @@ func (r *reactor) delivered(of *event.Automation) error {
 		if err != nil {
 			return err
 		}
-		why, err = r.deliver(queue.RunResult{Automation: of.Name, Run: of.Run, Maker: queue.MakerOf(runCause(of), of.Session, of.Turn, ""), Prompt: st.notice()})
+		by, err := r.a.runCause(of, of.Runs)
+		if err != nil {
+			return err
+		}
+		why, err = r.deliver(queue.RunResult{Automation: of.Name, Run: of.Run, Maker: queue.MakerOf(by, of.Session, of.Turn, ""), Prompt: st.notice()})
 		if errors.Is(err, queue.ErrFull) {
 			return nil
 		}

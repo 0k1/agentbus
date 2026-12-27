@@ -74,6 +74,12 @@ func (r *Runner) CallOwner(session, turn, token string) (own, known bool) {
 // latest probe read for that harness (harness.Report.Account), or "". The
 // path alone ties such a turn's call to it: the call carries the tool's own
 // credential, not a stand-in.
+//
+// Control is not asked here. Such a call never passes it, so one made after the turn
+// was stopped, by a person or by the end of a key its work belongs to, and before
+// this runner hears of it at its next heartbeat, still goes to the vendor: what a
+// stop has not reached may keep running on its runner. Nothing of it goes out
+// through AgentBus, which asks first (queue.Live).
 func (r *Runner) OwnLoginTurn(session, turn string) (harnessName, account string, ok bool) {
 	if turn == "" {
 		return "", "", false

@@ -1221,7 +1221,7 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 			// failed before its on was made gets it now. Each follow-up write
 			// also checks liveness: a revoke landing after session.created
 			// stops here with 401 and leaves no on.
-			if err := a.reportToOpener(sID, body.Report, c, asker); writeRevoked(w, err) {
+			if err := a.reportToOpener(sID, body.Report, c, asker); a.writeKeyEnded(w, r, err) {
 				return
 			} else if err != nil {
 				a.internal(w)

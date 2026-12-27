@@ -296,7 +296,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	}
 	// Whoever asks hears (reportToAsker): the on is made before the turn is
 	// queued, so a turn that ends at once is not missed.
-	if err := a.reportToAsker(body.Session, who); writeRevoked(w, err) {
+	if err := a.reportToAsker(body.Session, who); a.writeKeyEnded(w, r, err) {
 		return
 	} else if err != nil {
 		a.internal(w)

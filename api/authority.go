@@ -70,11 +70,9 @@ type caller struct {
 	limits limits
 	// step, for the caller of a step of an automation's run (reactor.go).
 	step *stepOf
-	// runs are the runs of automations what the caller makes is below, but for
-	// those its turn carries (queue/carries.go): of a step, and of a due timer.
-	runs []string
-	// via are the automations on the way to it, with those runs.
-	via []string
+	// from is what causes what the caller makes, beside its turn: the run of a step,
+	// or a due timer's on.
+	from queue.Cause
 }
 
 // maker is who c is to an on it registers. One a key registers is made by that
@@ -91,13 +89,17 @@ func (c *caller) maker() queue.Maker {
 // cause is what causes what c makes. This, runCause and timerCause are where a
 // queue.Cause is made (queue/carries.go).
 func (c *caller) cause() queue.Cause {
-	return queue.Cause{Turns: []string{c.Turn}, Runs: c.runs, Via: c.via}
+	by := c.from
+	by.Turns = append([]string{c.Turn}, by.Turns...)
+	return by
 }
 
-// runCause is what caused the run of: what its result makes is as far below as
-// the run, and has the run's automation on the way to it.
-func runCause(of *event.Automation) queue.Cause {
-	return queue.Cause{Turns: []string{of.Turn}, Runs: of.Runs, Via: append([]string{of.Name}, of.Via...)}
+// runCause is what is below runs, the run of or those above it: a step of it is
+// below them all, and its result as far as the run itself. The run's automation is
+// on the way there.
+func (a *API) runCause(of *event.Automation, runs []string) (queue.Cause, error) {
+	keys, err := a.runKeys(runs)
+	return queue.Cause{Runs: runs, Via: append([]string{of.Name}, of.Via...), Owners: keys}, err
 }
 
 // timerCause is what caused the turn or the run firing f starts: whatever its on

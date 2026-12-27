@@ -278,8 +278,8 @@ var apiKeyRoutes = []route{
 		doc: "Revoke a key: it is refused from its next use, with 401, and so is every key made below it, at any depth (made_by). A sign-in code it made trades for nothing. Revoking an agent's own key ends the agent: it takes no new turn, and its homes are removed from its machines once no turn of it is left. " +
 			"Turns that run finish, and their own calls keep working until they end; stop one with POST /api/v0/turns/{id}/stop. An event stream open with the key, or with one below it, closes before the next event it would send, or at its next ping. " +
 			"A turn acts with its agent's key alone. The key that asked for it was checked when it asked, so revoking that one stops no turn but those of the runs it stops: those it asked for run, and those that wait start. A command (agent shell) is no agent's: it acts with the key that asked for it, so one that waits is cancelled when that key ends. " +
-			"A new turn is refused with 403, which names the ended key, when its agent's key has ended, or the key of the agent whose turn asks. So is a folder job that turn asks for, such as an apply, a discard or a preview. A turn that still waits when its agent's key ends is cancelled, with reason revoked, when a runner would take it. " +
-			"The timers (POST /api/v0/ons with every or cron) that ask with the key, or with one below it, end with it. So do the automations it or they added: nothing starts one again. A run that acts with the key or with one below it, or that is of such an automation, is stopped, as POST /api/v0/automations/runs/{id}/stop stops one; from the moment the key ends nothing more of it starts, and its turns send nothing more. " +
+			"A new turn is refused with 403, which names the ended key to a caller that may read it (getKey), when its agent's key has ended, or the key of the agent whose turn asks. So is a folder job that turn asks for, such as an apply, a discard or a preview. A turn that still waits when its agent's key ends is cancelled, with reason revoked, when a runner would take it. " +
+			"The timers (POST /api/v0/ons with every or cron) that ask with the key, or with one below it, end with it. So do the automations it or they added: nothing starts one again. A run that acts with the key or with one below it, or that is of such an automation, is stopped, as POST /api/v0/automations/runs/{id}/stop stops one; from the moment the key ends all work below such a run is stopped, also below one that has ended. " +
 			"A key may revoke itself. What was done stays in the record under each key's name, and one key.revoked event says who revoked this key. " +
 			"Any key may be revoked, the one sending this, the last one and the root key included, so a leaked key can always be shut off. The root key is the first one, and made_by leads every other key to it: revoking it ends them all, the agents' too. What stays: the machines it approved, and what its turns did. After a leak, look for what the key did: the record names it on the turns it started and the keys it made, and the service log names it on every call it made. GET /api/v0/keys/{id}/made lists the turns that go on. With every key revoked, run agentbus open on the machine: its sign-in link needs no key. No body is read. " +
 			"The caller's policy must allow revokeKey on the key, an action at permissions.",
@@ -644,7 +644,7 @@ func (a *API) getKeyMade(w http.ResponseWriter, r *http.Request, id string) {
 }
 
 // automationsOf are the automations a revoke of key id, with the live keys below
-// it, stops, by name, as c may read them, and the jobs of the runs it stops.
+// it, stops, by name, as c may read them, and the jobs it stops.
 func (a *API) automationsOf(c *caller, id string, below []queue.Key) (names []string, stopped map[string]bool, err error) {
 	names, stopped = []string{}, map[string]bool{}
 	if a.cfg.Store == nil || a.cfg.Queue == nil || a.keyEnded(id) {
@@ -662,20 +662,11 @@ func (a *API) automationsOf(c *caller, id string, below []queue.Key) (names []st
 			names = append(names, m.Name)
 		}
 	}
-	runs, err := a.runsOfKeys(in)
-	if err != nil {
-		return nil, nil, err
+	ids, err := a.cfg.Queue.KeyWork(queue.DefaultTeam, id)
+	for _, id := range ids {
+		stopped[id] = true
 	}
-	for _, run := range runs {
-		ids, err := a.cfg.Queue.RunWork(queue.DefaultTeam, run.Automation.Run)
-		if err != nil {
-			return nil, nil, err
-		}
-		for _, id := range ids {
-			stopped[id] = true
-		}
-	}
-	return names, stopped, nil
+	return names, stopped, err
 }
 
 func (a *API) updateKey(w http.ResponseWriter, r *http.Request, id string) {
@@ -790,15 +781,20 @@ func (c *caller) ref() string {
 
 // live says why c may send nothing more out through AgentBus, or nil: its key was
 // revoked, or its turn stopped (queue.Live). A step of a run has no turn of its
-// own: it is live while its run's key is, and its run is open.
+// own: it is live while each key its run belongs to is, and its run is open.
 func (c *caller) live(a *API) error {
 	if c.step != nil {
 		if err := c.step.Open(); err != nil {
 			return err
 		}
 	}
-	if ref := c.ref(); a.cfg.Keys != nil && ref != "" {
-		return a.cfg.Keys.Live(queue.DefaultTeam, ref)
+	for _, ref := range append([]string{c.ref()}, c.from.Owners...) {
+		if a.cfg.Keys == nil || ref == "" {
+			continue
+		}
+		if err := a.cfg.Keys.Live(queue.DefaultTeam, ref); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -818,9 +814,8 @@ func (a *API) withLive(r *http.Request, write func() error) error {
 }
 
 // writeRevoked writes 401 when err is queue.ErrTreeRevoked, and 409 when it is
-// queue.ErrRunEnded: the caller's run was stopped, and it makes nothing more. A
-// key the work belongs to that ended, and not the caller's, is 403. It reports
-// whether it wrote.
+// queue.ErrRunEnded: the caller's run was stopped, and it makes nothing more. It
+// reports whether it wrote.
 func writeRevoked(w http.ResponseWriter, err error) bool {
 	if errors.Is(err, queue.ErrRunEnded) {
 		writeError(w, http.StatusConflict, runOver)
@@ -829,11 +824,6 @@ func writeRevoked(w http.ResponseWriter, err error) bool {
 	if !errors.Is(err, queue.ErrTreeRevoked) {
 		return false
 	}
-	var ended *queue.KeyEnded
-	if errors.As(err, &ended) && ended.OfWork {
-		writeError(w, http.StatusForbidden, ended.Why()+", so nothing new is started or made for it")
-		return true
-	}
 	writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
 	return true
 }
@@ -841,23 +831,28 @@ func writeRevoked(w http.ResponseWriter, err error) bool {
 // writeKeyEnded answers work that was refused because a key it needs has ended,
 // and reports whether err was that. It is the one place that says so, for a
 // turn, a key and an agent alike: 401 when it is the caller's own API key,
-// revoked while the request was in flight, else 403 naming the key. That is the
-// key of the agent asked for, or of the agent whose turn asks: such a turn
-// finishes, and makes nothing that outlives it.
+// revoked while the request was in flight, else 403 with the key (endedWhy). That is
+// the key of the agent asked for, or of the agent whose turn asks, which finishes
+// and makes nothing that outlives it, or one the work would belong to.
 func (a *API) writeKeyEnded(w http.ResponseWriter, r *http.Request, err error) bool {
-	var ended *queue.KeyEnded
-	if !errors.Is(err, queue.ErrTreeRevoked) && !errors.Is(err, queue.ErrMakerRevoked) || errors.As(err, &ended) && ended.OfWork {
-		return writeRevoked(w, err) // of a run, or not at all
+	if !errors.Is(err, queue.ErrTreeRevoked) && !errors.Is(err, queue.ErrMakerRevoked) {
+		return writeRevoked(w, err) // of a stopped run, or not at all
 	}
 	if id := callerOf(r).KeyID; id != "" && a.cfg.Keys != nil && errors.Is(a.cfg.Keys.Live(queue.DefaultTeam, id), queue.ErrTreeRevoked) {
 		return writeRevoked(w, queue.ErrTreeRevoked)
 	}
-	why := "a key this needs has ended"
-	if ended != nil {
-		why = ended.Why()
-	}
-	writeError(w, http.StatusForbidden, why+", so nothing new is started or made with it or below it")
+	writeError(w, http.StatusForbidden, a.endedWhy(callerOf(r), err)+", so nothing new is started or made with it or below it")
 	return true
+}
+
+// endedWhy says that a key has ended, as err has it, and which one to a caller that
+// may read that key. The key that ended may be far above the one it knows.
+func (a *API) endedWhy(c *caller, err error) string {
+	var ended *queue.KeyEnded
+	if errors.As(err, &ended) && a.seenBy(c).names("key", ended.ID, "") {
+		return ended.Why()
+	}
+	return "a key this needs has ended"
 }
 
 // keyOf is the key not revoked whose SHA-256 is sum.

@@ -20,17 +20,15 @@ type Step struct {
 }
 
 // StepAsk is the step a turn is asked for by. Open is asked in the job's own
-// write, and its error makes no job: ErrRunEnded once the run has ended, or a
-// KeyEnded once a key it belongs to has. A run
+// write, and its error makes no job: ErrRunEnded once the run has ended. A run
 // is stopped under the same lock (WithLive), so of a stop and a step's turn
 // one is always first, and a stopped run is never left with a turn nobody
 // stops.
 type StepAsk struct {
 	Step
 	Open func() error
-	// Runs are the run and those it is below, and Via the automation and those on
-	// the way to it (carries.go).
-	Runs, Via []string
+	// From is the run, with all it is below, its via and its keys (carries.go).
+	From Cause
 }
 
 // ErrRunEnded: the run has ended, so its step starts no turn; or it was stopped,
@@ -48,18 +46,6 @@ type RunStopped func(run string) (bool, error)
 // ReadRunStoppedWith sets how the queue reads that a run was stopped. Without
 // it no work is refused for one.
 func (q *Queue) ReadRunStoppedWith(r RunStopped) { q.runStopped = r }
-
-// RunKeys are the keys a run belongs to, from control's record.
-type RunKeys func(run string) ([]string, error)
-
-// ReadRunKeysWith sets how the queue reads them. Without it work is held to the
-// key it acts with alone.
-func (q *Queue) ReadRunKeysWith(r RunKeys) { q.runKeys = r }
-
-// RunWork are the ids of the jobs a stop of run would stop now (StopRun).
-func (q *Queue) RunWork(team, run string) ([]string, error) {
-	return column(q.rd, openWorkSQL, run, team)
-}
 
 // StepTurn is the turn job step s started, found by the key its call carried
 // (idem, in StepScope): the turn that goes on with it when its vendor could

@@ -766,7 +766,6 @@ func (a *API) edge(c *caller) *integration.Edge {
 func (a *API) mayStillSend(c *caller) integration.Live {
 	return func() string {
 		err := c.live(a)
-		var ended *queue.KeyEnded
 		switch {
 		case err == nil:
 			return ""
@@ -774,8 +773,8 @@ func (a *API) mayStillSend(c *caller) integration.Live {
 			return "this turn was stopped"
 		case errors.Is(err, queue.ErrRunEnded):
 			return runOver
-		case errors.As(err, &ended):
-			return ended.Why()
+		case errors.Is(err, queue.ErrTreeRevoked):
+			return a.endedWhy(c, err)
 		}
 		return "whether this caller may still send could not be read"
 	}

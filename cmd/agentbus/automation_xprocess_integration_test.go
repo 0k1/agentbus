@@ -173,6 +173,65 @@ func TestXProcAStoppedRunEndsTurnsOnARunner(t *testing.T) {
 	}
 }
 
+// The key an automation belongs to ends as control goes down: the queue holds the end,
+// and neither the record nor the reactor has heard of it. Once control is back the
+// turn at work on a runner of its own is told to stop, and the one it asked for, and
+// the run is stopped by who ended the key.
+func TestXProcAKeyEndsBeforeControlHearsOfIt(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	asked, never := filepath.Join(dir, "asked"), filepath.Join(dir, "never")
+	x := startServerEnv(t, nil, "claude")
+	boxAgent(t, x, "Scout", "")
+	boxAgent(t, x, "Steward", "")
+	steps, err := json.Marshal(map[string][]map[string]string{
+		"scan the record": {{"post": `/api/v0/turns {"agent":"Scout","prompt":"below"}`, "out": asked}, {"wait": never}},
+		"below":           {{"wait": never}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.setAgentEnv("ABTEST_FAKE_STEPS="+string(steps),
+		`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`)
+	x.addRunner("far")
+	var owner struct{ ID, Key string }
+	if code, raw := x.post("/api/v0/keys", map[string]any{"name": "owner"}); code != 201 || json.Unmarshal(raw, &owner) != nil {
+		t.Fatalf("make a key: %d %s", code, raw)
+	}
+	if code, raw := doAs(t, x, owner.Key, "POST", "/api/v0/automations", map[string]any{"file": scanAndFile}); code != 201 {
+		t.Fatalf("add: %d %s", code, raw)
+	}
+	code, raw := x.post("/api/v0/automations/gap_scan/runs", map[string]any{})
+	var st struct{ Run string }
+	if code != 202 || json.Unmarshal(raw, &st) != nil || st.Run == "" {
+		t.Fatalf("run: %d %s", code, raw)
+	}
+	waitFor(t, "the step's turn at work", func() bool { _, err := os.Stat(asked); return err == nil })
+	_, below := askedSession(t, asked)
+	step := x.automationRun(st.Run).Steps[0].Turn
+	x.whileStopped(func() {
+		q, err := queue.Open(filepath.Join(x.serverHome, "jobs.db"), nil, "own_0123456789abcdef")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer q.Close()
+		if _, err := q.RevokeKeyBy(queue.DefaultTeam, owner.ID, "", json.RawMessage(`{"kind":"person","key_id":"key_who"}`), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	x.waitTurnEnd(step, "canceled")
+	x.waitTurnEnd(below, "canceled")
+	var r xRun
+	waitFor(t, "the run ends", func() bool { r = x.automationRun(st.Run); return r.State != "working" })
+	if r.State != queue.TurnCanceled || r.Error != "a key the run belongs to has ended" || r.Steps[1].State != "waiting" {
+		t.Errorf("the run: %+v", r)
+	}
+	ended := x.onControl(event.AutomationRunEnded)
+	if len(ended) != 1 || ended[0].By == nil || ended[0].By.KeyID != "key_who" {
+		t.Errorf("the run was stopped by %+v", ended)
+	}
+}
+
 // Steps side by side, across control and a runner process of its own. One calls
 // a service that does not answer, and the other's turn waits for a runner, as
 // control is stopped and started: the call is not made again and its step ends

@@ -710,18 +710,21 @@ func TestAnEndedKeyStartsNoRun(t *testing.T) {
 
 // A turn of a run a runner holds, and has not started, never starts once a key the run
 // belongs to has ended, though its agent's key lives and the reactor has heard
-// nothing; one that waits below it ends as a runner would take it, and nothing more
-// is made or sent out for either. Then the run is stopped, by who ended the key, also
-// when control starts again before the end is in the record.
+// nothing; one that waits below it has ended, and nothing more is made or sent out for
+// either. Then the run is stopped, by who ended the key, also when control starts
+// again before the end is in the record.
 func TestNoTurnOfARunStartsOnceItsKeyEnded(t *testing.T) {
 	t.Parallel()
-	for _, of := range []string{"the run", "the automation"} {
+	for _, of := range []string{"the run", "the automation", "a key above both"} {
 		for _, restart := range []bool{false, true} {
 			x := newAutoEnv(t)
 			key := makeKeyWith(t, x, token, `{}`)
 			adds, starts := token, key.Key
-			if of == "the automation" {
+			switch of {
+			case "the automation":
 				adds, starts = starts, adds
+			case "a key above both":
+				adds, starts = makeKeyAs(t, x.env, key.Key, "adds").Key, makeKeyAs(t, x.env, key.Key, "starts").Key
 			}
 			x.added(t, adds, gapScan, nil)
 			x.finish(t, turnJob(t, x.env, x.session(t, "Writer").Turn), "ready", "") // the runner is there
@@ -729,32 +732,28 @@ func TestNoTurnOfARunStartsOnceItsKeyEnded(t *testing.T) {
 			turn := x.theTurn(t, run, "scan")
 			a := x.takes(t, turn.Turn)
 			below := x.asks(t, turn.Turn, "Writer")
-			by := json.RawMessage(`{"kind":"person","key_id":"` + x.keyID(t) + `"}`)
-			if _, err := x.q.RevokeKeyBy(queue.DefaultTeam, key.ID, "", by, x.at); err != nil {
+			st, err := x.api.runState(run)
+			if err != nil {
 				t.Fatal(err)
 			}
+			step, err := x.api.stepCaller(st, st.steps[1].def)
+			if err != nil || x.api.mayStillSend(step)() != "" {
+				t.Fatalf("before the end: %v", err)
+			}
+			x.endsKey(t, key.ID)
 			if restart {
 				x.restart(t, nil)
 			}
 			if _, cancel, err := x.q.Start(x.runner, a.ID, a.Number, time.Minute); err != nil || !cancel {
 				t.Errorf("%s, restart %v: the turn starts: told to stop %v, %v", of, restart, cancel, err)
 			}
+			if j := turnJob(t, x.env, below.Turn); j.State != queue.Cancelled {
+				t.Errorf("%s, restart %v: the one that waits is %s", of, restart, j.State)
+			}
 			if !restart {
 				code, raw := with(t, x.env, "tok_"+turn.Turn, "POST", "/api/v0/turns", `{"agent":"Writer","prompt":"more"}`)
-				if code != http.StatusForbidden || !strings.Contains(raw, "a key this work belongs to has ended") || strings.Contains(raw, key.ID) {
+				if code != http.StatusForbidden || !strings.Contains(raw, "has ended") {
 					t.Errorf("%s: it asks for more: %d %s", of, code, raw)
-				}
-				st, err := x.api.runState(run)
-				if err != nil {
-					t.Fatal(err)
-				}
-				step, err := x.api.stepCaller(st, st.steps[1].def)
-				if of == "the automation" {
-					if err != nil || x.api.mayStillSend(step)() == "" {
-						t.Errorf("a step may still send: %v", err)
-					}
-				} else if !errors.Is(err, queue.ErrTreeRevoked) {
-					t.Errorf("a step has a caller: %v", err)
 				}
 				// One chosen as the key ended makes no call, and waits for nothing.
 				c, _ := x.api.callOf(st, st.steps[1].def)
@@ -762,29 +761,141 @@ func TestNoTurnOfARunStartsOnceItsKeyEnded(t *testing.T) {
 				if n := len(x.stepJobs(t, run, "file")); n != 0 {
 					t.Errorf("%s: that step started %d turns", of, n)
 				}
-				// The runner lets the first go, whose copy the other waited for.
-				if _, err := x.q.End(x.runner, a.ID, a.Number, queue.Finish{Status: queue.Cancelled}); err != nil {
-					t.Fatal(err)
-				}
-				for _, lane := range []queue.Lane{queue.LaneInteractive, queue.LaneDelegated} {
-					if j, _, ok, _, err := x.q.Take(x.runner, time.Minute, lane); ok || err != nil {
-						t.Errorf("%s: a runner takes %s: %v", of, j.Turn, err)
-					}
-				}
-				if j := turnJob(t, x.env, below.Turn); j.State != queue.Cancelled || j.Reason != queue.ReasonRevoked || strings.Contains(string(j.Result), key.ID) {
-					t.Errorf("%s: the one that waits is %s, %s: %s", of, j.State, j.Reason, j.Result)
-				}
 			}
-			if why := x.api.mayStillSend(&caller{Grant: jobs.TurnGrant(turnJob(t, x.env, turn.Turn))})(); why == "" {
-				t.Errorf("%s, restart %v: the turn may still send", of, restart)
+			if x.api.mayStillSend(step)() == "" || x.api.mayStillSend(&caller{Grant: jobs.TurnGrant(turnJob(t, x.env, turn.Turn))})() == "" {
+				t.Errorf("%s, restart %v: the step or the turn may still send", of, restart)
 			}
 			x.loop(t)
-			if v := x.view(t, run); v.State != "canceled" || v.Error != stepKeyEnded {
-				t.Errorf("%s, restart %v: %s, %q", of, restart, v.State, v.Error)
-			}
-			if evs, err := x.store.EventsByID(runEndedID(run)); err != nil || len(evs) != 1 || evs[0].By == nil || evs[0].By.KeyID != x.keyID(t) {
-				t.Errorf("%s, restart %v: stopped by %+v %v", of, restart, evs, err)
-			}
+			x.stoppedByEnd(t, run)
+		}
+	}
+}
+
+// endsKey ends key id by the hand of the environment's own key, in the queue alone: the
+// record and the reactor have not heard of it.
+func (x *autoEnv) endsKey(t *testing.T, id string) {
+	t.Helper()
+	by := json.RawMessage(`{"kind":"person","key_id":"` + x.keyID(t) + `"}`)
+	if _, err := x.q.RevokeKeyBy(queue.DefaultTeam, id, "", by, x.at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// stoppedByEnd says run was stopped by who ended its key.
+func (x *autoEnv) stoppedByEnd(t *testing.T, run string) {
+	t.Helper()
+	if v := x.view(t, run); v.State != "canceled" || v.Error != stepKeyEnded {
+		t.Errorf("the run is %s, %q", v.State, v.Error)
+	}
+	if evs, err := x.store.EventsByID(runEndedID(run)); err != nil || len(evs) != 1 || evs[0].By == nil || evs[0].By.KeyID != x.keyID(t) {
+		t.Errorf("stopped by %+v %v", evs, err)
+	}
+}
+
+// A run completes, and what its step asked for goes on: a turn at work and a timer.
+// The end of the automation's key stops both, also when control starts again before
+// it hears of it, and the run's end stays as it was.
+func TestTheEndOfAKeyReachesWhatACompletedRunLeft(t *testing.T) {
+	t.Parallel()
+	for _, restart := range []bool{false, true} {
+		x := newAutoEnv(t)
+		owner := makeKeyWith(t, x, token, `{}`)
+		x.added(t, owner.Key, gapScan, nil)
+		run := x.run(t, token, "gap_scan", `{}`)
+		scan := x.theTurn(t, run, "scan")
+		x.finish(t, scan, "", atWork)
+		child := x.asks(t, scan.Turn, "Writer")
+		timer := x.made(t, "tok_"+scan.Turn, `{"every":"1h","key":"`+scan.Spec.AgentKey+`","turn":{"agent":"Writer","prompt":"look"}}`)
+		x.finish(t, scan, "a reply", "")
+		x.finish(t, child, "", atWork)
+		x.finish(t, x.theTurn(t, run, "file"), "filed", "")
+		x.want(t, run, "completed", "completed", "completed")
+		at := x.held[child.ID].at
+		x.endsKey(t, owner.ID)
+		if restart {
+			x.restart(t, nil)
+		}
+		if _, cancel, err := x.q.Heartbeat(x.runner, at.ID, at.Number, time.Minute); err != nil || !cancel {
+			t.Errorf("restart %v: the turn it left goes on: %v", restart, err)
+		}
+		if slices.ContainsFunc(x.list(t), func(on OnView) bool { return on.ID == timer.ID }) {
+			t.Errorf("restart %v: the timer it left goes on", restart)
+		}
+		x.loop(t)
+		x.want(t, run, "completed", "completed", "completed")
+	}
+}
+
+// failsOnce is a key store whose record of what was done to a key cannot be written
+// the first time.
+type failsOnce struct {
+	KeyStore
+	failed bool
+}
+
+func (k *failsOnce) SettleDue(page int, write func(queue.Due) error, aside func(queue.Due)) (int, error) {
+	if !k.failed {
+		k.failed = true
+		return 0, errors.New("the record cannot be written")
+	}
+	return k.KeyStore.SettleDue(page, write, aside)
+}
+
+// A step's turn that ended with the run's key is heard before the key's end is in the
+// record, which cannot be written at first: the run waits for it, and is then
+// stopped by who ended the key, never failed and never by nobody.
+func TestARunWaitsForWhoEndedItsKey(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	key := makeKeyWith(t, x, token, `{}`)
+	x.add(t, gapScan)
+	run := x.run(t, key.Key, "gap_scan", `{}`)
+	x.endsKey(t, key.ID)
+	if j := x.theTurn(t, run, "scan"); j.State != queue.Cancelled {
+		t.Errorf("the step's turn is %s", j.State)
+	}
+	keys := x.api.cfg.Keys
+	x.api.cfg.Keys = &failsOnce{KeyStore: keys}
+	if err := x.r.advance(run); err != nil {
+		t.Fatal(err)
+	}
+	if evs, err := x.store.EventsByID(runEndedID(run)); err != nil || len(evs) != 0 {
+		t.Fatalf("the run ended before its cause was in the record: %+v %v", evs, err)
+	}
+	x.loop(t)
+	x.stoppedByEnd(t, run)
+}
+
+// A runner's take asks nothing of control's record: when that cannot be read, a turn
+// of a run is taken as any other, and neither holds the other back.
+func TestATakeNeedsNoRecord(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	x.add(t, gapScan)
+	x.finish(t, turnJob(t, x.env, x.session(t, "Writer").Turn), "ready", "") // the runner is there
+	of := x.theTurn(t, x.run(t, token, "gap_scan", `{}`), "scan")
+	x.at = x.at.Add(time.Second) // a runner takes the oldest first
+	other := x.session(t, "Writer")
+	x.store.Close()
+	x.takes(t, of.Turn)
+	x.takes(t, other.Turn)
+}
+
+// A refusal names the key that ended, however far above the agent's own, to who may
+// read that key, and says it in general words to another.
+func TestAnEndedKeyIsNamedToWhoMayReadIt(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	parent := makeKeyAs(t, x.env, token, "parent")
+	if code, raw := with(t, x.env, parent.Key, "POST", "/api/v0/agents", `{"name":"Below","harness":"claude","access":"subscription","mode":"copy"}`); code != http.StatusCreated {
+		t.Fatalf("save an agent: %d %s", code, raw)
+	}
+	blind, reader := madeWith(t, x, `{"forbid":[{"action":"getKey"}]}`), madeWith(t, x, `{"forbid":[{"action":"removeOn"}]}`)
+	x.endsKey(t, parent.ID)
+	for bearer, sees := range map[string]bool{token: true, reader: true, blind: false} {
+		code, raw := with(t, x.env, bearer, "POST", "/api/v0/turns", `{"agent":"Below","prompt":"hi"}`)
+		if code != http.StatusForbidden || !strings.Contains(raw, "has ended") || strings.Contains(raw, parent.ID) != sees || strings.Contains(raw, "(parent)") != sees {
+			t.Errorf("sees %v: %d %s", sees, code, raw)
 		}
 	}
 }

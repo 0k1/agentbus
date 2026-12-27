@@ -19,14 +19,13 @@ type runRig struct {
 func newRunRig(t *testing.T) *runRig {
 	x := &runRig{timerRig: newTimerRig(t), stopped: map[string]bool{}, keys: map[string][]string{}}
 	x.q.ReadRunStoppedWith(func(run string) (bool, error) { return x.stopped[run], nil })
-	x.q.ReadRunKeysWith(func(run string) ([]string, error) { return x.keys[run], nil })
 	return x
 }
 
 // step is the turn step s of run asks for.
 func (x *runRig) step(run, s string) Job {
 	x.t.Helper()
-	ask := &StepAsk{Step: Step{Automation: "a", Run: run, Step: s}, Open: func() error { return nil }}
+	ask := &StepAsk{Step: Step{Automation: "a", Run: run, Step: s}, Open: func() error { return nil }, From: Cause{Owners: x.keys[run]}}
 	j, _, err := x.q.CreateAskedTurn(DefaultTeam, Asked{Key: run + "." + s, Scope: StepScope(run), Sent: s, Step: ask}, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, Links{KeyID: x.key})
 	if err != nil {
 		x.t.Fatal(err)
@@ -193,11 +192,11 @@ func TestStopReadsUseTheirIndexes(t *testing.T) {
 		args  []any
 		want  string
 	}{
-		{openWorkSQL, []any{"ar_x", DefaultTeam}, "SEARCH c USING COVERING INDEX carries_run (run=?)"},
-		{stopOnsSQL, []any{1, OnRunStopped, "ar_x", DefaultTeam}, "carries_run (run=?)"},
-		{turnRunsSQL, []any{"t_x", DefaultTeam}, "jobs_turn (turn=?)"},
+		{openWorkSQL, []any{carryRun, `["ar_x"]`, DefaultTeam}, "carries_name (kind=? AND name=?)"},
+		{stopOnsSQL, []any{1, OnRunStopped, carryRun, `["ar_x"]`, DefaultTeam}, "carries_name (kind=? AND name=?)"},
+		{turnCarriesSQL, []any{"t_x", DefaultTeam}, "jobs_turn (turn=?)"},
 		{turnStoppedSQL, []any{"t_x", DefaultTeam}, "jobs_turn (turn=?)"},
-		{onRunsSQL, []any{"on_x", DefaultTeam}, "SEARCH c USING PRIMARY KEY (id=?)"},
+		{onCarriesSQL, []any{"on_x", DefaultTeam}, "SEARCH c USING PRIMARY KEY (id=?)"},
 	} {
 		rows, err := q.db.Query("EXPLAIN QUERY PLAN "+c.query, c.args...)
 		if err != nil {
@@ -215,7 +214,7 @@ func TestStopReadsUseTheirIndexes(t *testing.T) {
 		if err := closeRows(rows); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(strings.Join(plan, "|"), c.want) || slices.ContainsFunc(plan, func(d string) bool { return strings.HasPrefix(d, "SCAN") }) {
+		if !strings.Contains(strings.Join(plan, "|"), c.want) || slices.ContainsFunc(plan, func(d string) bool { return strings.HasPrefix(d, "SCAN") && !strings.HasPrefix(d, "SCAN json_each") }) {
 			t.Errorf("%s: %q", c.query, plan)
 		}
 	}

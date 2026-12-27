@@ -1186,8 +1186,6 @@ type Queue struct {
 	// runStopped reads whether an automation's run was stopped
 	// (ReadRunStoppedWith).
 	runStopped RunStopped
-	// runKeys reads the keys a run belongs to (ReadRunKeysWith).
-	runKeys RunKeys
 	// runs starts the runs of automations that start by themselves (starts.go).
 	runs RunHooks
 	// made reads whether AgentBus made a session (ReadMadeWith), for a
@@ -2029,7 +2027,7 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 		links.Fired = &Fired{On: f.On, Due: f.Due}
 	}
 	if s := asked.Step; s != nil {
-		links.Step, links.From.Runs, links.From.Via = &s.Step, s.Runs, s.Via
+		links.Step, links.From = &s.Step, s.From
 	}
 	hash, err := requestHashOf(kind, spec, hashLinks(links), deliverTo, sent)
 	if err != nil {
@@ -2787,7 +2785,7 @@ func (q *Queue) Take(runnerID string, lease time.Duration, lane Lane) (job Job, 
 			if err != nil {
 				return fmt.Errorf("queue: read queue: %w", err)
 			}
-			revoked, err := q.revokedJob(tx, team, id, now)
+			revoked, err := revokedJob(tx, team, id, now)
 			if err != nil {
 				return err
 			}
@@ -2885,8 +2883,8 @@ func takeArgs(runnerID, team string, now time.Time) []any {
 
 // revokedJob ends queued job id as cancelled, reason revoked, when the key it
 // acts with has ended (jobLive), and says so.
-func (q *Queue) revokedJob(tx *sql.Tx, team, id string, now time.Time) (bool, error) {
-	err := q.jobLive(tx, team, id)
+func revokedJob(tx *sql.Tx, team, id string, now time.Time) (bool, error) {
+	err := jobLive(tx, team, id)
 	if err == nil {
 		return false, nil
 	}
@@ -3246,9 +3244,8 @@ func (q *Queue) Start(runnerID, attemptID string, number int, lease time.Duratio
 		}
 		if a.State == Taken {
 			// The turn keeps the lines it starts with (live.go), and its box is
-			// decided by those same lines (box.go), before it is running. Work
-			// of any kind does not run when a key it acts with or belongs to
-			// ended since it was taken (jobLive).
+			// decided by those same lines (box.go), before it is running. One
+			// whose key ended since it was taken does not run.
 			keyLive := true
 			if j.Kind == KindTurn {
 				var chain []policy.Link
@@ -3260,11 +3257,6 @@ func (q *Queue) Start(runnerID, attemptID string, number int, lease time.Duratio
 						return refuseBox(tx, a, j, d, now)
 					}
 				}
-			}
-			if err := q.jobLive(tx, j.Team, j.ID); errors.Is(err, ErrTreeRevoked) {
-				keyLive = false
-			} else if err != nil {
-				return err
 			}
 			if _, err := tx.Exec(`UPDATE attempts SET state = ?, started = ?, lease_until = ? WHERE id = ?`,
 				Running, nanos(now), nanos(now.Add(lease)), a.ID); err != nil {
