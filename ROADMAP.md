@@ -17,9 +17,10 @@ The basic direction. Not a dated plan. Each issue sits in a milestone, so you ca
 
 ## Now: simpler, one release at a time
 
-- **0.7.6, tools and automations:** tools are packages anyone can add, and an automation runs steps in order, on a
-  timer, after an event or when asked.
-- **0.7.7, integrations:** your own notes, and a map of research papers, that any agent can search and read.
+- **0.7.6, tools and automations:** a tool is one action an agent can take, such as asking another agent, and you can add
+  your own. An automation runs several in order: on a timer, after an event or when asked.
+- **0.7.7, notes and research:** two more integrations, so any agent can search a folder of markdown notes, or a
+  collection of research papers grouped by topic.
 - **0.7.8, agents work in your folders directly:** Copy and Apply are retired.
 - **0.7.9, work runs anywhere:** agents in containers, each turn sent to a machine that has what it needs, and sessions
   that move to another machine.
