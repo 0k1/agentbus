@@ -15,6 +15,7 @@ import (
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/toolreg"
 )
 
@@ -189,6 +190,36 @@ func TestAskAgentGivesItsCallerNothing(t *testing.T) {
 	}
 }
 
+// Every call of a package's tool on a route that takes a key carries one, made
+// from the tool call, a call with no body of its own too: sent again it is the
+// same key, and another call has another.
+func TestEveryPackageCallCarriesItsKey(t *testing.T) {
+	t.Parallel()
+	rs, g := routeIndex(), run.Grant{Session: "s_1", Turn: "t_1"}
+	for path, rt := range rs {
+		if _, bad := packageRoute(rs, toolreg.Run{Method: rt.method, Path: rt.path}); bad != nil || !structFields(rt.body)["idempotency_key"] {
+			continue
+		}
+		for _, fields := range []map[string]any{nil, {"title": "x"}} {
+			st := servedTool{rt: rt, def: toolreg.Tool{Name: "one_tool", Inputs: map[string]any{"properties": map[string]any{}},
+				Run: toolreg.Run{Kind: toolreg.RunAPI, Method: rt.method, Path: rt.path, Fields: fields}}}
+			key := func(callID string) string {
+				_, _, body, why := packageRequest(&g, st, map[string]any{}, callID)
+				var sent struct {
+					Key string `json:"idempotency_key"`
+				}
+				if why != "" || json.Unmarshal(body, &sent) != nil || sent.Key == "" {
+					t.Fatalf("%s with %v sends no key: %s %s", path, fields, body, why)
+				}
+				return sent.Key
+			}
+			if key("7") != key("7") || key("7") == key("8") {
+				t.Errorf("%s with %v: a repeat's key is not the call's own", path, fields)
+			}
+		}
+	}
+}
+
 // overlay is a tool registry's file as an install left it.
 type overlay struct {
 	added   []toolreg.Tool
@@ -318,6 +349,7 @@ func TestAToolsCallIsCheckedAgainstTheRoutes(t *testing.T) {
 		{`{"method":"GET","path":"/api/v0/integrations/github/http/{inputs.x}"}`, "call.path", "pass-through"},
 		{`{"method":"POST","path":"/api/v0/turns","body":{"prompt":"{inputs.x}","agnet":"a"}}`, "call.body.agnet", "it takes agent, "},
 		{`{"method":"GET","path":"/api/v0/turns/{inputs.x}","body":{"a":"b"}}`, "call.body", "takes no body"},
+		{`{"method":"POST","path":"/api/v0/events","body":{"kind":"{inputs.x}"}}`, "call.path", "takes no idempotency_key"},
 	} {
 		doc := `{"package":"one_tool","kind":"tool","version":1,"title":"T","description":"D.","inputs":` + one + `,"call":` + c.call + `}`
 		code, raw := callAs(t, e, token, "POST", "/api/v0/packages/check", doc)

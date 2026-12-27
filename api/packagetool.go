@@ -12,6 +12,7 @@ package api
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -57,7 +58,13 @@ func packageRoute(routes map[string]*route, call toolreg.Run) (*route, *packages
 	case streams(rt) || rt.path == mcpPath || strings.Contains(rt.path, "{path}"):
 		return refuse("call.path", named+" is a stream, the tool server itself or a pass-through, which a tool cannot call; use another route")
 	}
+	// A call sent again, after a restart of this service say, must never do its
+	// work twice. A route with an id in its path acts on that one thing. One
+	// that makes something new needs the key of a repeat, which AgentBus sets.
 	takes := structFields(rt.body)
+	if rt.method == http.MethodPost && !strings.Contains(rt.path, "{") && !takes["idempotency_key"] {
+		return refuse("call.path", named+" takes no idempotency_key, so a call sent again could do its work twice; use a route that takes one")
+	}
 	for _, f := range sortedNames(call.Fields) {
 		if len(takes) == 0 {
 			return refuse("call.body", named+" takes no body; leave body out")
@@ -165,14 +172,15 @@ func packageRequest(g *run.Grant, st servedTool, args map[string]any, callID str
 	if _, _, ok := st.rt.match(strings.Join(plain, "/")); !ok {
 		return "", "", nil, "an input that goes in the path must be one id or name, as the API gives it: letters, digits, _ and -"
 	}
-	if st.def.Run.Fields != nil {
+	keyed := structFields(st.rt.body)["idempotency_key"]
+	if st.def.Run.Fields != nil || keyed {
 		filled, _ := toolreg.FillInputs(st.def.Run.Fields, vals)
 		fields := filled.(map[string]any)
 		// The key of a repeat, made as an app's step makes it. The step is
 		// named start, as ask_agent's was while it was an app: a call sent
 		// again across that upgrade is refused by its key or starts its turn
 		// once, and is never a second turn.
-		if _, set := fields["idempotency_key"]; !set && structFields(st.rt.body)["idempotency_key"] {
+		if keyed {
 			fields["idempotency_key"] = deriveKey(g, st.def.Name, callID, args, "start")
 		}
 		body, _ = json.Marshal(fields)
