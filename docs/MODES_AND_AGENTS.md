@@ -128,7 +128,9 @@ back.
 - **What an agent hands on.** A command (`run_command`) runs in its caller's box
   and with its caller's key: in the box when the turn that asked is in it, and
   never able to do what that turn could not. An agent runs as it is saved,
-  whoever asks it. One saved with `"box": "asker"` runs in the box of whoever
+  whoever asks it: a turn in the box that starts an agent of `box: none` starts
+  it with no box. To stop that, forbid `startTurn` on that agent on the key of
+  the one that asks. One saved with `"box": "asker"` runs in the box of whoever
   asks it, as a command does. Your own "!" line runs with no wall, like your
   terminal, except in a copy, or when the key that sends it does not allow
   `Box::none`.

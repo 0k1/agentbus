@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -29,7 +30,9 @@ const builtIn = "builtin"
 // upgrade is one run on the data folder home.
 type upgrade struct {
 	home string
-	out  io.Writer
+	// accept is acceptFlag: commands run on their callers' keys.
+	accept bool
+	out    io.Writer
 	// stopAt, in tests, fails the run before that write, from 1.
 	stopAt, writes int
 	clock          func() time.Time
@@ -47,8 +50,9 @@ type upgrade struct {
 	due int
 }
 
-// row is one built-in row.
-type row struct{ id, key string }
+// row is one built-in row, and what becomes of it (plan): with why, what names
+// it, it is a saved agent called name; with none it is no agent.
+type row struct{ id, key, why, name string }
 
 // key is one key as jobs.db keeps it.
 type key struct {
@@ -96,6 +100,9 @@ func (u *upgrade) run() error {
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	if err := noneRuns(db); err != nil {
+		return err
+	}
+	if err := u.plan(db); err != nil {
 		return err
 	}
 	saved := jobs + ".before-0.7.6-" + u.now.Format("20060102T150405.000000000")
@@ -214,25 +221,16 @@ func (u *upgrade) write(tx *sql.Tx) (string, error) {
 	if u.due, err = queue.HighestDue(tx); err != nil {
 		return "", err
 	}
-	if err := u.read(tx); err != nil {
-		return "", err
-	}
 	var said strings.Builder
 	// The commands that wait first, while every key is as it was.
 	if err := u.commands(tx, &said); err != nil {
 		return "", err
 	}
 	for _, r := range u.rows {
-		why := ""
-		if !agents.IsCommand(r.id) {
-			if why, err = u.usedBy(tx, r); err != nil {
-				return "", err
-			}
-		}
-		if why == "" {
+		if r.why == "" {
 			err = u.end(tx, r, &said)
 		} else {
-			err = u.save(tx, r, why, &said)
+			err = u.save(tx, r, &said)
 		}
 		if err != nil {
 			return "", err
@@ -240,6 +238,118 @@ func (u *upgrade) write(tx *sql.Tx) (string, error) {
 	}
 	// The last write: the folder has the new shape.
 	return said.String(), u.exec(tx, `UPDATE meta SET value = ? WHERE key = ?`, queue.Shape, queue.ShapeKey)
+}
+
+// plan reads the folder and says what becomes of each row, writing nothing. It
+// refuses what would let something do more than it could before.
+func (u *upgrade) plan(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := u.read(tx); err != nil {
+		return err
+	}
+	for i := range u.rows {
+		r := &u.rows[i]
+		if agents.IsCommand(r.id) {
+			if err := u.commandsBound(*r); err != nil {
+				return err
+			}
+			continue
+		}
+		if r.why, err = u.usedBy(tx, *r); err != nil {
+			return err
+		}
+		if r.why == "" {
+			continue
+		}
+		if err := u.pickName(r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// commandsBound refuses, without the person's word, when row r's key bounded
+// commands as their callers' keys do not: it has ended, or it or a key above it
+// holds lines, and that key is not above every key that can ask.
+func (u *upgrade) commandsBound(r row) error {
+	if u.accept {
+		return nil
+	}
+	var found []string
+	for _, k := range u.chain(r.key) {
+		if !k.ended && policy.Everything([]policy.Link{{Key: k.id, Spec: k.spec}}) || u.bindsEveryCaller(r.key, k.id) {
+			continue
+		}
+		what := "the key " + k.id + ", above it,"
+		if k.id == r.key {
+			what = "its key " + k.id
+		}
+		if k.ended {
+			found = append(found, what+" has ended, which stopped every command")
+		} else {
+			found = append(found, what+" holds the lines "+k.col)
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	return errors.New(r.id + " runs commands, and from 0.7.6 a command acts with the key of whoever asks for it. Here " + strings.Join(found, "; and ") +
+		". That would bind no command any more, so commands could do what they could not. Start the release you had, and put what you still want on the keys that ask, each agent's own too: " +
+		"forbid runCommand and runShell on the keys that may run no command, and forbid box on those whose commands must stay in the box. " +
+		"Stop agentbus, then run this again with " + acceptFlag + ". Nothing was changed")
+}
+
+// chain is key id and every key above it, from id up.
+func (u *upgrade) chain(id string) (out []key) {
+	for id != "" && !slices.ContainsFunc(out, func(k key) bool { return k.id == id }) {
+		k := u.key(id)
+		out = append(out, k)
+		id = k.by
+	}
+	return out
+}
+
+// bindsEveryCaller says key id is above, or is, every live key but the shell's
+// own: what it says then binds whoever asks for a command, as before.
+func (u *upgrade) bindsEveryCaller(shell, id string) bool {
+	for _, k := range u.keys {
+		if k.id == shell {
+			continue
+		}
+		up := u.chain(k.id)
+		live := !slices.ContainsFunc(up, func(k key) bool { return k.ended })
+		if live && !slices.ContainsFunc(up, func(k key) bool { return k.id == id }) {
+			return false
+		}
+	}
+	return true
+}
+
+// pickName gives r the name it is saved under: its harness's, or, where an agent
+// of the person's has that one, another, which every live key's lines must say
+// the same of. Lines name an agent by its name alone.
+func (u *upgrade) pickName(r *row) error {
+	r.name = r.id
+	if u.names[r.id] {
+		for r.name = r.id + " (general)"; u.names[r.name]; r.name += "+" {
+		}
+		was, now := policy.Named(policy.Agent, r.id), policy.Named(policy.Agent, r.name)
+		for _, k := range u.keys {
+			if k.ended || k.spec == nil {
+				continue
+			}
+			if lines := k.spec.Telling(was, now); len(lines) > 0 {
+				return fmt.Errorf("you have an agent called %s, %s, and so does the tool itself, which would have to be called %q now. The key %s holds the line %q, which would not say the same of both names. Start the release you had again, rename your agent or change that line, stop agentbus, then run this again. Nothing was changed",
+					r.id, r.why, r.name, k.id, lines[0])
+			}
+		}
+	}
+	u.names[r.name] = true
+	return nil
 }
 
 func (u *upgrade) read(tx *sql.Tx) error {
@@ -252,7 +362,7 @@ func (u *upgrade) read(tx *sql.Tx) error {
 		}
 		switch state {
 		case builtIn:
-			u.rows = append(u.rows, row{id, key})
+			u.rows = append(u.rows, row{id: id, key: key})
 		case agentrow.Saved:
 			var f struct{ Name string }
 			if json.Unmarshal([]byte(data.String), &f) != nil {
@@ -338,19 +448,13 @@ func (u *upgrade) usedBy(tx *sql.Tx, r row) (string, error) {
 // save makes row r a saved agent, on its id and its key: how a turn that named
 // the harness by itself ran, as an agent's fields. The record is owed a
 // settings.changed of it, as of any new agent.
-func (u *upgrade) save(tx *sql.Tx, r row, why string, said *strings.Builder) error {
-	name := r.id
-	if u.names[name] {
+func (u *upgrade) save(tx *sql.Tx, r row, said *strings.Builder) error {
+	name := r.name
+	if name != r.id {
 		// The person's agent of that name is left as it is. This one keeps its
 		// id, which a turn that names it reaches first, as before.
-		if line := u.lineOn(name); line != "" {
-			return fmt.Errorf("you have an agent called %s, %s, and so does the tool itself: %s would hold for only one of them. Start the release you had again, rename your agent or change that line, stop agentbus, then run this again", name, why, line)
-		}
-		for name = r.id + " (general)"; u.names[name]; name += "+" {
-		}
 		fmt.Fprintf(said, "You have an agent called %s, which is left as it is.\n", r.id)
 	}
-	u.names[name] = true
 	data, err := json.Marshal(agents.Agent{ID: ids.AgentID(r.id), Name: name, Owner: event.Owner{Kind: event.OwnerPerson, ID: u.owner},
 		Harness: r.id, Access: agents.Subscription, Box: policy.BoxAsker, Home: agents.HomePerson, Created: u.now, Updated: u.now})
 	if err != nil {
@@ -368,7 +472,7 @@ func (u *upgrade) save(tx *sql.Tx, r row, why string, said *strings.Builder) err
 		r.id, name, queue.KindTurn, r.id); err != nil {
 		return err
 	}
-	fmt.Fprintf(said, "%s is a saved agent now, called %s, with the key it had (%s): %s. It runs as before.\n", r.id, name, r.key, why)
+	fmt.Fprintf(said, "%s is a saved agent now, called %s, with the key it had (%s): %s. It runs as before.\n", r.id, name, r.key, r.why)
 	if u.key(r.key).ended {
 		fmt.Fprintf(said, "  Its key had ended, so it takes no turn, as before. To use it again, remove the agent and add the package %s.\n", r.id)
 	}
@@ -393,9 +497,9 @@ func (u *upgrade) end(tx *sql.Tx, r row, said *strings.Builder) error {
 	fmt.Fprintf(said, "%s runs commands, and is no agent. A command acts with the key of whoever asks for it now, and runs as before. Its own key (%s) has ended.\n", r.id, r.key)
 	switch {
 	case k.ended:
-		fmt.Fprintf(said, "  That key had ended before, which stopped every command. Commands run again. To stop them, forbid runCommand and runShell on the keys that may not.\n")
+		fmt.Fprintf(said, "  That key had ended before, which stopped every command. Commands run now where the key of whoever asks allows it.\n")
 	case k.spec == nil || k.spec.Allow != nil || len(k.spec.Forbid) > 0:
-		fmt.Fprintf(said, "  That key held lines of its own, which bind no command now: %s. Put what you still want on the keys of those who ask.\n", k.col)
+		fmt.Fprintf(said, "  That key held lines of its own, which bind no command now: %s.\n", k.col)
 	}
 	if line := u.lineOn(r.id); line != "" {
 		fmt.Fprintf(said, "  Lines that name Agent::%s, such as %s, match no agent now. runCommand and runShell are what decide a command.\n", r.id, line)
@@ -405,7 +509,9 @@ func (u *upgrade) end(tx *sql.Tx, r row, said *strings.Builder) error {
 
 // commands gives each command that waits its caller's key and box, as one asked
 // for now gets them (queue.CommandOf). One whose caller cannot be told keeps the
-// key it had, which ends here, so it is cancelled when a runner would take it.
+// key it had, which ends here, so it is cancelled when a runner would take it; and
+// so does one that key would not have started, since it had ended, or allows no
+// turn with no box.
 func (u *upgrade) commands(tx *sql.Tx, said *strings.Builder) error {
 	type waits struct {
 		id, team string
@@ -433,6 +539,10 @@ func (u *upgrade) commands(tx *sql.Tx, said *strings.Builder) error {
 	}
 	n := 0
 	for _, w := range all {
+		if why := u.wouldNotStart(w.spec); why != "" {
+			fmt.Fprintf(said, "The command that waits in job %s will not run: %s.\n", w.id, why)
+			continue
+		}
 		as, err := queue.CommandOf(tx, w.team, w.spec, w.links)
 		if errors.Is(err, queue.ErrNoAgentKey) || errors.Is(err, sql.ErrNoRows) {
 			fmt.Fprintf(said, "The command that waits in job %s has no caller whose key it could act with, so it will not run.\n", w.id)
@@ -450,4 +560,23 @@ func (u *upgrade) commands(tx *sql.Tx, said *strings.Builder) error {
 		fmt.Fprintf(said, "%d commands that wait run with their caller's key.\n", n)
 	}
 	return nil
+}
+
+// wouldNotStart is why the older release would not have started the command sp,
+// by the key it was to act with, or "".
+func (u *upgrade) wouldNotStart(sp queue.Spec) string {
+	var chain []policy.Link
+	for _, k := range u.chain(sp.AgentKey) {
+		if k.ended {
+			return "its key " + sp.AgentKey + " had ended"
+		}
+		chain = append(chain, policy.Link{Key: k.id, Spec: k.spec})
+	}
+	slices.Reverse(chain)
+	if queue.NoBox(queue.KindTurn, sp) {
+		if d := policy.Decide(chain, policy.BoxAsk()); !d.Allow {
+			return "it was asked for with no box, which its key did not allow: " + d.Rule
+		}
+	}
+	return ""
 }
