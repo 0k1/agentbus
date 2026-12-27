@@ -34,13 +34,13 @@ import (
 )
 
 // defaultApps are the apps AgentBus ships, expressed as data like any custom
-// app (his call, 2026-11-19: core holds no app-specific code). ask_agent is no
-// longer one: it is a tool package (packagetool.go). A person may remove or
+// app (his call, 2026-11-19: core holds no app-specific code). ask_agent and
+// run_command are none: they are tool packages (packagetool.go). A person may remove or
 // replace any, as any
 // default. They are built in code, but checkApp validates them at New so an
 // edit to a route they step through cannot leave a default app unservable.
 func defaultApps() []toolreg.Tool {
-	return []toolreg.Tool{startAgentApp(), reviewTurnApp(), runCommandApp(), updateFilesApp()}
+	return []toolreg.Tool{startAgentApp(), reviewTurnApp(), updateFilesApp()}
 }
 
 // startAgentApp is start_agent: start an agent in a fresh copy of the
@@ -103,59 +103,6 @@ func startAgentApp() toolreg.Tool {
 			},
 			Outputs: map[string]string{"turn": "$steps.start.outputs.turn", "session": "$steps.start.outputs.session", "workspace": "$steps.session.outputs.workspace",
 				"message": "$steps.start.outputs.message", "state": "$steps.start.outputs.state"},
-		}},
-	}
-}
-
-// runCommandApp is run_command: hand a long shell command to AgentBus, so the
-// turn ends when it answers and the command's end comes back as a new turn.
-// It is ask_agent with the agent fixed to shell (harness/shell.go), in a
-// workspace made from the asking turn's copy as it is at the call
-// (plans/DESIGN_one_writer.md section 2): the asker's copy keeps one writer.
-// Three steps over the public API, as data: the workspace (its checkpoint taken
-// inside this call), a session in it whose agent is shell (a command session), which reports each of its turns' ends to
-// the asker because the asker's turn opened it (reportToOpener, on.go), then
-// the shell turn, which POST /api/v0/turns holds to what the asking turn may
-// do. Its reply is the command's id (the shell turn's) and its
-// state, as before.
-func runCommandApp() toolreg.Tool {
-	return toolreg.Tool{
-		Name: "run_command",
-		Description: "Hand a long shell command (such as a 10 to 15 minute make gate) to AgentBus, so your turn can end while it runs. " +
-			"Nothing runs hidden in the background. A long-lived process, such as a server, belongs in your turn or in a run_command. " +
-			"It lives as long as that turn, shows in Waiting on with Stop, and is stopped when the turn ends. AgentBus stops the processes the turn started, detached ones too, as best it can: a process that clears its own environment can slip past. " +
-			"So do not use a background shell command or nohup: it is stopped when your turn ends. " +
-			"It runs on a copy of your workspace's files as they are when you call (in a direct workspace, in the folder itself), on the runner that holds it; what it writes stays in that copy. " +
-			"In a session with no folder it runs in the session's scratch once your turn has ended, on the files as they are then, and the session's next turn waits for it. " +
-			"When your turn runs in the box, so does the command. " +
-			"It never gets more than your turn may do, so it is refused, saying why, when your turn runs read-only or your harness runs your commands in its own sandbox (codex with no box). " +
-			"The reply names the command at once; when it ends, its exit code and the end of its output come back to your session as a later turn: end your turn, and do not wait or poll for it. " +
-			"Stop it with call_api POST /api/v0/turns/{id}/stop. It does not give the command your turn's token.",
-		Inputs: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"command":         map[string]any{"type": "string", "description": "The shell command line, run by /bin/sh -c in your workspace's folder, such as make gate."},
-				"timeout_minutes": turnMinutesInput("Optional. The most minutes it may run, 1 to 240; past it the command is stopped. Absent: 30."),
-			},
-			"required":             []any{"command"},
-			"additionalProperties": false,
-		},
-		Where: toolreg.WhereControl,
-		Run: toolreg.Run{Kind: toolreg.RunApp, App: &toolreg.App{
-			Steps: []toolreg.Step{
-				// from with no checkpoint: the asking turn's own copy, recorded now.
-				{StepID: "workspace", OperationID: "createWorkspace",
-					RequestBody: map[string]any{"from": map[string]any{}},
-					Outputs:     map[string]string{"workspace": "$response.body#/workspace"}},
-				{StepID: "session", OperationID: "createSession",
-					RequestBody: map[string]any{"workspace": "$steps.workspace.outputs.workspace", "agent": "shell"},
-					Outputs:     map[string]string{"session": "$response.body#/session"}},
-				{StepID: "start", OperationID: "startTurn",
-					RequestBody: map[string]any{"session": "$steps.session.outputs.session", "agent": "shell",
-						"prompt": "$inputs.command", "timeout_minutes": "$inputs.timeout_minutes"},
-					Outputs: map[string]string{"command": "$response.body#/turn", "state": "$response.body#/state"}},
-			},
-			Outputs: map[string]string{"command": "$steps.start.outputs.command", "state": "$steps.start.outputs.state"},
 		}},
 	}
 }

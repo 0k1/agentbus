@@ -433,8 +433,8 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 	pf.Changed(prevTurn.Turn, cs, "cp1")
 	appliedByWS[wsPreview] = pf.State()
 
-	// Start an isolated running turn under child so AskCheckpoint and AskUpdate
-	// reach their in-tx live(tx) check while the turn is running.
+	// Start an isolated running turn under child so AskUpdate reaches its in-tx
+	// live(tx) check while the turn is running.
 	turnJob, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: ref, Machine: machine, Prompt: "run", Isolate: true}, Links{KeyID: child.ID, KeyName: child.Name})
 	if err != nil {
 		t.Fatal(err)
@@ -574,9 +574,6 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 	}
 	// The turn that runs under the revoked key finishes, so its own calls
 	// keep working, and it asks for work with its agent's key.
-	if _, err := q.AskCheckpoint(DefaultTeam, turnJob.Turn); err != nil {
-		t.Errorf("the running turn's AskCheckpoint: %v, want taken", err)
-	}
 	if err := q.AskUpdate(DefaultTeam, turnJob.Turn); err != nil {
 		t.Errorf("the running turn's AskUpdate: %v, want taken", err)
 	}

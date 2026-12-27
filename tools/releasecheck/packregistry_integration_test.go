@@ -40,6 +40,20 @@ exec '%s' "$@"
 	github := string(repoFile(t, "packages/testdata/registry/integrations/github.yaml"))
 	agent := string(repoFile(t, "packages/testdata/registry/agents/test_plain.yaml"))
 	tool := string(repoFile(t, "packages/dist/tools/ask_agent.yaml"))
+	automation := `package: morning_read
+kind: automation
+version: 1
+title: Morning read
+description: Asks the Scout what happened.
+on:
+  call: {}
+needs:
+  agents: [Scout]
+steps:
+  - id: read
+    uses: ask_agent
+    with: {agent: Scout, prompt: "What happened?"}
+`
 	named := func(name string) string {
 		return strings.Replace(agent, `"package": "test_plain"`, `"package": "`+name+`"`, 1)
 	}
@@ -47,6 +61,7 @@ exec '%s' "$@"
 		gh       = "integrations/github.yaml"
 		reviewer = "agents/reviewer.yaml"
 		ask      = "tools/ask_agent.yaml"
+		morning  = "automations/morning_read.yaml"
 	)
 
 	for _, c := range []struct {
@@ -73,6 +88,12 @@ exec '%s' "$@"
 		{name: "a list that names nothing", list: "# none\n", want: "tools/release-packages.txt names no package"},
 		{name: "a list line of no kind", list: "integrations github\n", want: "'integrations github' is not a kind and a name"},
 		{name: "a list with no last newline", list: "agent absent", want: "must hold: agent absent ("},
+		{name: "an automation is packed", change: map[string]string{morning: automation}},
+		{name: "an automation of your own registry", change: map[string]string{morning: automation}, from: true},
+		{name: "an automation that uses no tool", change: map[string]string{morning: strings.Replace(automation, "uses: ask_agent", "uses: ask_nobody", 1)},
+			want: "automations/morning_read.yaml: steps[0].uses"},
+		{name: "an automation the release names", list: "automation morning_read", want: "must hold: automation morning_read ("},
+		{name: "dist has a changed automation", change: map[string]string{morning: automation}, check: morning, want: "packages/dist is not the registry at v9.9.9"},
 		{name: "a registry of your own", change: map[string]string{gh: ""}, from: true},
 		{name: "no tool every install serves", change: map[string]string{ask: ""},
 			want: "the registry has no tools/ask_agent.yaml, which every install serves"},
@@ -104,6 +125,9 @@ exec '%s' "$@"
 				"agents/builder.yaml": named("builder"), "agents/designer.yaml": named("designer")}
 			for _, general := range []string{"agy", "claude", "codex", "opencode"} {
 				files["agents/"+general+".yaml"] = named(general)
+			}
+			for _, name := range []string{"run_automation", "run_command"} {
+				files["tools/"+name+".yaml"] = string(repoFile(t, "packages/dist/tools/"+name+".yaml"))
 			}
 			for f, text := range c.change {
 				files[f] = text

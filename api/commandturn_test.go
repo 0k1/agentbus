@@ -1,9 +1,18 @@
 package api
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/packages"
+	"github.com/staysup/agentbus/queue"
 )
 
 // A harness's name with no agent is refused, and the refusal names the package
@@ -68,7 +77,133 @@ func TestAShellIsNoAgent(t *testing.T) {
 	if _, raw := with(t, e, token, "GET", "/api/v0/agents", ""); strings.Contains(raw, "shell") {
 		t.Errorf("the agents list it: %s", raw)
 	}
-	if code, raw := with(t, e, token, "POST", "/api/v0/turns", `{"agent":"shell","prompt":"ls"}`); code != http.StatusAccepted {
+	if code, raw := with(t, e, token, "POST", "/api/v0/turns", `{"command":"ls"}`); code != http.StatusAccepted {
 		t.Errorf("a command: %d %s", code, raw)
+	}
+}
+
+// commandCaller is a turn that works in place (copy, direct or scratch) on a new
+// agent whose key has policy, with its start on the record saying limit of its
+// commands ("" for none). It answers the turn's job; its token is tok_<turn>.
+func commandCaller(t *testing.T, e *env, place, policy, limit string) queue.Job {
+	t.Helper()
+	mode := place
+	if place == "scratch" {
+		mode = "copy"
+	}
+	ag := saveAgentBody(t, e, `{"name":"`+fmt.Sprint(place, len(limit), len(policy))+`","harness":"claude","access":"subscription","mode":"`+mode+`"`+policy+`}`)
+	var turn string
+	if place == "scratch" {
+		code, _, raw := postTurnBody(t, e, `{"agent":"`+string(ag)+`","prompt":"hi"}`)
+		turn = startedOf(t, code, raw).Turn
+	} else {
+		turn = startTurnOf(t, e, e.newSession(t, t.TempDir(), place == "copy"), ag)
+	}
+	j := turnJob(t, e, turn)
+	if _, _, err := e.store.Append(event.Event{ID: "ts_" + turn, Kind: event.TurnStarted, Session: j.Session, Turn: turn, Time: time.Now().UTC(),
+		CommandsRun: limit == "", CommandLimit: limit}); err != nil {
+		t.Fatal(err)
+	}
+	return j
+}
+
+// A command is one call with no agent. From a turn it runs where that turn works:
+// a new session in the same workspace, or the same scratch, with no workspace
+// made, behind the turn that asked, on that turn's key. The same key sent twice
+// makes one, and its end is watched for the asking session.
+func TestACommandRunsWhereItsCallerWorks(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	withAgents(t, e)
+	jobTurnTokens(e)
+	for _, place := range []string{"copy", "direct", "scratch"} {
+		asker := commandCaller(t, e, place, "", "")
+		tok, before := "tok_"+asker.Turn, leftNow(t, e)
+		const body = `{"command":"make gate","idempotency_key":"k-1"}`
+		code, raw := callAs(t, e, tok, "POST", "/api/v0/turns", body)
+		st := startedOf(t, code, raw)
+		if st.State != queue.TurnSubmitted || st.Ahead != 1 {
+			t.Errorf("%s: %s, want it to wait for the one turn that asked", place, raw)
+		}
+		code, raw = callAs(t, e, tok, "POST", "/api/v0/turns", body)
+		if again := startedOf(t, code, raw); again.Turn != st.Turn || !again.Existing {
+			t.Errorf("%s: sent again: %s, want turn %s", place, raw, st.Turn)
+		}
+		if code, raw := callAs(t, e, tok, "POST", "/api/v0/turns", strings.Replace(body, "gate", "test", 1)); code != http.StatusConflict {
+			t.Errorf("%s: the key with another line: %d %s", place, code, raw)
+		}
+		if now := leftNow(t, e); now != (left{before.sessions + 1, before.workspaces, before.ons + 1}) {
+			t.Errorf("%s: left %+v, was %+v: want one session, no workspace and one on more", place, now, before)
+		}
+		j := turnJob(t, e, st.Turn)
+		if s := j.Spec; s.Workspace != asker.Spec.Workspace || s.Scratch != asker.Spec.Scratch || s.Isolate != asker.Spec.Isolate || s.Fork != nil ||
+			s.Harness != harness.Shell || s.AgentID != "" || s.Prompt != "make gate" || s.AgentKey == "" || s.AgentKey != asker.Spec.AgentKey || s.TimeLimit != DefaultCommandMinutes*60 {
+			t.Errorf("%s: the job %+v\nits asker's %+v", place, s, asker.Spec)
+		}
+		if j.Session == asker.Session || j.Links.Chain == nil || j.Links.Chain.By != asker.Turn {
+			t.Errorf("%s: session %s, links %+v", place, j.Session, j.Links)
+		}
+		if code, raw := callAs(t, e, tok, "POST", "/api/v0/turns", `{"session":"`+asker.Session+`","command":"ls"}`); code != http.StatusConflict || !strings.Contains(raw, shellNotFirst) {
+			t.Errorf("%s: in its own session: %d %s", place, code, raw)
+		}
+	}
+}
+
+// What refused a command still does, and leaves nothing: a key's line, and a turn
+// that may do less than the command would. A person's is a turn of the session
+// they name.
+func TestACommandRefused(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	withAgents(t, e)
+	jobTurnTokens(e)
+	const line = `{"command":"ls","idempotency_key":"k"}`
+	held := commandCaller(t, e, "copy", `,"policy":{"forbid":[{"action":"runCommand"}]}`, "")
+	narrow := commandCaller(t, e, "direct", "", "your turn runs read-only")
+	for name, c := range map[string]struct {
+		who, body string
+		code      int
+		want      string
+	}{
+		"a line of the key":    {"tok_" + held.Turn, line, http.StatusForbidden, "runCommand"},
+		"a turn that reads":    {"tok_" + narrow.Turn, line, http.StatusForbidden, commandBeyondTurn + "your turn runs read-only"},
+		"with a prompt":        {token, `{"command":"ls","prompt":"hi"}`, http.StatusBadRequest, commandAlone},
+		"with an agent":        {token, `{"command":"ls","agent":"claude"}`, http.StatusBadRequest, commandAlone},
+		"with a model":         {token, `{"command":"ls","model":"haiku"}`, http.StatusBadRequest, commandAlone},
+		"with a folder":        {token, `{"command":"ls","folder":"held"}`, http.StatusBadRequest, commandNoFolder},
+		"empty":                {token, `{"command":" "}`, http.StatusBadRequest, commandBadLine},
+		"empty with an agent":  {token, `{"command":"","agent":"claude","prompt":"hi"}`, http.StatusBadRequest, commandAlone},
+		"a NUL byte":           {token, `{"command":"a\u0000b"}`, http.StatusBadRequest, commandBadLine},
+		"too long":             {token, `{"command":"` + strings.Repeat("x", MaxCommandLine+1) + `"}`, http.StatusBadRequest, commandBadLine},
+		"over the time limit":  {token, `{"command":"ls","timeout_minutes":241}`, http.StatusBadRequest, commandBadTimeout},
+		"in no session at all": {token, `{"command":"ls","session":""}`, http.StatusBadRequest, "session is required"},
+	} {
+		before := leftNow(t, e)
+		code, raw := callAs(t, e, c.who, "POST", "/api/v0/turns", c.body)
+		var said Error
+		if json.Unmarshal([]byte(raw), &said) != nil || code != c.code || !strings.Contains(said.Error+said.Rule, c.want) {
+			t.Errorf("%s: %d %s, want %d %q", name, code, raw, c.code, c.want)
+		}
+		if now := leftNow(t, e); now != before {
+			t.Errorf("%s: left %+v, was %+v", name, now, before)
+		}
+	}
+	code, raw := callAs(t, e, token, "POST", "/api/v0/turns", `{"session":"`+held.Session+`","command":"ls"}`)
+	st := startedOf(t, code, raw)
+	if j := turnJob(t, e, st.Turn); st.Session != held.Session || j.Spec.Harness != harness.Shell || j.Spec.Workspace != held.Spec.Workspace {
+		t.Errorf("the person's: %s, job %+v", raw, j.Spec)
+	}
+	if ag, _, err := e.store.SessionAgent(ids.SessionID(held.Session)); err != nil || ag == harness.Shell {
+		t.Errorf("the person's line made the session's agent %q (%v)", ag, err)
+	}
+}
+
+// What the tool's text says of the time limit is the route's.
+func TestRunCommandsTextIsTheRoutes(t *testing.T) {
+	t.Parallel()
+	p, _ := builtIns(t).Get(packages.KindTool, "run_command")
+	in := p.Inputs.Properties["timeout_minutes"]
+	if *in.Maximum != MaxCommandMinutes || *in.Minimum != 1 || !strings.Contains(in.Description, "Absent: 30.") || DefaultCommandMinutes != 30 {
+		t.Errorf("run_command's limit: %+v", in)
 	}
 }

@@ -377,6 +377,9 @@ func turnFingerprint(b TurnRequest) string {
 	if b.Report != "" {
 		parts = append(parts, "report="+strconv.Quote(b.Report))
 	}
+	if b.Command != "" {
+		parts = append(parts, "command="+strconv.Quote(b.Command))
+	}
 	return requestHash(parts...)
 }
 

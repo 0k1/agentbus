@@ -131,8 +131,9 @@ func TestXProcACommandTakesItsTurnsBox(t *testing.T) {
 			out := filepath.Join(t.TempDir(), "mcp-out")
 			args, _ := json.Marshal(map[string]any{"name": c.tool, "arguments": c.args})
 			x := startServerEnv(t, nil, "claude")
-			x.setAgentEnv("ABTEST_FAKE_MCP_PROMPT=run it", "ABTEST_FAKE_MCP="+string(args), "ABTEST_FAKE_MCP_OUT="+out)
-			folder := realTemp(t)
+			log := filepath.Join(t.TempDir(), "walls.jsonl")
+			x.setAgentEnv("ABTEST_FAKE_MCP_PROMPT=run it", "ABTEST_FAKE_MCP="+string(args), "ABTEST_FAKE_MCP_OUT="+out, "ABTEST_FAKE_WALL_LOG="+log)
+			folder, outside := realTemp(t), realTemp(t)
 			x.addRunner("far", folder)
 			session, _ := sessionIn(t, x, x.folders()[0], "direct")
 			st := startAs(t, x, x.tok, session, boxAgent(t, x, "Lead", box), "run it")
@@ -155,6 +156,28 @@ func TestXProcACommandTakesItsTurnsBox(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(folder, "by-command.txt")); err != nil {
 				t.Errorf("the command did not run in the folder: %v", err)
+			}
+			// What each wall lets its turn write: the folder, and nothing beside
+			// it. The turn's is the first, its command's the second.
+			walls := wallLines(t, log)
+			if want == "direct" {
+				if len(walls) != 0 {
+					t.Errorf("%d walls round a turn and a command with none", len(walls))
+				}
+				return
+			}
+			if len(walls) < 2 {
+				t.Fatalf("%d walls, want one round the turn and one round its command", len(walls))
+			}
+			for i, w := range walls[:2] {
+				may := func(p string) bool {
+					return slices.ContainsFunc(w.Settings.Filesystem.AllowWrite, func(d string) bool {
+						return p == d || strings.HasPrefix(p, strings.TrimSuffix(d, "/")+"/")
+					})
+				}
+				if !may(folder) || may(outside) {
+					t.Errorf("wall %d may write its folder: %v, and one beside it: %v", i, may(folder), may(outside))
+				}
 			}
 		})
 	}

@@ -7,10 +7,14 @@ package api
 //     a turn of that session, in its workspace, queued behind its earlier
 //     turns like any turn, so it sees the agent's edits and what it writes is
 //     the session's work to review and apply. The session's box holds it too.
-//   - An agent's turn: run_command asks for one in a workspace made from the
-//     asking turn's copy (apps.go, workspacefork.go). It is held to its asking
-//     turn here, before anything is queued: it starts a session of its own,
-//     and it never gets more than that turn may do.
+//   - An agent's turn, by the tool run_command: it runs in a new session where
+//     the asking turn works, on the same files. The workspace's one line
+//     (queue.laneTake) is what orders it there: it starts once the asking turn
+//     has ended, never beside another command, and a turn passes it
+//     (queue.Passes). It is held to its asking turn here, before anything is
+//     queued: it never gets more than that turn may do.
+//
+// Both send command (TurnRequest.Command) in place of agent and prompt.
 //
 // Who may ask for one is its key's to say: runShell for the person's line,
 // runCommand for an agent's (turnpolicy.go). No rule reads the line itself.
@@ -19,6 +23,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -49,7 +54,35 @@ func refuseLimit(w http.ResponseWriter, limit string) {
 
 // shellNotFirst refuses an agent's shell turn in a session that already has
 // turns.
-const shellNotFirst = "an agent's turn runs agent shell only in a new session: this session already has turns. Call run_command, which makes one in a copy of your workspace"
+const shellNotFirst = "a command of an agent's turn runs in a session of its own, and this session already has turns: leave session out, and it runs where your turn works"
+
+// commandAlone refuses a command sent with what names an agent's work.
+const commandAlone = "send command, or agent and prompt, not both: a command names no agent and no model"
+
+// commandNoFolder refuses a command that names a folder: it runs where its
+// caller works, and a session opened on a folder may get a copy of it.
+const commandNoFolder = "a command runs where its caller works, so it names no folder: send session to run it in that session's"
+
+// badCommandLine says line is none a shell turn runs.
+func badCommandLine(line string) bool {
+	return strings.TrimSpace(line) == "" || len(line) > MaxCommandLine || strings.ContainsRune(line, 0)
+}
+
+// readCommand makes b, which sent command, the turn it stands for: one of the
+// harness with no model, whose prompt is the line. It says why it cannot.
+func (b *TurnRequest) readCommand() string {
+	if b.Agent != "" || b.Prompt != "" || b.Model != "" {
+		return commandAlone
+	}
+	if b.Folder != "" || b.FolderRef != "" || b.On != "" {
+		return commandNoFolder
+	}
+	if badCommandLine(b.Command) {
+		return commandBadLine
+	}
+	b.Agent, b.Prompt = harness.Shell, b.Command
+	return ""
+}
 
 // sessionHasTurns says the session has a turn, queued, running or ended, in
 // the queue or in the record.
@@ -65,7 +98,7 @@ func (a *API) sessionHasTurns(session string) (bool, error) {
 // shellTurn checks a no-model turn's prompt, its caller and its time limit,
 // and answers the limit in seconds, or false once it has answered why not.
 func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest, key queue.Asked) (int64, bool) {
-	if strings.TrimSpace(body.Prompt) == "" || len(body.Prompt) > MaxCommandLine || strings.ContainsRune(body.Prompt, 0) {
+	if badCommandLine(body.Prompt) {
 		writeError(w, http.StatusBadRequest, commandBadLine)
 		return 0, false
 	}
@@ -86,11 +119,8 @@ func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest, key
 		writeError(w, http.StatusForbidden, commandNoStart)
 		return 0, false
 	}
-	// An agent's shell turn starts a session of its own, in a fork of its
-	// copy, so it never writes the copy its asking turn is still writing (one
-	// writer per copy). Earlier its engine was also handed the session's
-	// conversation (review P1, 2026-11-28); a turn with no model now takes
-	// none (run: ByNone).
+	// An agent's shell turn starts a session of its own, so its end is
+	// delivered to the asking session as any asked work's is (reportToOpener).
 	// A retry (its key already made a turn) is not a second turn: the queue
 	// answers it with the first, or 409 when its fields differ (review P2,
 	// 2026-11-28: checked first, a retry was refused by the turn it had made).

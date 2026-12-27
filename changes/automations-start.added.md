@@ -14,6 +14,7 @@
 - **Automations: a step may run another automation.** The step ends when that
   run does, with its outputs, and a stop reaches it.
 - **Agents find and run automations.** `GET /api/v0/automations?q=` lists those
-  your key may run, and the tool package `run_automation` runs one.
+  your key may run, and the tool `run_automation`, there on
+  every install, runs one.
 - **A step that failed by itself says so in a run stopped after it**, with its
   reason.

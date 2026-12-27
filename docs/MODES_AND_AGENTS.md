@@ -42,8 +42,8 @@ folder itself.
 
 An agent can start from a package: a ready-made agent with a name, a role and a mode.
 `claude`, `codex`, `agy` and `opencode` are general ones, with no role. A tool's name alone runs
-nothing: add its package first, or save an agent of your own. `shell` is no agent. It runs a command
-line, and is there on every install.
+nothing: add its package first, or save an agent of your own. A command is no agent: it is a
+turn with no model (`command` on `POST /api/v0/turns`), there on every install.
 `GET /api/v0/packages?kind=agent` lists them, and
 `POST /api/v0/agents {"from": {"package": "reviewer"}, "with": {"harness": "codex"}}` makes one.
 Fields you send win over the package's. The package grants nothing: only who may make an agent
@@ -214,7 +214,7 @@ guide says what each one means.
 | | Claude Code | Codex | OpenCode | Antigravity (agy) | Shell |
 |---|---|---|---|---|---|
 | Access | its own login (Claude subscription), or an Anthropic API key | its own login (ChatGPT), or an OpenAI API key | OpenRouter or xAI key (its own login: not yet) | its own login (Google), or a Gemini API key | none: it runs no model |
-| The box: AgentBus's wall around the whole turn | yes, checked live | yes, checked live | yes, checked live | yes, checked live on its own login | yes: run_command's in a copy made from the asker's, a "!" line in the session's own copy |
+| The box: AgentBus's wall around the whole turn | yes, checked live | yes, checked live | yes, checked live | yes, checked live on its own login | yes, in a copy: a command runs in the session's own copy, an agent's and a "!" line alike |
 | Every model call recorded | yes | yes | yes | yes | no model calls |
 | AgentBus builds each turn's history (own replay) | yes | yes | yes | no: the vendor's own resume | not needed |
 | A note reaches a running turn | yes | yes | yes | at the next turn's start | no |
@@ -370,7 +370,7 @@ An assistant outside uses the same key with the tool server, `POST /api/v0/mcp`
 (MCP over HTTP), and the header `Authorization: Bearer <key>`. It lists
 `read_api`, which makes one GET and is marked read-only, `call_api`, which makes
 any call, and the tools of the integrations the key may use, except those that
-run on a runner. `ask_agent`, `run_command` and the like are for turns only.
+run on a runner. `ask_agent`, `run_command`, `run_automation` and the like are for turns only.
 
 ## Following up with an agent
 

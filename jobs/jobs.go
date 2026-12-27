@@ -1256,9 +1256,6 @@ type AttemptCall struct {
 	// that sends none (before 13) is given no message's note: it would
 	// neither claim it nor name its sender.
 	Protocol int `json:"protocol,omitempty"`
-	// Checkpoints, on a heartbeat: the runner's answers to the checkpoints
-	// asked of the attempt's turn (AttemptBeat.Checkpoints).
-	Checkpoints []queue.CheckpointTaken `json:"checkpoints,omitempty"`
 }
 
 // AttemptStarted is the answer to start.
@@ -1452,10 +1449,6 @@ type AttemptBeat struct {
 	// (queue/turnupdate.go), nil when it made none. The runner merges at the
 	// turn's next main-thread model call.
 	Update *queue.UpdateAsk `json:"update,omitempty"`
-	// Checkpoints are the checkpoints asked of the turn's copy not answered
-	// yet (queue/checkpoints.go). The runner records each now, and answers
-	// on its next heartbeat, which it sends at once.
-	Checkpoints []queue.CheckpointAsk `json:"checkpoints,omitempty"`
 	// LocalCalls are the turn's calls of a server on the runner's own machine
 	// that wait for their answer, by id, each until it has ended (localcall.go).
 	// The runner reads each, makes it once, and posts the answer; one it makes
@@ -1474,16 +1467,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, rn queue.Runn
 		s.queueError(w, err)
 		return
 	}
-	if err := s.cfg.Queue.CheckpointsTaken(rn.ID, r.PathValue("id"), b.Number, b.Checkpoints); err != nil {
-		s.queueError(w, err)
-		return
-	}
 	notes, err := s.cfg.Queue.AttemptNotes(rn.ID, r.PathValue("id"), b.Number, b.Protocol >= 13)
-	if err != nil {
-		s.queueError(w, err)
-		return
-	}
-	asks, err := s.cfg.Queue.AttemptCheckpoints(rn.ID, r.PathValue("id"), b.Number)
 	if err != nil {
 		s.queueError(w, err)
 		return
@@ -1493,7 +1477,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, rn queue.Runn
 		s.queueError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, AttemptBeat{LeaseUntil: until, Cancel: c, Notes: notes, Checkpoints: asks, Update: update,
+	writeJSON(w, http.StatusOK, AttemptBeat{LeaseUntil: until, Cancel: c, Notes: notes, Update: update,
 		LocalCalls: s.localWaiting(rn, r.PathValue("id"), b.Protocol)})
 }
 

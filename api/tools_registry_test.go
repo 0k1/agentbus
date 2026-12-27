@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/staysup/agentbus/packages"
+	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/toolreg"
 )
 
@@ -117,18 +119,19 @@ func TestPersistedFolderToolNotServed(t *testing.T) {
 	if _, ok := e.api.servedByName("read_file"); ok {
 		t.Error("a persisted read_file tool is still served after rebuild")
 	}
-	if got := len(listToolSummaries(t, e)); got != 7 {
-		t.Errorf("%d served tools, want 7 (the persisted folder tool must not show)", got)
+	if got := len(listToolSummaries(t, e)); got != 8 {
+		t.Errorf("%d served tools, want 8 (the persisted folder tool must not show)", got)
 	}
 }
 
 func TestDefaultRemovedAndReaddedBehavesTheSame(t *testing.T) {
 	t.Parallel()
 	e := mcpEnv(t)
-	// The built-in tools are ask_agent, a package, the four apps, start_agent,
-	// review_turn, run_command and update_files, and read_api and call_api.
-	if got := len(listToolSummaries(t, e)); got != 7 {
-		t.Fatalf("%d built-in tools, want 7", got)
+	// The built-in tools are three packages, ask_agent, run_automation and
+	// run_command, the three apps, start_agent, review_turn and update_files, and
+	// read_api and call_api.
+	if got := len(listToolSummaries(t, e)); got != 8 {
+		t.Fatalf("%d built-in tools, want 8", got)
 	}
 	before := toolEntry(t, e, mcpWriteTok, "ask_agent")
 	if before == nil {
@@ -163,6 +166,61 @@ func TestDefaultRemovedAndReaddedBehavesTheSame(t *testing.T) {
 	}
 	if _, afterCall := callText(t, e, mcpWriteTok, "ask_agent", `{"prompt":"x"}`); afterCall != beforeCall {
 		t.Errorf("call result changed: %q vs %q", beforeCall, afterCall)
+	}
+}
+
+// A fresh install serves a turn the three tool packages with nobody adding them,
+// and an API key none of them. A person who added one of them before it came with
+// every install, or removed it, keeps what they chose.
+func TestEveryInstallServesTheThreePackages(t *testing.T) {
+	t.Parallel()
+	three := []string{"ask_agent", "run_automation", "run_command"}
+	e := mcpEnv(t)
+	mine, theirs := toolNames(t, e, mcpWriteTok), toolNames(t, e, token)
+	for _, name := range three {
+		if !slices.Contains(mine, name) || slices.Contains(theirs, name) {
+			t.Errorf("%s: a turn's tools are %v, a key's %v", name, mine, theirs)
+		}
+		if def := getToolDef(t, e, name); def.From == nil || def.From.Package != name {
+			t.Errorf("%s is from no package: %+v", name, def)
+		}
+	}
+
+	p, _ := builtIns(t).Get(packages.KindTool, "run_automation")
+	own, bad := packageTool(routeIndex(), p)
+	if bad != nil {
+		t.Fatal(bad)
+	}
+	own.Description = "Mine."
+	reg, err := toolreg.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Add(own); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Remove("run_command"); err == nil {
+		t.Fatal("removed a tool nobody serves yet")
+	}
+	if _, err := New(Config{Store: e.store, Keys: keysOf(token), Port: e.port, Settings: settings.NewFiles(t.TempDir()), Packages: builtIns(t), Tools: reg}); err != nil {
+		t.Fatal(err)
+	}
+	served := func(name string) (n int, says string) {
+		for _, d := range reg.List() {
+			if d.Name == name {
+				n, says = n+1, d.Description
+			}
+		}
+		return n, says
+	}
+	if n, says := served("run_automation"); n != 1 || says != "Mine." {
+		t.Errorf("one added before: served %d times, says %q", n, says)
+	}
+	if err := reg.Remove("run_command"); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := served("run_command"); n != 0 {
+		t.Error("one that was removed is served")
 	}
 }
 

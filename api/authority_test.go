@@ -299,8 +299,7 @@ var agentRefusals = map[string]string{
 	`API.homeFiles: homeRefused`:                  limWhere,
 	`API.startMachineAction: agentPathRefused`:    limWhere, // a machine acts only for a reach of the whole machine
 	`API.foldersOf: agentNoWorkspace`:             limWhere,
-	`API.workspaceAuthority: fromOutsideReach`:    limWhere,   // an asked workspace made from a copy it may not read
-	`API.createForkWorkspace: fromNowTurns`:       limNoAgent, // the main token has no turn whose copy to record
+	`API.workspaceAuthority: fromOutsideReach`:    limWhere, // an asked workspace made from a copy it may not read
 	// A shell turn (run_command): what POST /api/v0/commands held a command to.
 	`API.shellTurn: commandLimitUnknown`: limWhere,
 	`API.shellTurn: commandNoStart`:      limWhere,

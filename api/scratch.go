@@ -20,10 +20,6 @@ import (
 const turnUnboxedRefused = "a turn that works in a copy cannot ask an agent that runs with no box (box: none) to work in a session with no folder: " +
 	"with no box it could write past the copy. Ask an agent that runs in the box, or ask the person"
 
-// NoWorkspace answers a turn of a session with no folder that asks for a copy of
-// its own work: there is none to take, and nothing was made.
-type NoWorkspace struct{}
-
 // scratchPlace is where a session with no folder works, as a workspace the
 // checks of a session's place read: its id is the owner's, the session whose
 // scratch it is, and its mode is copy's, since its turns put work only in their

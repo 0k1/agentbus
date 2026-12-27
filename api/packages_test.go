@@ -63,12 +63,12 @@ func TestPackagesListAndRead(t *testing.T) {
 	e := newJobsEnv(t)
 	withPackages(t, e)
 	var list PackageList
-	if code := readJSON(t, e, "/api/v0/packages", &list); code != 200 || len(list.Packages) != 4 || list.Packages[2].Kind != "integration" {
+	if code := readJSON(t, e, "/api/v0/packages", &list); code != 200 || len(list.Packages) != 5 || list.Packages[2].Kind != "integration" {
 		t.Fatalf("list: %d %+v", code, list)
 	}
 	lead := list.Packages[0]
 	if lead.Package != "test_lead" || lead.Kind != "agent" || lead.Summary != "Leads a test team." || lead.Version != 3 ||
-		lead.Source != "builtin" || lead.Title != "Test lead" || len(lead.Uses) != 1 || lead.Uses[0] != "program/start_agent" {
+		lead.Source != "builtin" || lead.Title != "Test lead" || len(lead.Uses) != 1 || lead.Uses[0] != "tool/ask_agent" {
 		t.Fatalf("list row %+v", lead)
 	}
 	resp, raw := do(t, e.req(t, "GET", "/api/v0/packages", nil))
@@ -78,7 +78,7 @@ func TestPackagesListAndRead(t *testing.T) {
 	if code := readJSON(t, e, "/api/v0/packages?kind=agent", &list); code != 200 || len(list.Packages) != 2 {
 		t.Fatalf("kind=agent: %d %+v", code, list)
 	}
-	if code := readJSON(t, e, "/api/v0/packages?kind=program", &list); code != 200 || len(list.Packages) != 0 || list.Packages == nil {
+	if code := readJSON(t, e, "/api/v0/packages?kind=automation", &list); code != 200 || len(list.Packages) != 0 || list.Packages == nil {
 		t.Fatalf("kind=program: %d %+v", code, list)
 	}
 	for _, q := range []string{"?kind=agents", "?kind=robot", "?kind=harness", "?source=builtin", "?kind=agent&kind=program"} {
@@ -91,7 +91,7 @@ func TestPackagesListAndRead(t *testing.T) {
 		!strings.Contains(p.Spec["description"].(string), "starts one agent per part") || p.Inputs == nil || p.Source != "builtin" {
 		t.Fatalf("read: %d %+v", code, p)
 	}
-	for _, path := range []string{"/api/v0/packages/agents/test_lead", "/api/v0/packages/program/test_lead", "/api/v0/packages/agent/nope"} {
+	for _, path := range []string{"/api/v0/packages/agents/test_lead", "/api/v0/packages/tool/test_lead", "/api/v0/packages/agent/nope"} {
 		if resp, raw := do(t, e.req(t, "GET", path, nil)); resp.StatusCode != 404 {
 			t.Errorf("%s: %d %s", path, resp.StatusCode, raw)
 		}
@@ -148,7 +148,7 @@ func TestPackagesCheck(t *testing.T) {
 	if c := check(strings.Replace(jsonDoc, `"access":"subscription"`, `"access":"subscription","api_key":"x"`, 1)); c.Valid || c.Field != "spec.api_key" || !strings.HasPrefix(c.Error, "spec.api_key: ") {
 		t.Fatalf("a secret field: %+v", c)
 	}
-	if c := check(strings.Replace(jsonDoc, `"kind":"agent"`, `"kind":"program"`, 1)); c.Valid || c.Field != "kind" || !strings.Contains(c.Error, "kind program is not supported yet") {
+	if c := check(strings.Replace(jsonDoc, `"kind":"agent"`, `"kind":"program"`, 1)); c.Valid || c.Field != "kind" || !strings.Contains(c.Error, "must be agent, integration, policy, tool, automation") {
 		t.Fatalf("a program: %+v", c)
 	}
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/packages/check", strings.NewReader(strings.Repeat("#", MaxBody+1))))
@@ -157,7 +157,7 @@ func TestPackagesCheck(t *testing.T) {
 	}
 	// Nothing was stored: the list is as it was.
 	var list PackageList
-	if readJSON(t, e, "/api/v0/packages", &list); len(list.Packages) != 4 {
+	if readJSON(t, e, "/api/v0/packages", &list); len(list.Packages) != 5 {
 		t.Fatalf("the check stored something: %+v", list)
 	}
 }

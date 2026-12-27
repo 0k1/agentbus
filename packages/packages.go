@@ -11,9 +11,9 @@
 //
 // One check (Parse, and CheckFile for a file of the registry) serves the API's routes, the loader of the
 // built-ins and the registry's CI (agentbus packages check). It knows the
-// agent, integration, policy, tool and automation kinds: program is refused by
-// name. A tool's route, and the tools an automation's steps use, are checked by
-// the API, which has them (api.CheckTool, api.CheckAutomation).
+// agent, integration, policy, tool and automation kinds. A tool's route, and the
+// tools an automation's steps use, are checked by the API, which has them
+// (api.CheckTool, api.CheckAutomation).
 package packages
 
 import (
@@ -44,22 +44,21 @@ const MaxTitle = 100
 // role is its spec's description, bounded by agents.MaxDescription.
 const MaxDescription = 16 << 10
 
-// The kinds a package may be. KindProgram is refused by the check.
+// The kinds a package may be.
 const (
 	KindAgent       = "agent"
 	KindIntegration = "integration"
 	KindPolicy      = "policy"
-	KindProgram     = "program"
 	KindTool        = "tool"
 	KindAutomation  = "automation"
 )
 
 // kinds are every kind a package names, in the order lists show them.
-var kinds = []string{KindAgent, KindIntegration, KindPolicy, KindTool, KindAutomation, KindProgram}
+var kinds = []string{KindAgent, KindIntegration, KindPolicy, KindTool, KindAutomation}
 
 // Folders maps each folder of the registry repository to the kind of the
 // packages in it: agents/ holds agent packages.
-var Folders = map[string]string{"agents": KindAgent, "integrations": KindIntegration, "policies": KindPolicy, "programs": KindProgram, "tools": KindTool, "automations": KindAutomation}
+var Folders = map[string]string{"agents": KindAgent, "integrations": KindIntegration, "policies": KindPolicy, "tools": KindTool, "automations": KindAutomation}
 
 // FolderOf is the registry folder of kind's packages: agent is agents.
 func FolderOf(kind string) string {
@@ -86,7 +85,7 @@ type Package struct {
 	Title       string            `json:"title" doc:"What a person calls it, such as Founder: 1 to 100 bytes on one line."`
 	Description string            `json:"description" doc:"What the package is for: a first line, then optionally a blank line and more. At most 16 KiB. Lists show the first line."`
 	Inputs      *Inputs           `json:"inputs,omitempty" doc:"What the caller may or must give when adding it, as with on the create call: a JSON Schema object of string properties. For a tool or an automation: its arguments, of any JSON type. Absent: it takes none."`
-	Uses        []string          `json:"uses,omitempty" doc:"Other things it expects, each as kind/name, such as program/start_agent. Facts for the person: nothing is added or granted by them."`
+	Uses        []string          `json:"uses,omitempty" doc:"Other things it expects, each as kind/name, such as tool/ask_agent. Facts for the person: nothing is added or granted by them."`
 	Needs       *Needs            `json:"needs,omitempty" doc:"For an agent, an integration or an automation: what it needs to work. secret (an integration's) and runner each say how a person meets them, and policy (an agent's) is the lines an agent made from the package gets on its key. agents and integrations (an automation's) name those its steps use. An unmet need stops no add. Another field is refused."`
 	Spec        map[string]any    `json:"spec,omitempty" doc:"Every kind but a tool and an automation: the body of its kind's create request. For an agent: name, description (the agent's role), harness, access, model and mode, each a string or $inputs.<name>, which the input's value takes the place of. For an integration: name (the package's own), title, mcp (endpoint, headers, tools: each tool's name with its kind, tool:read, tool:send or tool:delete; repository; auth), http (endpoint, auth, user, paths) and git (endpoint, user), each value as it is: it takes no inputs, so its addresses are the package's. For a policy: allow, forbid and budget, each rule an action (a level, an operation's name or tool:<level>) with optionally on (a resource, Type::name) and except, where on and an except entry may be $inputs.<name>. No other expression, and no field that could hold a secret: key_env too is the caller's to send, and an integration's secret is set in control's store."`
 	Call        *Call             `json:"call,omitempty" doc:"A tool's, in place of spec: the one call on this API it makes, with its caller's own key. The call's own answer is the tool's."`
@@ -332,8 +331,6 @@ func fromTree(tree any) (Package, error) {
 	}
 	switch p.Kind {
 	case KindAgent, KindIntegration, KindPolicy, KindTool, KindAutomation:
-	case KindProgram:
-		return Package{}, refuse("kind", "kind %s is not supported yet; this release adds agent, integration, policy, tool and automation packages only", p.Kind)
 	default:
 		return Package{}, refuse("kind", "must be %s", strings.Join(kinds, ", "))
 	}
@@ -611,7 +608,7 @@ func isOf(v any, want string) bool {
 }
 
 // usesShape is a uses entry: kind/name.
-var usesShape = regexp.MustCompile(`^(agent|integration|policy|tool|automation|program)/[a-z][a-z0-9_]{0,63}$`)
+var usesShape = regexp.MustCompile(`^(agent|integration|policy|tool|automation)/[a-z][a-z0-9_]{0,63}$`)
 
 func usesOf(v any) ([]string, *Refusal) {
 	if v == nil {
@@ -619,14 +616,14 @@ func usesOf(v any) ([]string, *Refusal) {
 	}
 	list, ok := v.([]any)
 	if !ok {
-		return nil, refuse("uses", "must be a list of kind/name, such as program/start_agent")
+		return nil, refuse("uses", "must be a list of kind/name, such as tool/ask_agent")
 	}
 	var out []string
 	for i, e := range list {
 		field := "uses[" + strconv.Itoa(i) + "]"
 		s, ok := e.(string)
 		if !ok || !usesShape.MatchString(s) {
-			return nil, refuse(field, "must be kind/name, with kind %s, such as program/start_agent", strings.Join(kinds, ", "))
+			return nil, refuse(field, "must be kind/name, with kind %s, such as tool/ask_agent", strings.Join(kinds, ", "))
 		}
 		out = append(out, s)
 	}
@@ -642,7 +639,7 @@ func CheckFile(name string, data []byte) (Package, error) {
 	folder, file := path.Base(path.Dir(name)), path.Base(name)
 	kind, ok := Folders[folder]
 	if !ok {
-		return Package{}, refuse("", "%s: a package file is in agents/, integrations/, policies/, tools/, automations/ or programs/", name)
+		return Package{}, refuse("", "%s: a package file is in agents/, integrations/, policies/, tools/ or automations/", name)
 	}
 	if !strings.HasSuffix(file, ".yaml") {
 		return Package{}, refuse("", "%s: a package file's name ends in .yaml", name)

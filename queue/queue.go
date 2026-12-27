@@ -1404,7 +1404,7 @@ func openOn(driver, path string, now func() time.Time, owner ids.OwnerID) (*Queu
 			return nil, fmt.Errorf("queue: migrate sessions to copies: %w", err)
 		}
 	}
-	if _, err := db.Exec(schema + loginsSchema + notesSchema + carriesSchema + checkpointAsksSchema + updateAsksSchema + keysSchema + agentsSchema + integrationsSchema); err != nil {
+	if _, err := db.Exec(schema + loginsSchema + notesSchema + carriesSchema + updateAsksSchema + keysSchema + agentsSchema + integrationsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("queue: create tables: %w", err)
 	}
@@ -1847,23 +1847,23 @@ func jobCopyKey(a string) string {
 // now, in nanoseconds) holds no place: a put-away waiting out its quiet time
 // never holds up the turn the person sends meanwhile.
 //
-// A command (KindExec, H1) stands in the same order as delegated work: an
-// agent asked for it, so it is never ahead of the person's work (laneOrder
-// class 1, as a delegated turn). A command waits for every lane job and
-// command a runner holds, and for each queued one ahead of it, so it starts
+// A command (a turn with a command, or an old KindExec job) an agent asked for
+// stands in the same order as delegated work, so it is never ahead of the
+// person's work (laneOrder class 1). A command waits for every lane job a
+// runner holds, and for each queued one ahead of it, so it starts
 // once the turn that asked for it has ended, never beside another command and
 // never beside a turn of the person's. A barrier (discard, update, close,
 // put-away) waits for a command as for a turn, since it would change or remove
 // the copy under it. A turn does NOT wait for a command: the person can talk to
-// the session while its long command runs. A queued turn held by a full disk
+// the session while its long command runs. What a command is, and that one
+// exception, are passes'. A queued turn held by a full disk
 // holds no place (heldForDisk).
 func laneTake() string {
 	return jobCopyKey("o") + ` = ` + jobCopyKey("j") + `
 	AND (o.state IN ('taken','running') OR (o.state = 'queued' AND ` + due("o") + ` AND NOT ` + heldForDisk("o") + `
 		AND ` + laneOrder("o") + ` < ` + laneOrder("j") + `))
-	AND ((j.kind IN ` + laneKinds + ` AND o.kind IN ` + laneKinds + `)
-		OR (j.kind = '` + KindExec + `' AND (o.kind IN ` + laneKinds + ` OR o.kind = '` + KindExec + `'))
-		OR (j.kind IN ` + barrierKinds + ` AND o.kind = '` + KindExec + `'))`
+	AND (j.kind IN ` + laneKinds + ` OR j.kind = '` + KindExec + `') AND (o.kind IN ` + laneKinds + ` OR o.kind = '` + KindExec + `')
+	AND NOT ` + passes("j", "o")
 }
 
 // due says the job of alias a may be taken now (nowParam): it has no
@@ -1884,7 +1884,8 @@ const barrierKinds = `('discard','update','close','put_away','remove')`
 //   - segment: how many due barriers (barrierKinds) of the workspace were made
 //     before it. No job passes a barrier either way.
 //   - class, within a segment: 0 for the person's work, 1 for delegated work
-//     (a delegated turn, or a command: KindExec), 2 for the barrier that closes
+//     (a delegated turn, an agent's command among them, or an old KindExec
+//     job), 2 for the barrier that closes
 //     the segment. The person's work is a turn
 //     that is not delegated (Job.Delegated), and a delegated turn of a session
 //     the person has a later turn queued in, so a session's turns keep their
@@ -1900,7 +1901,7 @@ const barrierKinds = `('discard','update','close','put_away','remove')`
 // free: of any two queued, exactly one comes first.
 func laneOrder(a string) string {
 	return `(` + barriersBefore(a) + `,
-	CASE WHEN ` + a + `.kind = '` + KindExec + `' THEN 1 WHEN ` + a + `.kind != 'turn' THEN 2 WHEN NOT ` + delegatedJob(a) + ` THEN 0
+	CASE WHEN ` + a + `.kind IN ` + barrierKinds + ` THEN 2 WHEN ` + a + `.kind = 'turn' AND NOT ` + delegatedJob(a) + ` THEN 0
 		WHEN EXISTS (SELECT 1 FROM jobs lp WHERE lp.team = ` + a + `.team AND lp.kind = 'turn' AND lp.state = 'queued'
 			AND lp.session = ` + a + `.session AND lp.rowid > ` + a + `.rowid AND NOT ` + delegatedJob("lp") + `) THEN 0
 		ELSE 1 END,

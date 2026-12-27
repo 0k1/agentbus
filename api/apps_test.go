@@ -329,7 +329,7 @@ func TestAskedTimeLimitIsTheRoutes(t *testing.T) {
 			t.Errorf("%s with none sends %v (%s)", app.Name, body, why)
 		}
 	}
-	for _, app := range []toolreg.Tool{startAgentApp(), runCommandApp()} {
+	for _, app := range []toolreg.Tool{startAgentApp()} {
 		// As written in code, and as read back from the store.
 		stored := map[string]any{}
 		b, err := json.Marshal(app.Inputs)

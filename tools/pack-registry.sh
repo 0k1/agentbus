@@ -1,8 +1,8 @@
 #!/bin/sh
 # Packs the registry's packages into packages/dist, which packages/set.go
-# embeds: the agents/, integrations/, policies/, programs/ and tools/ folders
-# of the registry repository (StaysUp/agentbus-registry), and COMMIT, the
-# registry commit they came from. The files are committed here, so every
+# embeds: the agents/, integrations/, policies/, tools/ and automations/
+# folders of the registry repository (StaysUp/agentbus-registry), and COMMIT,
+# the registry commit they came from. The files are committed here, so every
 # build carries them, a source build with no network too. Each file is checked
 # first with agentbus packages check, the check the API and the registry's own
 # CI run, so a file this build refuses stops the pack here.
@@ -30,7 +30,7 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/packages/dist"
 repo=${REGISTRY_REPO:-https://github.com/StaysUp/agentbus-registry.git}
-folders="agents integrations policies programs tools"
+folders="agents integrations policies tools automations"
 
 usage() {
 	echo "usage: tools/pack-registry.sh REF | --check REF | --from DIR" >&2
@@ -48,8 +48,8 @@ folder_of() {
 	agent) echo agents ;;
 	integration) echo integrations ;;
 	policy) echo policies ;;
-	program) echo programs ;;
 	tool) echo tools ;;
+	automation) echo automations ;;
 	*) return 1 ;;
 	esac
 }

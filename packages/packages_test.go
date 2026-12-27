@@ -108,20 +108,15 @@ func TestEveryRefusalNamesItsField(t *testing.T) {
 	}
 }
 
-// The kinds this release does not add are refused by name.
-func TestOtherKindsRefusedByName(t *testing.T) {
-	for _, k := range []string{KindProgram} {
+// Any other kind is refused. harness is none (his decision, 2026-12-17):
+// installing software is no package's job. program was one until 0.7.6, which
+// has tools and automations in its place.
+func TestOtherKindsRefused(t *testing.T) {
+	for _, k := range []string{"harness", "program"} {
 		_, err := Parse([]byte(strings.Replace(good, "kind: agent", "kind: "+k, 1)))
-		r := refusal(t, err)
-		if r.Field != "kind" || !strings.Contains(r.Why, "kind "+k+" is not supported yet") {
+		if r := refusal(t, err); r.Field != "kind" || r.Why != "must be agent, integration, policy, tool, automation" {
 			t.Errorf("%s: %v", k, r)
 		}
-	}
-	// harness is no kind (his decision, 2026-12-17): installing software is
-	// no package's job.
-	_, err := Parse([]byte(strings.Replace(good, "kind: agent", "kind: harness", 1)))
-	if r := refusal(t, err); r.Field != "kind" || r.Why != "must be agent, integration, policy, tool, automation, program" {
-		t.Errorf("harness: %v", r)
 	}
 }
 
@@ -177,9 +172,9 @@ func TestCheckFile(t *testing.T) {
 	}
 	for _, c := range []struct{ path, want string }{
 		{"agents/other.yaml", "package: is test_one, but the file is named other.yaml"},
-		{"programs/test_one.yaml", "kind: is agent, but programs/ holds program packages"},
+		{"automations/test_one.yaml", "kind: is agent, but automations/ holds automation packages"},
 		{"agents/test_one.yml", "ends in .yaml"},
-		{"misc/test_one.yaml", "agents/, integrations/, policies/, tools/, automations/ or programs/"},
+		{"misc/test_one.yaml", "agents/, integrations/, policies/, tools/ or automations/"},
 	} {
 		if _, err := CheckFile(c.path, []byte(good)); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want %q", c.path, err, c.want)
@@ -198,17 +193,17 @@ func TestLoadFixtureRegistry(t *testing.T) {
 	for _, p := range s.List("") {
 		names = append(names, p.Package+":"+p.Source)
 	}
-	if got := strings.Join(names, " "); got != "test_lead:builtin test_plain:builtin github:builtin run_automation:builtin" {
+	if got := strings.Join(names, " "); got != "test_lead:builtin test_plain:builtin github:builtin run_automation:builtin run_command:builtin" {
 		t.Fatalf("loaded %s", got)
 	}
-	if len(s.List(KindProgram)) != 0 || len(s.List(KindAgent)) != 2 || len(s.List(KindIntegration)) != 1 || len(s.List(KindPolicy)) != 0 {
+	if len(s.List(KindAgent)) != 2 || len(s.List(KindIntegration)) != 1 || len(s.List(KindPolicy)) != 0 {
 		t.Fatal("by kind")
 	}
 	p, ok := s.Get(KindAgent, "test_lead")
 	if !ok || p.FirstLine() != "Leads a test team." || p.Version != 3 {
 		t.Fatalf("get: %+v %v", p, ok)
 	}
-	if _, ok := s.Get(KindProgram, "test_lead"); ok {
+	if _, ok := s.Get(KindTool, "test_lead"); ok {
 		t.Fatal("found under another kind")
 	}
 	var none *Set
@@ -223,8 +218,8 @@ func TestLoadRefusesABadFile(t *testing.T) {
 		files fstest.MapFS
 		want  string
 	}{
-		{fstest.MapFS{"agents/test_one.yaml": {Data: []byte(strings.Replace(good, "kind: agent", "kind: program", 1))}}, "agents/test_one.yaml: kind: kind program is not supported yet"},
-		{fstest.MapFS{"programs/test_one.yaml": {Data: []byte(good)}}, "programs/test_one.yaml: kind: is agent"},
+		{fstest.MapFS{"agents/test_one.yaml": {Data: []byte(strings.Replace(good, "kind: agent", "kind: program", 1))}}, "agents/test_one.yaml: kind: must be agent"},
+		{fstest.MapFS{"automations/test_one.yaml": {Data: []byte(good)}}, "automations/test_one.yaml: kind: is agent"},
 		{fstest.MapFS{"agents/notes.txt": {Data: []byte("x")}}, "ends in .yaml"},
 		{fstest.MapFS{"agents/sub/test_one.yaml": {Data: []byte(good)}}, "package files only"},
 	} {
@@ -241,7 +236,7 @@ func TestEveryBuildCarriesTheRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range [][2]string{{KindTool, "ask_agent"}, {KindAgent, "reviewer"}, {KindIntegration, "github"}} {
+	for _, c := range [][2]string{{KindTool, "ask_agent"}, {KindTool, "run_automation"}, {KindTool, "run_command"}, {KindAgent, "reviewer"}, {KindIntegration, "github"}} {
 		if p, ok := s.Get(c[0], c[1]); !ok || p.Source != SourceBuiltin {
 			t.Errorf("the build lacks %s %s", c[0], c[1])
 		}

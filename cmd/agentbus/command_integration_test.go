@@ -231,8 +231,7 @@ func deliveredOf(t *testing.T, svc *service, j queue.Job) queue.Job {
 
 // run_command: an agent hands a long command to AgentBus and its turn ends; the
 // command runs as a shell turn (harness/shell.go) on the runner that holds the
-// workspace, in a workspace made from the asker's (here a direct one, so the
-// same folder as it is); a new turn arrives in the session with its exit code
+// workspace, in that same workspace (here the folder as it is); a new turn arrives in the session with its exit code
 // and the end of its output, as a command's end always did.
 func TestRunCommandEndsTheTurnAndWakesTheSession(t *testing.T) {
 	t.Parallel()
@@ -312,15 +311,14 @@ func TestRunCommandStopped(t *testing.T) {
 	}
 }
 
-// A command runs in a workspace of its own, made from the asker's, so it waits
-// for nothing there: it starts while the turn that asked for it still runs,
-// and a turn the person sends to the session runs and ends while it runs.
-func TestRunCommandRunsBesideItsTurn(t *testing.T) {
+// A command waits for the turn that handed it over, and a turn the person sends
+// to the session while it runs starts, and ends, beside it.
+func TestATurnRunsBesideACommand(t *testing.T) {
 	t.Parallel()
 	e := newCommandEnv(t)
 	dir := t.TempDir()
 	hold, release := filepath.Join(dir, "hold"), filepath.Join(dir, "release")
-	out := askCommand(t, `echo running > `+filepath.Join(dir, "ran")+`; while [ ! -f `+release+` ]; do sleep 0.05; done; echo released`)
+	out := askCommand(t, `while [ ! -f `+release+` ]; do sleep 0.05; done; echo released`)
 	// The asking turn calls run_command, then keeps running until hold exists.
 	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", hold)
 	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": "direct"})
@@ -330,19 +328,17 @@ func TestRunCommandRunsBesideItsTurn(t *testing.T) {
 	}
 	waitFor(t, "the asking turn to call run_command", func() bool { _, err := os.Stat(out); return err == nil })
 	id := commandOf(t, out)
-	// It starts while the asking turn still runs.
-	waitCommandState(t, e.server, id, queue.Running)
-	waitFor(t, "the command to start while its asking turn runs", func() bool {
-		_, err := os.Stat(filepath.Join(dir, "ran"))
-		return err == nil
-	})
-	if a := waitState(t, e.server, e.tok, asking.ID); a.Ended != nil {
-		t.Fatalf("the asking turn ended early: %s", a.State)
+	j, err := commandJob(e.server, id)
+	if err != nil || j.State != queue.Queued {
+		t.Fatalf("the command is %s while its asking turn runs (%v), want it queued", j.State, err)
+	}
+	if ahead, err := e.server.queue.TurnsAhead(queue.DefaultTeam, j.ID); err != nil || len(ahead) != 1 || ahead[0] != asking.ID {
+		t.Fatalf("the command waits behind %v (%v), want the turn that asked alone", ahead, err)
 	}
 	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", "")
 	os.WriteFile(hold, nil, 0o600)
-	asking = waitJob(t, e.server, e.tok, asking.ID)
-	// A turn the person sends meanwhile runs, and ends, while the command runs.
+	waitJob(t, e.server, e.tok, asking.ID)
+	waitCommandState(t, e.server, id, queue.Running)
 	ownEnv(t).Setenv("ABTEST_FAKE_MCP_PROMPT", "")
 	ownEnv(t).Setenv("ABTEST_FAKE_MCP", "")
 	code, next := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "hello"})
@@ -356,8 +352,7 @@ func TestRunCommandRunsBesideItsTurn(t *testing.T) {
 		t.Fatalf("the command is %s once the person's turn ended, want running", j.State)
 	}
 	os.WriteFile(release, nil, 0o600)
-	j := waitCommand(t, e.server, id)
-	if j.State != queue.Finished {
+	if j = waitCommand(t, e.server, id); j.State != queue.Finished {
 		t.Fatalf("the command: %s %s", j.State, j.Result)
 	}
 	if d := deliveredOf(t, e.server, j); !strings.Contains(d.Spec.Prompt, "Exit code: 0") || !strings.Contains(d.Spec.Prompt, "released") {
@@ -601,7 +596,7 @@ func TestShellTurnNeedsANewSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the agent's call left no answer: %v", err)
 	}
-	if status, body, _ := strings.Cut(string(b), " "); status != "409" || !strings.Contains(body, "runs agent shell only in a new session") {
+	if status, body, _ := strings.Cut(string(b), " "); status != "409" || !strings.Contains(body, "runs in a session of its own") {
 		t.Fatalf("a shell turn in a session with turns: %s", b)
 	}
 }

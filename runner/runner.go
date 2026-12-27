@@ -976,14 +976,10 @@ type attempt struct {
 	// (Direct) has no space: AgentBus keeps no record of what its turns
 	// change. session is the turn's session once it started. ref is the
 	// folder reference of a session's first job, for the record.
-	folder string
-	ref    string
-	ws     *queue.Workspace
-	space  *isolation.Space
-	// running is the turn's copy once its child has started, for the
-	// checkpoints control asks of it while it runs (checkpointsAsked). Nil
-	// before, and for a turn in a folder as it is.
-	running atomic.Pointer[isolation.Space]
+	folder  string
+	ref     string
+	ws      *queue.Workspace
+	space   *isolation.Space
 	start   string
 	session string
 
@@ -1085,26 +1081,21 @@ func (e *localError) Unwrap() error { return e.err }
 
 func localErr(err error) error { return &localError{err} }
 
-// copyHolder is one attempt in a copy's line (holdCopy): its job's kind, and
-// a channel closed when it lets go.
+// copyHolder is one attempt in a copy's line (holdCopy): its job, and a channel
+// closed when it lets go.
 type copyHolder struct {
-	kind string
+	job  queue.Job
 	done chan struct{}
 }
 
 // waitsFor is the one rule of who goes ahead of whom in a copy. Every attempt
 // waits for every earlier attempt in its copy, a turn or command control
-// declared lost whose process has not stopped yet among them. There is one
-// exception, and only one: a turn (the person's or delegated) passes an
-// earlier command (run_command), as control lets a turn run beside one
-// (queue: a command stands in the workspace's lane as delegated work). A
+// declared lost whose process has not stopped yet among them. The one exception
+// is control's own (queue.Passes): a turn passes an earlier command. A
 // command, a discard, an update, a close, a put-away, and any kind added
 // later wait for everything earlier.
 func (h *copyHolder) waitsFor(earlier *copyHolder) bool {
-	if h.kind == queue.KindTurn && earlier.kind == queue.KindExec {
-		return false
-	}
-	return true
+	return !queue.Passes(h.job, earlier.job)
 }
 
 // holdCopy puts at in its copy's line, waits for every earlier attempt there
@@ -1124,7 +1115,7 @@ func (r *Runner) holdCopy(ctx context.Context, at *attempt) (release func(), ok 
 	if key.IsZero() {
 		return func() {}, true
 	}
-	me, ahead := r.joinLine(key, at.job.Kind)
+	me, ahead := r.joinLine(key, at.job)
 	at.copyHeld = me
 	if len(ahead) > 0 {
 		r.cfg.Logf("job %s attempt %d: waits for %d attempt(s) before it in its copy", at.job.ID, at.a.Number, len(ahead))
@@ -1136,14 +1127,14 @@ func (r *Runner) holdCopy(ctx context.Context, at *attempt) (release func(), ok 
 // everything before it, and that everything after waits for, until release. It
 // says false, holding nothing, when stale closed or ctx ended first.
 func (r *Runner) waitForCopy(ctx context.Context, key workspace.CopyKey, stale <-chan struct{}) (release func(), ok bool) {
-	me, ahead := r.joinLine(key, holdClear)
+	me, ahead := r.joinLine(key, queue.Job{Kind: holdClear})
 	return r.waitLine(ctx, key, me, ahead, stale)
 }
 
-// joinLine puts an attempt of kind at the end of the line of the copy key, and
+// joinLine puts an attempt of job at the end of the line of the copy key, and
 // answers its place and the places it waits for (waitsFor).
-func (r *Runner) joinLine(key workspace.CopyKey, kind string) (me *copyHolder, ahead []*copyHolder) {
-	me = &copyHolder{kind: kind, done: make(chan struct{})}
+func (r *Runner) joinLine(key workspace.CopyKey, job queue.Job) (me *copyHolder, ahead []*copyHolder) {
+	me = &copyHolder{job: job, done: make(chan struct{})}
 	r.copiesMu.Lock()
 	defer r.copiesMu.Unlock()
 	if r.copies == nil {
@@ -1220,7 +1211,7 @@ func (r *Runner) tryHoldCopy(key workspace.CopyKey) (release func(), ok bool) {
 	if r.copies == nil {
 		r.copies = map[workspace.CopyKey][]*copyHolder{}
 	}
-	me := &copyHolder{kind: holdClear, done: make(chan struct{})}
+	me := &copyHolder{job: queue.Job{Kind: holdClear}, done: make(chan struct{})}
 	r.copies[key] = []*copyHolder{me}
 	return func() { r.leaveCopy(key, me) }, true
 }
@@ -1693,14 +1684,6 @@ func (at *attempt) changes() (workspace.Changes, bool) {
 func (at *attempt) heartbeats(ctx context.Context, done <-chan struct{}) {
 	t := time.NewTicker(at.r.heartbeat)
 	defer t.Stop()
-	// A checkpoint control asks for is taken off this loop (takeCheckpoint),
-	// so a slow one never holds up a heartbeat or a cancel. taking are the
-	// asks being taken or answered and not yet sent; results brings each
-	// answer, which goes out with a heartbeat sent at once, and again with the
-	// next one if that heartbeat fails.
-	taking := map[string]bool{}
-	results := make(chan queue.CheckpointTaken)
-	var answers []queue.CheckpointTaken
 	local := localRuns{}
 	defer local.end()
 	for {
@@ -1710,24 +1693,12 @@ func (at *attempt) heartbeats(ctx context.Context, done <-chan struct{}) {
 		case <-at.stale:
 			return
 		case <-t.C:
-		case a := <-results:
-			answers = append(answers, a)
 		}
 		var b jobs.AttemptBeat
 		var e jobs.JobError
-		status, err := at.post(ctx, "heartbeat", jobs.AttemptCall{Number: at.a.Number, Checkpoints: answers}, &b, &e)
+		status, err := at.post(ctx, "heartbeat", jobs.AttemptCall{Number: at.a.Number}, &b, &e)
 		switch {
 		case err == nil && status == http.StatusOK:
-			// Control holds the answers sent: it asks for those no more.
-			for _, a := range answers {
-				delete(taking, a.ID)
-			}
-			answers = nil
-			for _, ask := range b.Checkpoints {
-				if !taking[ask.ID] && at.takeCheckpoint(ask, results, done) {
-					taking[ask.ID] = true
-				}
-			}
 			if b.Cancel {
 				at.cancelOnce.Do(func() { close(at.cancel) })
 			}
@@ -1740,36 +1711,6 @@ func (at *attempt) heartbeats(ctx context.Context, done <-chan struct{}) {
 		}
 	}
 }
-
-// takeCheckpoint records the running turn's copy for a fork control asked
-// for (queue/checkpoints.go, isolation.Freeze) on a goroutine of its own, and
-// sends how it went to results. Before the turn's child starts it takes none
-// and answers false, so the ask comes again on a later heartbeat and the
-// answer is never of a copy the turn has not begun in.
-func (at *attempt) takeCheckpoint(ask queue.CheckpointAsk, results chan<- queue.CheckpointTaken, done <-chan struct{}) bool {
-	s := at.running.Load()
-	if s == nil {
-		return false
-	}
-	go func() {
-		out := queue.CheckpointTaken{ID: ask.ID}
-		if name, err := freeze(s, ask.Name); err != nil {
-			at.r.cfg.Logf("job %s: the checkpoint control asked for could not be taken: %s", at.job.ID, err)
-			out.Error = checkpointFailed
-		} else {
-			out.Checkpoint = name
-		}
-		select {
-		case results <- out:
-		case <-done:
-		case <-at.stale:
-		}
-	}()
-	return true
-}
-
-// checkpointFailed: the copy could not be recorded when control asked.
-const checkpointFailed = "the turn's copy could not be recorded"
 
 // holdUntil waits until something is at path, or ctx ends: a test hook's
 // hold (StartHold, ProbeHold), which the test lets go by writing the file.
@@ -2058,9 +1999,6 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		return
 	}
 	at.session = turn.Session
-	if at.space != nil {
-		at.running.Store(at.space)
-	}
 	at.event("turn.created", map[string]any{"session": turn.Session, "turn": turn.ID})
 	at.flush(ctx)
 	// The turn's record reaches control while it runs (record.go).
@@ -3326,10 +3264,6 @@ func askFailed(err error) string {
 	}
 	return "control could not be asked"
 }
-
-// freeze is isolation.Freeze, which a test may hold up to see that a slow
-// checkpoint holds nothing else up.
-var freeze = isolation.Freeze
 
 // pick is isolation.Pick: how a new copy of a folder is made. A test that
 // needs what only the copy backend does (a discard, an update) on every

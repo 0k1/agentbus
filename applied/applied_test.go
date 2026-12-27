@@ -84,6 +84,25 @@ func TestFoldAppliableAndMark(t *testing.T) {
 	}
 }
 
+// An update given again, by a command that ran beside the turn that made it and
+// ended after that turn was applied, brings back neither the baseline nor the
+// markers the apply resolved.
+func TestFoldUpdateGivenAgain(t *testing.T) {
+	var f Fold
+	u := UpdateInForce{From: "theirs", To: "merged", HeadTurn: "t1", TheirsCheckpoint: "tcp", MergedCheckpoint: "mcp"}
+	f.Changed("t1", "cs1", "cp1")
+	f.Updated(u, nil, true, nil)
+	f.Changed("t2", "cs2", "cp2")
+	before := f.State().Against()
+	f.Applied("t2", "cs2", true, &before)
+	f.Updated(u, []string{"t2"}, true, nil)
+	f.Changed("command", "cs3", "cp3")
+	s := f.State()
+	if s.Update != nil || s.Markers || s.AppliedTo != "cs2" || !reflect.DeepEqual(turnsOf(s), []string{"t1", "t2", "command"}) || s.Mark != 1 {
+		t.Fatalf("update %+v markers %v applied to %s, turns %v mark %d", s.Update, s.Markers, s.AppliedTo, turnsOf(s), s.Mark)
+	}
+}
+
 // A clean update folds the unapplied turns but its head, sets the folder's
 // baseline until a successful apply or a discard, and a merge's markers last
 // until then too, through a later plain update.

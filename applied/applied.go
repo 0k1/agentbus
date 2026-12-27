@@ -333,9 +333,15 @@ func (f *Fold) markers(by []string) {
 // Updated is a clean update u that folded the turns folded into its merge,
 // left conflict markers when markers, and left the paths left as they were
 // (a running turn's update). A path a later update left again holds what
-// that one left. A conflicting update changed nothing and is not given.
+// that one left. A conflicting update changed nothing and is not given. An
+// update given again is the same update: a command that ran beside the turn
+// whose agent made it names it too at its own end, which may come after an
+// apply resolved it.
 func (f *Fold) Updated(u UpdateInForce, folded []string, markers bool, left []LeftFile) {
 	f.init()
+	if cp := f.s.mergeCheckpoint[u.To]; cp != "" && cp == u.MergedCheckpoint {
+		return
+	}
 	for _, t := range folded {
 		f.gone[t] = true
 	}

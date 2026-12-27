@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/jobs"
-	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
@@ -1309,14 +1307,6 @@ func TestAnAddCutShortIsMended(t *testing.T) {
 func TestAnAgentFindsAndRunsAnAutomation(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
-	set, err := packages.Load(os.DirFS("../packages/testdata/registry"), packages.SourceBuiltin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	x.api.cfg.Packages = set
-	if code, raw := with(t, x.env, token, "POST", "/api/v0/tools", `{"from":{"package":"run_automation"}}`); code != http.StatusCreated {
-		t.Fatalf("%d %s", code, raw)
-	}
 	x.add(t, gapScan)
 	x.add(t, strings.Replace(gapScan, "gap_scan", "hidden_scan", 1))
 	x.added(t, token, startedBy(strings.Replace(gapScan, "gap_scan", "timed_scan", 1), hourly), nil)

@@ -28,7 +28,7 @@ type PackageFacts struct {
 	Summary string        `json:"summary" doc:"The first line of its description."`
 	Version int           `json:"version" doc:"Its version: a whole number from 1."`
 	Source  string        `json:"source" doc:"Where it comes from: builtin (from the registry repository, bundled into this build)."`
-	Uses    []string      `json:"uses,omitempty" doc:"Other things it expects, each as kind/name, such as program/start_agent."`
+	Uses    []string      `json:"uses,omitempty" doc:"Other things it expects, each as kind/name, such as tool/ask_agent."`
 	Needs   *PackageNeeds `json:"needs,omitempty" doc:"What it needs, each with how to meet it and whether it is met now, and an agent's policy lines. None has to be met to add it. Absent: it needs nothing."`
 }
 
@@ -48,7 +48,7 @@ type PackageFrom struct {
 
 const (
 	noPackage    = "no such package"
-	badPkgKind   = "kind must be agent, integration, policy, tool, automation or program"
+	badPkgKind   = "kind must be agent, integration, policy, tool or automation"
 	badPkgListed = "the query takes kind only"
 )
 
