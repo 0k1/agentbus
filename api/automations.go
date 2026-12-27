@@ -741,9 +741,6 @@ func checkAutomation(routes map[string]*route, tools stepTools, p packages.Packa
 		if bad == nil && p.On.ByItself() {
 			bad = checkFixed(s, c)
 		}
-		if bad == nil && s.KeepSession {
-			bad = checkKeeps(s, c)
-		}
 		if bad != nil {
 			return in(bad)
 		}
@@ -756,18 +753,6 @@ func checkAutomation(routes map[string]*route, tools stepTools, p packages.Packa
 		}
 	}
 	return checkTurnRefs(p.Outputs, "outputs", turns)
-}
-
-// checkKeeps refuses keep_session on a step that asks no agent, or names a
-// session itself.
-func checkKeeps(s packages.AutomationStep, c stepCall) *packages.Refusal {
-	if !c.turns() {
-		return &packages.Refusal{Field: "keep_session", Why: "goes on a step that asks an agent, and " + s.Uses + " starts no turn"}
-	}
-	if text, fixed := c.given(s, c.run.Fields["session"]); text != "" || !fixed {
-		return &packages.Refusal{Field: "keep_session", Why: "keeps the session the step opened first, and this step names one itself; take one of the two out"}
-	}
-	return nil
 }
 
 // checkWith checks the inputs s gives its tool against the tool's schema. A
@@ -917,9 +902,6 @@ func (a *API) automationPlan(who *caller, p packages.Package, vals map[string]an
 		ends := "It ends with the call's answer."
 		if c.turns() {
 			ends = "It ends when the turn it starts ends."
-			if s.KeepSession {
-				ends += " Every run goes on in the session the first opened."
-			}
 		} else if c.rt != nil && c.rt.op == "runAutomation" {
 			ends = "It ends when the run it starts ends."
 		}

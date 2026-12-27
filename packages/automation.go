@@ -68,8 +68,6 @@ type AutomationStep struct {
 	With map[string]any `json:"with,omitempty" doc:"The tool's inputs. For call_api: method, path and body. {inputs.<name>} is an input's value, and {steps.<id>.result} or {steps.<id>.<field>} what a step it needs ended with, directly or through others. Alone, a reference keeps its value's type; inside a text it is written as text."`
 	// Needs is nil for a step that says nothing, and empty for needs: [].
 	Needs []string `json:"needs,omitzero" doc:"The steps that must have ended completed before it starts, by id. Absent: the step written before it. Empty: none, so it starts at once."`
-	// KeepSession: every run goes on in the session the first run's step opened.
-	KeepSession bool `json:"keep_session,omitempty" doc:"On a step that asks an agent and names no session: every run goes on in the session this step opened in the first, so the agent remembers. The step's turn waits while an earlier one works there, and brings the session back when it is archived, as any turn asked there does. The step fails when the session is gone or takes no more turns. The automation removed and added again starts with a new session."`
 }
 
 // NeedsOf are the ids of the steps that step i of p needs directly.
@@ -289,8 +287,8 @@ func stepsOf(p *Package, m map[string]any) *Refusal {
 			return refuse(field, "must be an object with id, uses and with")
 		}
 		for _, k := range sortedKeys(sm) {
-			if !contains([]string{"id", "uses", "with", "needs", "keep_session"}, k) {
-				return refuse(field+"."+k, "is not a field of a step; a step has id, uses, with, needs and keep_session")
+			if !contains([]string{"id", "uses", "with", "needs"}, k) {
+				return refuse(field+"."+k, "is not a field of a step; a step has id, uses, with and needs")
 			}
 		}
 		var s AutomationStep
@@ -321,11 +319,6 @@ func stepsOf(p *Package, m map[string]any) *Refusal {
 			var r *Refusal
 			if s.Needs, r = stepNeeds(v, field+".needs"); r != nil {
 				return r
-			}
-		}
-		if v, there := sm["keep_session"]; there {
-			if s.KeepSession, ok = v.(bool); !ok {
-				return refuse(field+".keep_session", "must be true or false")
 			}
 		}
 		p.Steps = append(p.Steps, s)

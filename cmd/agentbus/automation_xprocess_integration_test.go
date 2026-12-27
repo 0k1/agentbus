@@ -279,7 +279,8 @@ steps:
 // its own. One is due with no runner there, and control is stopped before one
 // takes its turn: one run starts, and ends after. The end of its step's turn
 // starts the one that follows it, once. Control is stopped across the next due
-// time, which is missed; the one after starts a run in the session kept.
+// time, which is missed; the one after starts a run. Each step names its session
+// by an input: two runs are two turns in the one session, opened before.
 func TestXProcAnAutomationStartsByItself(t *testing.T) {
 	t.Parallel()
 	clock := filepath.Join(t.TempDir(), "clock")
@@ -288,11 +289,18 @@ func TestXProcAnAutomationStartsByItself(t *testing.T) {
 	boxAgent(t, x, "Steward", "")
 	x.setAgentEnv(`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`)
 	file := func(name, agent, on string) string {
-		return "package: " + name + "\nkind: automation\nversion: 1\ntitle: T\ndescription: D.\nneeds: {agents: [" + agent + "]}\non:\n  " + on +
-			"\nsteps:\n  - id: ask\n    uses: ask_agent\n    keep_session: true\n    with: {agent: " + agent + ", prompt: look}\n"
+		return "package: " + name + "\nkind: automation\nversion: 1\ntitle: T\ndescription: D.\ninputs: {type: object, properties: {in: {type: string}}, required: [in]}\nneeds: {agents: [" + agent + "]}\non:\n  " + on +
+			"\nsteps:\n  - id: ask\n    uses: ask_agent\n    with: {agent: " + agent + ", session: \"{inputs.in}\", prompt: look}\n"
 	}
-	for _, f := range []string{file("timed", "Scout", "schedule: {every: 2h}"), file("after", "Steward", "event: {event: turn.completed, filter: {origin: {automation: timed}}}")} {
-		if code, raw := x.post("/api/v0/automations", map[string]any{"file": f}); code != 201 {
+	sessions := map[string]string{}
+	for _, a := range [][3]string{{"timed", "Scout", "schedule: {every: 2h}"}, {"after", "Steward", "event: {event: turn.completed, filter: {origin: {automation: timed}}}"}} {
+		code, raw := x.post("/api/v0/sessions", map[string]any{"agent": a[1]})
+		var s struct{ Session string }
+		if code != 201 || json.Unmarshal(raw, &s) != nil || s.Session == "" {
+			t.Fatalf("open a session: %d %s", code, raw)
+		}
+		sessions[a[0]] = s.Session
+		if code, raw := x.post("/api/v0/automations", map[string]any{"file": file(a[0], a[1], a[2]), "with": map[string]any{"in": s.Session}}); code != 201 {
 			t.Fatalf("add: %d %s", code, raw)
 		}
 	}
@@ -337,7 +345,7 @@ func TestXProcAnAutomationStartsByItself(t *testing.T) {
 	waitFor(t, "the due time starts a run", func() bool { return len(runs("timed")) == 1 })
 	x.whileStopped(func() {})
 	x.addRunner("far")
-	first := ends("timed", 1)
+	ends("timed", 1)
 	ends("after", 1)
 
 	second := timer().Due
@@ -347,8 +355,27 @@ func TestXProcAnAutomationStartsByItself(t *testing.T) {
 		t.Errorf("on.skipped: %+v", e.On)
 	}
 	to(timer().Due)
-	if again := ends("timed", 2); again.Steps[0].Session != first.Steps[0].Session {
-		t.Errorf("ran in %s, want the session kept, %s", again.Steps[0].Session, first.Steps[0].Session)
-	}
+	ends("timed", 2)
 	ends("after", 2)
+	for name, in := range sessions {
+		turns := map[string]bool{}
+		for _, run := range runs(name) {
+			if s := x.automationRun(run).Steps[0]; s.Session != in {
+				t.Errorf("%s ran in %s, want %s", name, s.Session, in)
+			} else {
+				turns[s.Turn] = true
+			}
+		}
+		started := 0
+		for _, e := range x.onControl(event.TurnStarted) {
+			if e.Session == in {
+				if started++; !turns[e.Turn] {
+					t.Errorf("turn %s in the session of %s is of no run", e.Turn, name)
+				}
+			}
+		}
+		if len(turns) != 2 || started != 2 {
+			t.Errorf("%s: %d turns of its runs, %d in its session, want 2", name, len(turns), started)
+		}
+	}
 }

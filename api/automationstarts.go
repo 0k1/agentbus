@@ -164,13 +164,13 @@ func (own ownStart) tell(text string) string {
 	return text
 }
 
-// linesOf are the lines the key of p needs, and what is asked of them: one for each
-// call of a step, what the steps of an automation it runs need too, as they ask
-// with the same key, and startTurn on the agent of the session to that hears the
+// linesOf are the lines the key of p needs, whose every run has the inputs vals,
+// and what is asked of them: one for each call of a step, what the steps of an
+// automation it runs need too, as they ask with the same key, and startTurn on the agent of the session to that hears the
 // result. An agent is asked as the saved one it is, as its turn's start asks, and
 // shown as c, who adds it, may read it (ownStart.shown). Any other thing c may not
 // read is as if it were not there (eventReader).
-func (a *API) linesOf(c *caller, p packages.Package, to string) (own ownStart, bad *packages.Refusal) {
+func (a *API) linesOf(c *caller, p packages.Package, vals map[string]any, to string) (own ownStart, bad *packages.Refusal) {
 	see := a.seenBy(c)
 	own.hidden = map[string]string{}
 	var allow, shown []policy.Rule
@@ -206,8 +206,8 @@ func (a *API) linesOf(c *caller, p packages.Package, to string) (own ownStart, b
 	}
 	uses := map[string][]policy.Level{}
 	seen := map[string]bool{p.Package: true}
-	var walk func(p packages.Package) *packages.Refusal
-	walk = func(p packages.Package) *packages.Refusal {
+	var walk func(p packages.Package, vals map[string]any) *packages.Refusal
+	walk = func(p packages.Package, vals map[string]any) *packages.Refusal {
 		for i, s := range p.Steps {
 			unknown := func(why string) *packages.Refusal {
 				return &packages.Refusal{Field: "steps[" + strconv.Itoa(i) + "].uses", Why: why}
@@ -250,7 +250,14 @@ func (a *API) linesOf(c *caller, p packages.Package, to string) (own ownStart, b
 			}
 			lineAs(call.rt.asks(), on, said)
 			need(call.asked(on))
-			if c.Turn != "" && call.turns() && call.opens(s) {
+			if c.Turn != "" && call.turns() {
+				// With the inputs filled: a session one of them names is no new one.
+				filled := s
+				with, _ := toolreg.FillInputs(s.With, vals)
+				filled.With, _ = with.(map[string]any)
+				if call, bad := stepCallOf(a.routes, a.stepTools(c), filled); bad == nil && !call.opens(filled) {
+					continue
+				}
 				line("createSession", "") // as the ask of a turn that names no folder needs (firstTurn)
 				need(policy.Ask{Action: "createSession", On: policy.New(policy.Session)})
 			}
@@ -262,7 +269,7 @@ func (a *API) linesOf(c *caller, p packages.Package, to string) (own ownStart, b
 			if err != nil || !there {
 				return unknown("runs the automation " + name + ", which is not added here, so the lines its steps need are not known; add it first")
 			}
-			if bad := walk(below.file); bad != nil {
+			if bad := walk(below.file, nil); bad != nil {
 				return unknown("runs the automation " + name + ", and " + bad.Error())
 			}
 			// Where it reports, as far as it was added with it. A session the step
@@ -276,7 +283,7 @@ func (a *API) linesOf(c *caller, p packages.Package, to string) (own ownStart, b
 		}
 		return nil
 	}
-	if bad := walk(p); bad != nil {
+	if bad := walk(p, vals); bad != nil {
 		return ownStart{}, bad
 	}
 	if why := hear(to); why != "" {
@@ -324,7 +331,7 @@ func (a *API) ownStartOf(w http.ResponseWriter, c *caller, p packages.Package, v
 		return own, false
 	}
 	var bad *packages.Refusal
-	if own, bad = a.linesOf(c, p, to); bad != nil {
+	if own, bad = a.linesOf(c, p, vals, to); bad != nil {
 		writeError(w, http.StatusBadRequest, bad.Error())
 		return own, false
 	}

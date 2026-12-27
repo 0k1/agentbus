@@ -206,7 +206,6 @@ var eventGuards = map[event.Kind]eventGuard{
 	event.AutomationStepEnded:    byAutomation("getRun"),
 	event.AutomationRunEnded:     byAutomation("getRun"),
 	event.AutomationRunDelivered: byAutomation("getRun"),
-	event.AutomationSessionKept:  byAutomation("getRun"),
 	event.CommandEnded: func(r *eventReader, e *event.Event) bool {
 		return e.Origin != nil && e.Origin.Session != "" && r.c.keepsIn("getCommand", e.Origin.Session)
 	},

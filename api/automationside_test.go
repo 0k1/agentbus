@@ -22,8 +22,8 @@ import (
 	"github.com/staysup/agentbus/testwait"
 )
 
-// dailyFile is section 6.5's file of the design, less its schedule and its
-// keep_session, with the fake service in github's place.
+// dailyFile is section 6.5's file of the design, less its schedule and the
+// sessions its steps name, with the fake service in github's place.
 const dailyFile = `package: daily_prs_mail
 kind: automation
 version: 1

@@ -111,9 +111,10 @@ func TestXProcATimer(t *testing.T) {
 
 	second := x.timer(made.ID).Due
 	x.whileStopped(func() { to(second.Add(5 * time.Minute)) })
-	waitFor(t, "the missed due time is skipped", func() bool { return x.timer(made.ID).Skipped != nil })
+	// The queue keeps the skip first, and the record's event is written from it.
+	waitFor(t, "the missed due time is skipped", func() bool { return len(x.onControl(event.OnSkipped)) > 0 })
 	skips := x.onControl(event.OnSkipped)
-	if len(skips) != 1 || skips[0].On == nil || skips[0].On.Reason != queue.SkipMissed || !skips[0].On.Due.Equal(second) {
+	if s := x.timer(made.ID).Skipped; s == nil || s.Reason != queue.SkipMissed || len(skips) != 1 || skips[0].On == nil || skips[0].On.Reason != queue.SkipMissed || !skips[0].On.Due.Equal(second) {
 		t.Fatalf("on.skipped: %+v", skips)
 	}
 	if n := len(x.timerTurns(made.ID)); n != 1 {

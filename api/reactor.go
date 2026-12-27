@@ -40,9 +40,6 @@ package api
 // integration has no route: its call goes through the edge every such call does
 // (runIntegration), as the same caller.
 //
-// A step with keep_session asks in the session the first run's step opened
-// (keptSession). One such call is made at a time, so two runs at once open one.
-//
 // A call may take its time, so each has a goroutine of its own, and no step or
 // run holds back another. Nothing waits there: one that control stops is found
 // again so.
@@ -94,9 +91,6 @@ type reactor struct {
 	// mu is held while what is next in a run is read and done, and while a call
 	// writes its step's end.
 	mu sync.Mutex
-	// keeps is held while a step that keeps its session finds it and asks there.
-	// It is never asked for in a hold of mu.
-	keeps sync.Mutex
 	// under are the calls this reactor has made for steps that have not ended,
 	// by run and step, each with what cuts it off. Any other step that started
 	// and has no turn is one control left as it stopped.
@@ -453,8 +447,7 @@ func (w stepWork) over() bool {
 	return w.turn != nil && w.turn.Ended != nil || w.run != nil && w.run.end != nil
 }
 
-// workOf is what step s of run st started. The session of a turn is kept for the
-// runs after it, when the step says so.
+// workOf is what step s of run st started.
 func (r *reactor) workOf(st *runState, s packages.AutomationStep) (w stepWork, err error) {
 	j, found, err := r.turnOf(st, s)
 	if err != nil {
@@ -464,12 +457,7 @@ func (r *reactor) workOf(st *runState, s packages.AutomationStep) (w stepWork, e
 		w.run, err = r.a.runOfStep(st.id(), s.ID)
 		return w, err
 	}
-	if w.turn = &j; s.KeepSession {
-		of := st.start.Automation
-		_, err = r.a.cfg.Store.AppendOnce(event.Event{ID: sessionKeptID(of.ID, s.ID), Kind: event.AutomationSessionKept, Time: r.a.cfg.Now().UTC(),
-			Automation: &event.Automation{ID: of.ID, Name: of.Name, Run: of.Run, Step: s.ID, Session: j.Session, Turn: j.Turn}})
-	}
-	return w, err
+	return stepWork{turn: &j}, nil
 }
 
 // workEnded ends step s with what it started, once that is over.
@@ -505,47 +493,6 @@ func (r *reactor) workEnded(st *runState, s packages.AutomationStep, w stepWork)
 	of.Answer = toolreg.InputText(cutResult(result, read))
 	of.Fields, _ = json.Marshal(outputs) // values JSON gave
 	return r.end(st, s, of, reason{}, true)
-}
-
-// keptSession is the session step s of run st goes on in, "" for the first run:
-// the one the record keeps for the step, or that of a run at work whose turn is
-// made and whose session control stopped before keeping.
-func (a *API) keptSession(st *runState, s packages.AutomationStep) (string, error) {
-	of := st.start.Automation
-	evs, err := a.cfg.Store.EventsByID(sessionKeptID(of.ID, s.ID))
-	if err != nil {
-		return "", err
-	}
-	if len(evs) > 0 {
-		return evs[0].Automation.Session, nil
-	}
-	open, err := a.cfg.Store.OpenRunsBelow(of.ID)
-	if err != nil {
-		return "", err
-	}
-	for _, e := range open {
-		run := e.Automation.Run
-		if run == of.Run {
-			continue
-		}
-		if j, found, err := a.cfg.Queue.StepTurn(queue.DefaultTeam, queue.Step{Run: run, Step: s.ID}, stepIdem(run, s.ID)); err != nil || found {
-			return j.Session, err
-		}
-	}
-	return "", nil
-}
-
-// goesOnIn is c, a call that starts a turn, in session: what only a first turn
-// takes is left out.
-func (c filledCall) goesOnIn(session string) filledCall {
-	var body map[string]any
-	_ = json.Unmarshal(c.body, &body) // made by callOf
-	for _, k := range []string{"folder", "folder_ref", "on", "report"} {
-		delete(body, k)
-	}
-	body["session"] = session
-	c.body, _ = json.Marshal(body)
-	return c
 }
 
 // turnEnded ends step s with its turn job j, which has ended.
@@ -643,20 +590,9 @@ func (r *reactor) answer(ctx context.Context, st *runState, s packages.Automatio
 		}
 		return
 	}
-	var text, kept string
+	var text string
 	var why reason
 	var did event.Automation
-	if s.KeepSession {
-		r.keeps.Lock()
-		defer r.keeps.Unlock()
-		r.keep(func() (err error) {
-			kept, err = r.a.keptSession(st, s)
-			return err
-		})
-		if kept != "" {
-			c = c.goesOnIn(kept)
-		}
-	}
 	own := false // it failed by itself, and not as its run was stopped
 	if c.rt == nil {
 		text, why = r.a.serveTool(ctx, who, c)
@@ -670,9 +606,6 @@ func (r *reactor) answer(ctx context.Context, st *runState, s packages.Automatio
 		if code, text = r.a.serveCall(r.ctx, who, c); code >= 400 {
 			why = because(whyOf(code), refusalText(code, text))
 			own = !strings.HasSuffix(why.text, runOver)
-			if kept != "" {
-				why.text = "in the session " + kept + ", which keep_session goes on in: " + why.text
-			}
 		}
 	}
 	if r.stops(pointCalled, s.ID) || why.text != "" && (r.ctx.Err() != nil || ctx.Err() != nil && !own) {

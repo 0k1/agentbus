@@ -25,7 +25,6 @@ import (
 
 func automationAddedID(id string) string    { return "evt_aa_" + id }
 func automationRemovedID(id string) string  { return "evt_ax_" + id }
-func sessionKeptID(id, step string) string  { return "evt_ak_" + id + "_" + step }
 func runStartedID(run string) string        { return "evt_ar_" + run }
 func stepStartedID(run, step string) string { return "evt_as_" + run + "_" + step }
 func stepEndedID(run, step string) string   { return "evt_ae_" + run + "_" + step }
@@ -639,7 +638,7 @@ var automationRoutes = []route{
 			"A schedule and an event are ons, made with it (GET /api/v0/ons shows them) and gone with it. Each starts a run with the inputs of with, so with must give every required one. A due time control was away for is skipped (missed), and so is a start while the run that on started before has not ended (overlap), and an event of work the automation is itself on the way to (circle): on.skipped says so. " +
 			"Such a run asks with the automation's own key, made as it is added, by your key and with only the lines its steps need: startTurn on each agent and on the one of the report_to session, use of each integration at the level of its tools, and the action of each other call. A line your key does not hold, or an action of theirs that it forbids, is 403, and nothing is made; you need registerOn too. The key has no value and ends with yours, and its schedule and event with it (on.removed, key_ended). " +
 			"So such a file writes out each agent and automation its steps name, and what it uses is added first. Added by a turn, its runs reach no further than that turn. " +
-			"keep_session: true on a step that asks an agent has every run go on in the session the first one opened: a turn waits there behind an earlier one, brings the session back when it is archived, as any turn asked there does, and when it is gone the step fails and says so.\n\n" +
+			"For a step that goes on in one session in every run, so that its agent remembers, open the session once (POST /api/v0/sessions with that agent, and from a turn with report none, else you hear each of its turns), have the step give ask_agent session: \"{inputs.<name>}\", and add the automation with that id as the input. It is an ask in that session like any other: its turn waits behind an earlier one there.\n\n" +
 			"The check refuses, by field and saying how to fix it: a step with no id or two with one, a tool that is not there, an input the tool does not have or lacks, needs that name no step or go in a circle, a reference to a step this one does not need, an agent not in needs.agents, an integration not in needs.integrations, and more than 20 steps. " +
 			"An integration's tool is checked against its service's own schema when the integration is there and your key may read it (getIntegration), and in any case when the step starts. " +
 			"A step calls no route at permissions, as no tool package does, and none that makes something new and takes no idempotency_key: each call carries one made of the run's id and the step's, so a call sent again gets the same result. " +
