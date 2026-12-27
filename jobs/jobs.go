@@ -260,8 +260,12 @@ const (
 // control hands such a turn to no runner that does not say it; one of 20 would
 // refuse it as no such session. A remove job's answer says whether a scratch went
 // (queue.RemovedFiles.Scratch), and a storage report has a scratch kind. Control
-// still takes runners of 13 to 20, for every other job.
-const ProtocolVersion = 21
+// still takes runners of 13 to 20, for every other job. 22: a runner reads a
+// call of a server on its own machine from control again before each request
+// (localcall.go), so none leaves once its turn was stopped. One of 20 or 21 reads
+// it once, so control hands it no such call: its next heartbeat ends the call,
+// with why. Control still takes runners of 13 to 21, for everything else.
+const ProtocolVersion = 22
 
 // MinProtocol is the oldest runner protocol control takes. A runner of
 // MinProtocol to ProtocolVersion speaks the same routes and fields; only

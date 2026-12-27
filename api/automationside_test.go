@@ -924,3 +924,31 @@ func TestACallEndsBetweenItsRequests(t *testing.T) {
 	x.settle(t)
 	x.want(t, step, "canceled", "canceled", "waiting", "canceled")
 }
+
+// A run stopped after a step's call made its turn, and before the reactor took
+// the answer: the turn was stopped with the run, and the step did not fail.
+func TestAStopBeforeACallSettlesFailsNoStep(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	x.add(t, gapScan)
+	called, settles := make(chan struct{}, 1), make(chan struct{})
+	x.r.stopAt = func(point, step string) bool {
+		if point == pointCalled && step == "scan" {
+			called <- struct{}{}
+			<-settles
+		}
+		return false
+	}
+	run := x.begin(t, token, "gap_scan", `{}`)
+	testwait.Recv(t, "the call's answer", called)
+	x.stopRun(t, run)
+	if j := x.theTurn(t, run, "scan"); j.State != queue.Cancelled {
+		t.Fatalf("its turn is %s", j.State)
+	}
+	close(settles)
+	x.settle(t)
+	v := x.view(t, run)
+	if v.State != queue.TurnCanceled || v.Steps[0].State != queue.TurnCanceled || v.Steps[0].Error != "" {
+		t.Errorf("the run is %s, its step %+v", v.State, v.Steps[0])
+	}
+}

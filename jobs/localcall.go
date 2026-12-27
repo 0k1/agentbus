@@ -34,8 +34,9 @@ import (
 	"github.com/staysup/agentbus/queue"
 )
 
-// localProtocol is the first runner protocol whose runners make local calls.
-const localProtocol = 20
+// localProtocol is the first runner protocol whose runners read a local call from
+// control again before each request, so one whose turn was stopped sends no more.
+const localProtocol = 22
 
 // MaxLocalAnswer bounds the body of a local call's answer: a text of
 // integration.MaxMCPAnswer, 4 MiB, each byte of which JSON may write as six.
@@ -209,7 +210,7 @@ func (s *Server) localWaiting(rn queue.Runner, attempt string, protocol int) []s
 	}
 	for _, id := range ids {
 		if c, ok := s.local.take(attempt, id); ok {
-			c.end <- localEnd{why: "the runner " + rn.Name + " runs an older AgentBus, which cannot call a server on its own machine: update AgentBus there"}
+			c.end <- localEnd{why: "the runner " + rn.Name + " runs an older AgentBus, which cannot call a server on its own machine safely: update AgentBus there"}
 		}
 	}
 	return nil

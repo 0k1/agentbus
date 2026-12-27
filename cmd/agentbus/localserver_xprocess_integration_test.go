@@ -125,7 +125,7 @@ func newDeskProxy(t *testing.T, base string) *deskProxy {
 		}
 		if p.old.Load() && attempt && strings.HasSuffix(r.URL.Path, "/heartbeat") {
 			b, _ := io.ReadAll(r.Body)
-			b = bytes.Replace(b, fmt.Appendf(nil, `"protocol":%d`, jobs.ProtocolVersion), []byte(`"protocol":19`), 1)
+			b = bytes.Replace(b, fmt.Appendf(nil, `"protocol":%d`, jobs.ProtocolVersion), []byte(`"protocol":21`), 1)
 			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(b)), int64(len(b))
 			r.Header.Set("Content-Length", strconv.Itoa(len(b)))
 		}

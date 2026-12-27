@@ -420,8 +420,17 @@ func (r *reactor) turnEnded(st *runState, s packages.AutomationStep, j queue.Job
 	return r.end(st, s, of, why)
 }
 
-// end writes that step s ended: failed with why, or completed for "".
+// end writes that step s ended: failed with why, or completed for "". A step cut
+// off because its run was stopped did not fail: the run's end, which is written
+// before anything of it is stopped, says so for a step that has none.
 func (r *reactor) end(st *runState, s packages.AutomationStep, of event.Automation, why string) error {
+	if why != "" {
+		if err := r.a.runOpen(st.id())(); errors.Is(err, queue.ErrRunEnded) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+	}
 	of.ID, of.Name, of.Run, of.Step = st.start.Automation.ID, st.start.Automation.Name, st.id(), s.ID
 	state := queue.TurnCompleted
 	if why != "" {
@@ -503,13 +512,6 @@ func (r *reactor) answer(ctx context.Context, st *runState, s packages.Automatio
 			return r.turnEnded(st, s, j)
 		}
 		if why != "" {
-			// Refused as the run was stopped: the run's end says so, for a step
-			// that has none.
-			if err := r.a.runOpen(st.id())(); errors.Is(err, queue.ErrRunEnded) {
-				return nil
-			} else if err != nil {
-				return err
-			}
 			return r.end(st, s, did, why)
 		}
 		return r.end(st, s, answered(st, s, c, text), "")
