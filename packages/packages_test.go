@@ -120,7 +120,7 @@ func TestOtherKindsRefusedByName(t *testing.T) {
 	// harness is no kind (his decision, 2026-12-17): installing software is
 	// no package's job.
 	_, err := Parse([]byte(strings.Replace(good, "kind: agent", "kind: harness", 1)))
-	if r := refusal(t, err); r.Field != "kind" || r.Why != "must be agent, integration, policy, program" {
+	if r := refusal(t, err); r.Field != "kind" || r.Why != "must be agent, integration, policy, tool, program" {
 		t.Errorf("harness: %v", r)
 	}
 }
@@ -179,7 +179,7 @@ func TestCheckFile(t *testing.T) {
 		{"agents/other.yaml", "package: is test_one, but the file is named other.yaml"},
 		{"programs/test_one.yaml", "kind: is agent, but programs/ holds program packages"},
 		{"agents/test_one.yml", "ends in .yaml"},
-		{"misc/test_one.yaml", "agents/, integrations/, policies/ or programs/"},
+		{"misc/test_one.yaml", "agents/, integrations/, policies/, tools/ or programs/"},
 	} {
 		if _, err := CheckFile(c.path, []byte(good)); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want %q", c.path, err, c.want)
@@ -198,11 +198,10 @@ func TestLoadFixtureRegistry(t *testing.T) {
 	for _, p := range s.List("") {
 		names = append(names, p.Package+":"+p.Source)
 	}
-	if got := strings.Join(names, " "); got != "test_lead:builtin test_plain:builtin github:builtin "+
-		"builder:framework organiser:framework poster:framework read_only:framework" {
+	if got := strings.Join(names, " "); got != "test_lead:builtin test_plain:builtin github:builtin" {
 		t.Fatalf("loaded %s", got)
 	}
-	if len(s.List(KindProgram)) != 0 || len(s.List(KindAgent)) != 2 || len(s.List(KindIntegration)) != 1 || len(s.List(KindPolicy)) != len(Presets()) {
+	if len(s.List(KindProgram)) != 0 || len(s.List(KindAgent)) != 2 || len(s.List(KindIntegration)) != 1 || len(s.List(KindPolicy)) != 0 {
 		t.Fatal("by kind")
 	}
 	p, ok := s.Get(KindAgent, "test_lead")
@@ -235,18 +234,30 @@ func TestLoadRefusesABadFile(t *testing.T) {
 	}
 }
 
-// A source build that was not packed carries none of the registry's
-// packages: only the framework's four policy presets.
-func TestBuiltinUnpacked(t *testing.T) {
+// Every build carries the registry's packages, with nothing packed by hand,
+// and each tool every install serves is one of them.
+func TestEveryBuildCarriesTheRegistry(t *testing.T) {
 	s, err := Builtin()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat("dist/agents"); err == nil {
-		t.Skip("this tree is packed (tools/pack-registry.sh)")
+	for _, c := range [][2]string{{KindTool, "ask_agent"}, {KindAgent, "reviewer"}, {KindIntegration, "github"}} {
+		if p, ok := s.Get(c[0], c[1]); !ok || p.Source != SourceBuiltin {
+			t.Errorf("the build lacks %s %s", c[0], c[1])
+		}
 	}
-	if all, pol := s.List(""), s.List(KindPolicy); len(all) != len(Presets()) || len(pol) != len(Presets()) {
-		t.Fatalf("an unpacked build lists %d built-ins, %d of them policies; want the %d presets only", len(all), len(pol), len(Presets()))
+	names := 0
+	for _, line := range strings.Split(defaultTools, "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			names++
+		}
+	}
+	if got := len(s.DefaultTools()); names == 0 || got != names {
+		t.Errorf("%d of the %d tools every install serves are in the build", got, names)
+	}
+	commit, err := embedded.ReadFile("dist/COMMIT")
+	if err != nil || len(strings.TrimSpace(string(commit))) != 40 {
+		t.Errorf("dist names no registry commit: %q %v", commit, err)
 	}
 }
 

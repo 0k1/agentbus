@@ -125,7 +125,7 @@ func TestPersistedFolderToolNotServed(t *testing.T) {
 func TestDefaultRemovedAndReaddedBehavesTheSame(t *testing.T) {
 	t.Parallel()
 	e := mcpEnv(t)
-	// The built-in tools are the five apps, ask_agent, start_agent,
+	// The built-in tools are ask_agent, a package, the four apps, start_agent,
 	// review_turn, run_command and update_files, and read_api and call_api.
 	if got := len(listToolSummaries(t, e)); got != 7 {
 		t.Fatalf("%d built-in tools, want 7", got)
@@ -136,10 +136,9 @@ func TestDefaultRemovedAndReaddedBehavesTheSame(t *testing.T) {
 	}
 	_, beforeCall := callText(t, e, mcpWriteTok, "ask_agent", `{"prompt":"x"}`)
 
-	// The stored definition of ask_agent: B15 makes it a default app (a workflow
-	// over the API), not a route tool.
+	// The stored definition of ask_agent: one call, from its package.
 	def := getToolDef(t, e, "ask_agent")
-	if def.Run.Kind != toolreg.RunApp || def.Run.App == nil || len(def.Run.App.Steps) == 0 {
+	if def.Run.Kind != toolreg.RunAPI || def.From == nil || def.From.Package != "ask_agent" || def.Run.Fields["prompt"] != "{inputs.prompt}" {
 		t.Fatalf("ask_agent definition: %+v", def)
 	}
 
@@ -152,9 +151,8 @@ func TestDefaultRemovedAndReaddedBehavesTheSame(t *testing.T) {
 		t.Fatal("ask_agent still listed after removal")
 	}
 
-	// Re-add the same definition as a custom tool.
-	b, _ := json.Marshal(def)
-	resp, body = do(t, e.req(t, "POST", "/api/v0/tools", bytes.NewReader(b)))
+	// Add it again, from its package.
+	resp, body = do(t, e.req(t, "POST", "/api/v0/tools", strings.NewReader(`{"from":{"package":"ask_agent"}}`)))
 	if resp.StatusCode != 201 {
 		t.Fatalf("POST ask_agent: %d %s", resp.StatusCode, body)
 	}
@@ -204,8 +202,8 @@ func TestToolListFactsOnly(t *testing.T) {
 
 	// The single tool route carries the full definition: for an app, its inputs
 	// and its workflow.
-	def := getToolDef(t, e, "ask_agent")
-	if def.Name != "ask_agent" || def.Run.Kind != toolreg.RunApp || def.Run.App == nil || def.Inputs == nil {
+	def := getToolDef(t, e, "start_agent")
+	if def.Name != "start_agent" || def.Run.Kind != toolreg.RunApp || def.Run.App == nil || def.Inputs == nil {
 		t.Fatalf("single tool not full: %+v", def)
 	}
 
@@ -252,7 +250,7 @@ func TestToolsRoutesGuardrails(t *testing.T) {
 	if code, _ := post(badSchema); code != 400 {
 		t.Errorf("malformed schema: %d", code)
 	}
-	// A name already served (ask_agent, the one built-in app).
+	// A name already served.
 	dup := `{"name":"ask_agent","description":"x","inputs":{"type":"object","properties":{}},"run":{"kind":"api","method":"GET","path":"/api/v0/turns"}}`
 	if code, _ := post(dup); code != 409 {
 		t.Errorf("duplicate: %d", code)

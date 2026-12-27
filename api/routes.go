@@ -261,11 +261,9 @@ var routes = slices.Concat([]route{
 			"An agent's turn token, in a new session only (409 in a session that already has turns): run_command asks for one in a workspace made from the asking turn's copy (POST /api/v0/workspaces with from), in the folder itself when the turn works there, or in the session's scratch, once that turn has ended, when it has no folder, and its result, delivered by an on, is the command, how it ended, its exit code and the end of its output. That one is held to its asking turn as a command always was: it never gets more than the turn may do (403, saying why). Its key decides it by runCommand; no rule reads the line. " +
 			"No other token may send one.",
 		body: TurnRequest{},
-		// B15: ask_agent is no longer a tool on this route; it is a default app
-		// (apps.go, askAgentApp) that opens a session, whose opening registers
-		// the on over it (reportToOpener), then calls this operation (startTurn). The route stays —
-		// the app and an agent's own call_api both call it — but ships no
-		// tool of its own. "A turn is a turn." It stays wrappable, so a person
+		// ask_agent is a tool package whose one call is this route
+		// (packages/dist/tools/ask_agent.yaml), so the route ships no tool of
+		// its own. "A turn is a turn." It stays wrappable, so a person
 		// may still build a custom tool (or app step) on it. Its delivery field
 		// was removed in 0.6.8 (410): no shortcuts in the API.
 		wrappable: true,
@@ -829,8 +827,10 @@ var routes = slices.Concat([]route{
 		tag:     "Tools",
 		summary: "Add a tool",
 		doc: "Add a custom tool in the stored format. A tool whose run kind is api names an AgentBus route by method and path; " +
-			"its call is made as that request, with the caller's own token. App steps cannot use streaming operations. A name already served is refused, and so is one an integration has, whether or not its service lists the tool now; a built-in that was removed may be re-added as a custom tool, which then behaves as any custom tool does.",
-		body:    toolreg.Tool{},
+			"its call is made as that request, with the caller's own token. " +
+			"Or send from alone, {\"from\": {\"package\": ...}}, to add a tool package: a tool that is one call on this API, with its inputs in place, made with the caller's own key, so every check of that route applies as to the same call by hand. Its answer is that call's own answer. It is listed to turns only, as ask_agent is. " +
+			"The tools every install serves, ask_agent for one, need no add; one that was removed can be added again this way. App steps cannot use streaming operations. A name already served is refused, and so is one an integration has, whether or not its service lists the tool now; a built-in that was removed may be re-added as a custom tool, which then behaves as any custom tool does.",
+		body:    NewTool{},
 		replies: []reply{ok(201, toolreg.Tool{}, "Added."), badRequest, fail(409, "A tool of that name already exists, an integration has the name, or there are too many."), storeFailed},
 		serve:   plain((*API).createTool)},
 	{method: "GET", path: "/api/v0/tools/{id}", op: "getTool", level: policy.Read, in: inNone,
@@ -1012,7 +1012,7 @@ var routes = slices.Concat([]route{
 		summary: "Call the API as tools",
 		doc: "AgentBus as a tool server, over the Model Context Protocol: stateless Streamable HTTP, one JSON-RPC message per POST, answered as JSON. An assistant connects with an API key, as Authorization: Bearer; a turn's harness is connected with the turn's own token.\n\n" +
 			"Both get two tools that reach the whole API with the caller's own rights. read_api makes one GET and is marked read-only. call_api makes any one call, by method, path and body. Both also read the guide, /docs/llms.txt, which says how to start and follow work: read it first. " +
-			"The tools of the ready integrations the key may use are listed too; one whose server runs on a runner is listed to a turn only. ask_agent, run_command and the other apps need a turn's session, so only a turn gets them.\n\n" +
+			"The tools of the ready integrations the key may use are listed too; one whose server runs on a runner is listed to a turn only. ask_agent, run_command, the other apps and any tool added from a package are for a turn, so only a turn gets them.\n\n" +
 			"Each call's own route decides it, as over HTTP. The reply of read_api or call_api is cut at 64 KiB, with a note naming, for a GET, the from argument that reads the next part; a write is never called again.\n\n" +
 			"tools/list answers the tools the token's key lets it call. " +
 			"The list is discovery only. tools/call sends the operation it names through this API with the same token, so it is refused, limited and answered exactly as that HTTP call is. " +
@@ -1214,14 +1214,12 @@ var packageRoutes = []route{
 		tag:     "Packages",
 		summary: "List packages",
 		doc: "The packages control serves, by kind and then name: facts only, with the first line of each description as summary, and needs, what it needs to work: a secret, something a runner must have, each with how to get it and whether it is met now, and for an agent the policy lines its role needs. They can be read before anything is added, and an unmet one stops no add. The whole package is read from GET /api/v0/packages/{kind}/{id}.\n\n" +
-			"Today these are the built-ins: the packages of the public registry repository, StaysUp/agentbus-registry, bundled into this release. " +
+			"Today these are the built-ins: the packages of the public registry repository, StaysUp/agentbus-registry, which every build carries, one made from source too. " +
 			"A folder of that repository holds one kind, one file per package: agents/ holds the agent packages, and agents/founder.yaml is the agent package founder. " +
-			"A build from source that was not packed (tools/pack-registry.sh) carries none of the registry's. " +
-			"Every build lists the four policy presets the framework carries itself, kind policy, source framework: read_only, builder, poster and organiser. " +
-			"A policy the registry packs under a preset's name replaces it, whole, with source builtin. " +
+			"A tool package is added with POST /api/v0/tools; the few every install serves, such as ask_agent, are served without it. " +
 			"Nothing reads a policy package yet: a key takes its policy in the call that makes it. " +
 			"A package of kind program is refused by its check, so none is listed.",
-		query:     []param{{name: "kind", doc: "Only packages of this kind: agent, integration, policy or program. Another word is 400."}},
+		query:     []param{{name: "kind", doc: "Only packages of this kind: agent, integration, policy, tool or program. Another word is 400."}},
 		replies:   []reply{ok(200, PackageList{}, "The packages."), badRequest},
 		wrappable: true,
 		serve:     plain((*API).listPackages)},
@@ -1229,7 +1227,7 @@ var packageRoutes = []route{
 		idDoc:   "The package's name, such as founder.",
 		tag:     "Packages",
 		summary: "Get a package",
-		doc: "One package, whole: its header, its inputs, its needs as the file has them (the list says which are met) and its spec, the body of its kind's create request with $inputs.<name> where an input's value goes. " +
+		doc: "One package, whole: its header, its inputs, its needs as the file has them (the list says which are met) and its spec, the body of its kind's create request with $inputs.<name> where an input's value goes. A tool has call in its place: one call on this API, with {inputs.<name>} where an input goes. " +
 			"kind is the singular word, agent, while the registry repository's folder is plural: agents/founder.yaml is GET /api/v0/packages/agent/founder.",
 		replies: []reply{ok(200, packages.Package{}, "The package."), badRequest, fail(404, "No such package.")},
 		serve:   (*API).getPackage},
@@ -1242,6 +1240,7 @@ var packageRoutes = []route{
 			"It refuses any field that could hold a secret (by its name, such as api_key or token, or a value shaped like a key), a value that holds $inputs other than as the whole value $inputs.<name>, an input no field uses, and the kind program, which this release does not add yet; harness is no kind. " +
 			"An agent's spec is checked as POST /api/v0/agents checks its body, with each input's default, first enum value or a fitting sample in its place. " +
 			"An agent package may have needs, with policy only: the lines its role needs, checked as the policy of POST /api/v0/keys is, with no $inputs. Another field there, such as a harness or a server it depends on, is refused: this release matches no runner to them. " +
+			"A tool's call is checked against this API: refused are a route that does not exist or that no turn may call, a body field the route does not take, an input the package does not have or does not use, an input in the path that may be absent, and more than one call. " +
 			"A policy's spec (allow, forbid) is checked by its shape: each line has an action, and optionally on and except; on, present, and each object of except must be written Type::name, never empty; " +
 			"an input stands only in on, each one required or with a default, and its default and every enum value an object; no field takes a decimal. A line that names an action, a type or an object AgentBus does not know is kept: warnings names it, and it matches nothing.",
 		body:    packages.Package{},

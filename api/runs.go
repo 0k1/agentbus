@@ -73,8 +73,10 @@ type TurnRequest struct {
 type Started struct {
 	Session string `json:"session" doc:"The turn's session: a new one, or the session sent. A review's is a session of its own."`
 	Turn    string `json:"turn" doc:"The turn's id. Every event of the turn carries it in turn; GET /api/v0/turns/{id} follows it from now on. For a message offered as a note: the id its turn takes if it has to run. Until it runs, and for good once it is delivered, no turn of that id shows: GET /api/v0/turns/{id} answers 404, and the turn list leaves it out."`
-	State   string `json:"state" doc:"working: a runner started it. submitted: it waits for jobs ahead in its workspace's lane (ahead says how many), or for a runner, or, for delegated work, for a place. A retry of a turn that has ended says how it ended: completed, failed or canceled. For a message offered as a note (steer offered), the message's state instead, as GET /api/v0/sessions/{id}/messages/{message} says it: pending, or delivered (delivered_to names the turn given it); once it runs as a turn of its own, that turn's state."`
-	BaseURL string `json:"base_url,omitempty" doc:"The address the agent uses, <service>/s/<session>/t/<turn>. Present only when this service runs the turn itself. Absent while submitted, and since 0.6.7 on agentbus up too: every turn runs on a runner, and that runner serves its gateway (up's built-in runner is a process of its own)."`
+	// Workspace is where the turn runs, from its job.
+	Workspace ids.WorkspaceID `json:"workspace,omitempty" doc:"The workspace the turn runs in. Absent for a session with no folder, which runs in scratch."`
+	State     string          `json:"state" doc:"working: a runner started it. submitted: it waits for jobs ahead in its workspace's lane (ahead says how many), or for a runner, or, for delegated work, for a place. A retry of a turn that has ended says how it ended: completed, failed or canceled. For a message offered as a note (steer offered), the message's state instead, as GET /api/v0/sessions/{id}/messages/{message} says it: pending, or delivered (delivered_to names the turn given it); once it runs as a turn of its own, that turn's state."`
+	BaseURL   string          `json:"base_url,omitempty" doc:"The address the agent uses, <service>/s/<session>/t/<turn>. Present only when this service runs the turn itself. Absent while submitted, and since 0.6.7 on agentbus up too: every turn runs on a runner, and that runner serves its gateway (up's built-in runner is a process of its own)."`
 	// Existing marks the answer to a retry: the idempotency key had already
 	// made this turn.
 	Existing bool `json:"existing,omitempty" doc:"True when idempotency_key had already made this turn, so nothing new was made."`
@@ -325,6 +327,15 @@ func (a *API) foreignTurnOpen(session string) (bool, error) {
 	}), nil
 }
 
+// jobPlace is the workspace turn job j runs in, "" for one in scratch, whose
+// job names the session that owns the scratch there (queue.Spec).
+func jobPlace(j queue.Job) ids.WorkspaceID {
+	if j.Spec.Scratch != "" {
+		return ""
+	}
+	return j.Spec.Workspace
+}
+
 // answerQueued answers a turn's job write: its refusal, or the turn.
 func (a *API) answerQueued(w http.ResponseWriter, r *http.Request, job queue.Job, created bool, err error) {
 	var removed *queue.RunnerRemovedError
@@ -372,7 +383,7 @@ func (a *API) answerQueued(w http.ResponseWriter, r *http.Request, job queue.Job
 // behind jobs in its workspace's lane says how many are ahead, including a
 // job that is still finishing.
 func (a *API) answerCreated(w http.ResponseWriter, j queue.Job) {
-	st := Started{Session: j.Session, Turn: j.Turn, State: queue.TurnSubmitted, Message: j.Links.Message, Steer: j.Links.Steer}
+	st := Started{Session: j.Session, Turn: j.Turn, Workspace: jobPlace(j), State: queue.TurnSubmitted, Message: j.Links.Message, Steer: j.Links.Steer}
 	if j.Hidden() {
 		st.State = queue.MessagePending
 	}
@@ -555,18 +566,18 @@ func (a *API) answerStarted(w http.ResponseWriter, id string, existing bool) {
 		if j.Ended != nil {
 			// As in GET /api/v0/turns/{id}, the job decides how the turn
 			// ended. Saving the changes can fail after the agent exits.
-			writeJSON(w, http.StatusAccepted, Started{Session: j.Session, Turn: turn, State: queue.TurnState(j.State), Existing: existing, Message: j.Links.Message})
+			writeJSON(w, http.StatusAccepted, Started{Session: j.Session, Turn: turn, Workspace: jobPlace(j), State: queue.TurnState(j.State), Existing: existing, Message: j.Links.Message})
 			return
 		}
 		st := a.startedRunning(j, turn, existing)
-		st.Message = j.Links.Message
+		st.Message, st.Workspace = j.Links.Message, jobPlace(j)
 		writeJSON(w, http.StatusAccepted, st)
 		return
 	}
 	if j.Hidden() {
 		// A message offered as a note: its state, never a turn's.
 		state, to := queue.MessageState(j)
-		st := Started{Session: j.Session, Turn: j.Turn, State: state, Existing: existing,
+		st := Started{Session: j.Session, Turn: j.Turn, Workspace: jobPlace(j), State: state, Existing: existing,
 			Message: j.Links.Message, Steer: j.Links.Steer, DeliveredTo: to}
 		if state == queue.MessagePending {
 			if st.Ahead, err = a.turnsAhead(j.ID); err != nil {
@@ -581,7 +592,7 @@ func (a *API) answerStarted(w http.ResponseWriter, id string, existing bool) {
 		a.notStarted(w, j)
 		return
 	}
-	st := Started{Session: j.Session, Turn: j.Turn, State: queue.TurnSubmitted, Existing: existing, Message: j.Links.Message, Steer: j.Links.Steer}
+	st := Started{Session: j.Session, Turn: j.Turn, Workspace: jobPlace(j), State: queue.TurnSubmitted, Existing: existing, Message: j.Links.Message, Steer: j.Links.Steer}
 	if j.Session != "" {
 		if st.Ahead, err = a.turnsAhead(j.ID); err != nil {
 			a.internal(w)

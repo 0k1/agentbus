@@ -400,8 +400,10 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 		}
 		// The reply names the turn's message too (0.6.14): control's id.
 		msg, _ := out["message"].(string)
-		if strings.HasSuffix(base, "/t/"+next) || !strings.HasPrefix(msg, "m_") ||
-			strings.TrimSpace(raw) != `{"session":"`+id+`","turn":"`+next+`","state":"working"`+again+`,"message":"`+msg+`"}` ||
+		// And the workspace it runs in, the session's own (0.7.6).
+		ws, _ := snapSession(t, svc, tok, id)["workspace"].(string)
+		if ws == "" || strings.HasSuffix(base, "/t/"+next) || !strings.HasPrefix(msg, "m_") ||
+			strings.TrimSpace(raw) != `{"session":"`+id+`","turn":"`+next+`","workspace":"`+ws+`","state":"working"`+again+`,"message":"`+msg+`"}` ||
 			out["base_url"] != session+"/t/"+next {
 			t.Fatalf("%s: %s, want 202 with the same id, a new turn, and the session's base URL with it", name, raw)
 		}

@@ -272,13 +272,23 @@ func New(cfg Config) (*API, error) {
 		}
 	}
 	apps := defaultApps()
+	// The tool packages every install serves. One this build cannot serve
+	// stops the service, as a default app does.
+	var packaged []toolreg.Tool
+	for _, p := range cfg.Packages.DefaultTools() {
+		t, bad := packageTool(routeIndex(), p)
+		if bad != nil {
+			return nil, fmt.Errorf("api: tool package %s: %w", p.Package, bad)
+		}
+		packaged = append(packaged, t)
+	}
 	calls := apiTools()
 	for i := range calls {
 		if why := toolreg.Check(&calls[i]); why != "" {
 			return nil, fmt.Errorf("api: default tool %s: %s", calls[i].Name, why)
 		}
 	}
-	reg.SetDefaults(append(append(defaultTools(tools, schemas), apps...), calls...))
+	reg.SetDefaults(slices.Concat(defaultTools(tools, schemas), packaged, apps, calls))
 	a := &API{cfg: cfg, spec: desc, runnerSpec: runnerDesc,
 		registry: reg, routes: routeIndex(), byOp: opIndex(),
 		hosts:    []string{"127.0.0.1:" + cfg.Port, "localhost:" + cfg.Port, "[::1]:" + cfg.Port},
