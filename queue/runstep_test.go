@@ -25,7 +25,7 @@ func newRunRig(t *testing.T) *runRig {
 func (x *runRig) step(run, s string) Job {
 	x.t.Helper()
 	ask := &StepAsk{Step: Step{Automation: "a", Run: run, Step: s}, Open: func() error { return nil }}
-	j, _, err := x.q.CreateAskedTurn(DefaultTeam, Asked{Key: run + "." + s, Scope: StepScope(run), Sent: s, Step: ask}, Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, Links{KeyID: x.key})
+	j, _, err := x.q.CreateAskedTurn(DefaultTeam, Asked{Key: run + "." + s, Scope: StepScope(run), Sent: s, Step: ask}, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, Links{KeyID: x.key})
 	if err != nil {
 		x.t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func (x *runRig) step(run, s string) Job {
 
 // below makes a turn with links l.
 func (x *runRig) below(l Links) (Job, error) {
-	j, _, err := x.q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, l)
+	j, _, err := x.q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, l)
 	return j, err
 }
 
