@@ -980,7 +980,7 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 		e := newJobsEnv(t)
 		sid := seenSession(t, e)
 		k := makeKeyAs(t, e, token, "asks")
-		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"},
+		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"},
 			queue.Links{KeyID: k.ID, KeyName: k.Name})
 		if err != nil {
 			t.Fatal(err)
@@ -1265,7 +1265,7 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 				e := newJobsEnv(t)
 				sid := seenSession(t, e)
 				k := makeKeyAs(t, e, token, "mcp-root")
-				j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"},
+				j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"},
 					queue.Links{KeyID: k.ID, KeyName: k.Name})
 				if err != nil {
 					t.Fatal(err)
@@ -1608,7 +1608,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 			t.Fatal(err)
 		}
 		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "",
-			queue.Spec{Session: ids.SessionID(sID), Workspace: ids.WorkspaceID(wsID), FolderRef: ref, Machine: machine, Isolate: true, Harness: "claude", Prompt: "work"},
+			queue.Spec{Session: ids.SessionID(sID), Workspace: ids.WorkspaceID(wsID), FolderRef: ref, Machine: machine, Isolate: true, Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "work"},
 			queue.Links{})
 		if err != nil {
 			t.Fatal(err)
@@ -1653,7 +1653,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		wsID := queue.NewID("ws_")
 		sID := "s_upd_" + tag
 		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "",
-			queue.Spec{Session: ids.SessionID(sID), Workspace: ids.WorkspaceID(wsID), FolderRef: ref, Machine: machine, Isolate: true, Harness: "claude", Prompt: "upd"},
+			queue.Spec{Session: ids.SessionID(sID), Workspace: ids.WorkspaceID(wsID), FolderRef: ref, Machine: machine, Isolate: true, Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "upd"},
 			queue.Links{KeyID: k.ID, KeyName: k.Name})
 		if err != nil {
 			t.Fatal(err)
@@ -1931,7 +1931,7 @@ func TestADirectTurnMayRevokeItsOwnKey(t *testing.T) {
 		k := makeKeyAs(t, e, token, name)
 		sid := seenSession(t, e)
 		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "",
-			queue.Spec{Session: ids.SessionID(sid), Harness: "claude", Folder: "/x", Prompt: "direct"},
+			queue.Spec{Session: ids.SessionID(sid), Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "direct"},
 			queue.Links{KeyID: k.ID, KeyName: k.Name})
 		if err != nil {
 			t.Fatal(err)
@@ -2011,7 +2011,7 @@ func TestGETWorkRoutesRefuseRevokedKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "",
-		queue.Spec{Session: ids.SessionID(sID), Workspace: ids.WorkspaceID(wsID), FolderRef: ref, Machine: machine, Isolate: true, Harness: "claude", Prompt: "work"},
+		queue.Spec{Session: ids.SessionID(sID), Workspace: ids.WorkspaceID(wsID), FolderRef: ref, Machine: machine, Isolate: true, Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "work"},
 		queue.Links{})
 	if err != nil {
 		t.Fatal(err)

@@ -151,7 +151,7 @@ func TestOneCallFirstTurnFullQueueLeavesNothing(t *testing.T) {
 	saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)
 	e.folderRef(t, namedDir(t, "solo"))
 	for i := 0; ; i++ {
-		_, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "fill"}, queue.Links{})
+		_, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "fill"}, queue.Links{})
 		if err != nil {
 			if err != queue.ErrFull || i > queue.MaxQueued {
 				t.Fatalf("filling the queue: %v after %d", err, i)

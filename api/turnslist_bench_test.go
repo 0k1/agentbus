@@ -60,7 +60,7 @@ func BenchmarkTurnsList(b *testing.B) {
 		b.Fatal(err)
 	}
 	for range 20 {
-		if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/f", Prompt: "do it", Machine: "con_00000000000000aa"}, queue.Links{}); err != nil {
+		if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/f", Prompt: "do it", Machine: "con_00000000000000aa"}, queue.Links{}); err != nil {
 			b.Fatal(err)
 		}
 	}

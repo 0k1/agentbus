@@ -68,7 +68,7 @@ func dueNames(evs []event.Event) []string {
 func dueTurn(t *testing.T, q *queue.Queue, key, session string) queue.Job {
 	t.Helper()
 	j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, key,
-		queue.Spec{Harness: "claude", Folder: "/x", Prompt: dueSecret, Session: ids.SessionID(session)}, queue.Links{})
+		queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: dueSecret, Session: ids.SessionID(session)}, queue.Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestDueFactsKeepTheirOrderPastAFailure(t *testing.T) {
 // insert (queue/retry.go), and has its turn.asked too, with its origin.
 func TestContinueIsAsked(t *testing.T) {
 	e := newRetryEnv(t)
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: dueSecret}, queue.Links{}); err != nil {
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: dueSecret}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
 	first := e.run(t, agentFailed, func(j queue.Job) { e.call(t, j, 1, 502, gateway.Unreached) })

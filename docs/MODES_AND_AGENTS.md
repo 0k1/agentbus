@@ -41,6 +41,9 @@ session on a folder, a Copy agent works in a copy and a Direct agent in the
 folder itself.
 
 An agent can start from a package: a ready-made agent with a name, a role and a mode.
+`claude`, `codex`, `agy` and `opencode` are general ones, with no role. A tool's name alone runs
+nothing: add its package first, or save an agent of your own. `shell` is no agent. It runs a command
+line, and is there on every install.
 `GET /api/v0/packages?kind=agent` lists them, and
 `POST /api/v0/agents {"from": {"package": "reviewer"}, "with": {"harness": "codex"}}` makes one.
 Fields you send win over the package's. The package grants nothing: only who may make an agent
@@ -122,10 +125,13 @@ back.
   agent to work with no folder. A Direct agent that works in a copy, asked from
   a Copy session say, is in the box there. When you save a Copy agent with
   `box: none`, AgentBus says that on a folder the box stays.
-- **What an agent hands on.** A command (`run_command`), or a harness named by
-  itself, such as `claude`, runs in the box when the turn that asked is in it. A
-  saved agent runs as it is saved, whoever asks it. Your own "!" line runs with
-  no wall, like your terminal, except in a copy.
+- **What an agent hands on.** A command (`run_command`) runs in its caller's box
+  and with its caller's key: in the box when the turn that asked is in it, and
+  never able to do what that turn could not. An agent runs as it is saved,
+  whoever asks it. One saved with `"box": "asker"` runs in the box of whoever
+  asks it, as a command does. Your own "!" line runs with no wall, like your
+  terminal, except in a copy, or when the key that sends it does not allow
+  `Box::none`.
 - **Outside a copy, caches last one turn.** Package and build caches go in the
   turn's temp folder, so each turn starts with empty ones. In a copy they last
   as long as the copy.

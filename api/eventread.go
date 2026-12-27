@@ -298,8 +298,8 @@ func (r *eventReader) key(id, name string) bool {
 	return r.c.readsKey(queue.Key{ID: id, Name: name})
 }
 
-// agent says the caller reads agent id, a removed one by the name it had. A
-// harness by itself is named by its own name.
+// agent says the caller reads agent id, a removed one by the name it had. One
+// that has none, such as a command, is named by its id.
 func (r *eventReader) agent(id ids.AgentID) bool {
 	if r.a.cfg.Agents == nil {
 		return false

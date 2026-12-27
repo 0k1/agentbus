@@ -264,7 +264,7 @@ func TestOneCallAskRefusedLeavesNothing(t *testing.T) {
 	refused("a session with report", `{"session":"`+grants["tok_direct"].Session+`","prompt":"hi","report":"done","idempotency_key":"k-no"}`, http.StatusBadRequest, "report is for a first turn")
 	refused("no such agent", `{"agent":"Nobody","prompt":"hi","idempotency_key":"k-no"}`, http.StatusBadRequest, "not a saved agent")
 	for i := 0; ; i++ {
-		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "fill"}, queue.Links{}); err == queue.ErrFull {
+		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "fill"}, queue.Links{}); err == queue.ErrFull {
 			break
 		} else if err != nil || i > queue.MaxQueued {
 			t.Fatalf("filling the queue: %v after %d", err, i)

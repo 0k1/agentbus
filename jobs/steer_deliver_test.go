@@ -33,7 +33,7 @@ func TestSteerDeliversToAnAskerOnlyAsATurn(t *testing.T) {
 				t.Fatal(err)
 			}
 			session := a.Session
-			if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Session: "s_target", Harness: "claude", Folder: "/target", Prompt: "ask"}, queue.Links{}); err != nil {
+			if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Session: "s_target", Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/target", Prompt: "ask"}, queue.Links{}); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: session}, "s_target", queue.OnReportDone, "", queue.Maker{}, 0); err != nil {

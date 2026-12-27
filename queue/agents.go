@@ -9,9 +9,9 @@ package queue
 // when the agent's turns run. The schema holds the rule that every agent has
 // one: agents.key is NOT NULL, and names a key of that same agent.
 //
-// Agent rows come in three states (agentrow): the person's; removed, whose key
-// has ended; and built in, one for each harness a turn may name by itself
-// (claude, the shell), so such a turn acts with a key too.
+// Agent rows come in two states (agentrow): the person's, and removed, whose key
+// has ended. A command is no agent, so it has no row: it acts with its caller's
+// key (box.go).
 
 import (
 	"crypto/rand"
@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/agentrow"
-	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
 )
@@ -52,20 +51,9 @@ CREATE TABLE IF NOT EXISTS agent_changes (
 );
 `
 
-// ErrNoAgentKey: a turn names an agent that has no row, so no key.
+// ErrNoAgentKey: a turn names an agent that has no row, so no key, or a command
+// has no caller whose key it could act with.
 var ErrNoAgentKey = errors.New("queue: the turn's agent has no key")
-
-// builtIns are the harnesses a turn may name by themselves: each with a
-// subscription of its own, and each with no model (the shell).
-func builtIns() []string {
-	var out []string
-	for _, h := range harness.All() {
-		if i := h.Info(); i.NoModel || harness.Offers(i, harness.Subscription) {
-			out = append(out, i.Name)
-		}
-	}
-	return out
-}
 
 // agentKeyName is the name of agent id's key.
 func agentKeyName(id string) string { return "agent " + id }
@@ -274,57 +262,11 @@ func valuelessKeyTx(tx *sql.Tx, name, agent, maker string, spec policy.Spec, by 
 	return key, nil
 }
 
-// builtInsTx gives every built-in harness that has no row one, with a key made
-// by root. again also gives a new key to one whose key has ended: only when a
-// new root was made, since the old root took them all with it.
-func builtInsTx(tx *sql.Tx, root string, again bool, now time.Time) error {
-	for _, name := range builtIns() {
-		var state, key string
-		err := tx.QueryRow(`SELECT state, key FROM agents WHERE id = ?`, name).Scan(&state, &key)
-		found := err == nil
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("queue: read agent: %w", err)
-		}
-		if found {
-			if !again || state != agentrow.BuiltIn {
-				continue
-			}
-			if err := live(tx, DefaultTeam, []string{key}); err == nil {
-				continue
-			} else if !errors.Is(err, ErrTreeRevoked) {
-				return err
-			}
-		}
-		if key, err = agentKeyTx(tx, name, root, policy.Spec{}, nil, now); err != nil {
-			return err
-		}
-		if !found {
-			if err := putAgentTx(tx, name, nil, agentrow.BuiltIn, key, now); err != nil {
-				return err
-			}
-			continue
-		}
-		if _, err := tx.Exec(`UPDATE agents SET key = ?, updated = ? WHERE id = ?`, key, nanos(now), name); err != nil {
-			return fmt.Errorf("queue: write agent: %w", err)
-		}
-	}
-	return nil
-}
-
-// agentOfSpec is the id of the agent row a turn of spec acts as: its saved
-// agent, or the harness it names by itself.
-func agentOfSpec(spec Spec) string {
-	if spec.AgentID != "" {
-		return string(spec.AgentID)
-	}
-	return spec.Harness
-}
-
 // keyOfAgent is the key the agent of a turn of spec acts with. ErrNoAgentKey
 // when no row holds the agent: such a turn is never made.
 func keyOfAgent(db rowReader, spec Spec) (string, error) {
 	var key string
-	err := db.QueryRow(`SELECT key FROM agents WHERE id = ?`, agentOfSpec(spec)).Scan(&key)
+	err := db.QueryRow(`SELECT key FROM agents WHERE id = ?`, string(spec.AgentID)).Scan(&key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNoAgentKey
 	}

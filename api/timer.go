@@ -70,7 +70,7 @@ const (
 	timerBadKey   = "key must be your own key or one it made, by its id or its name (GET /api/v0/keys lists them)"
 	timerTwoKeys  = "two keys have that name: send the key's id (GET /api/v0/keys lists them)"
 	timerBadTurn  = "turn is required: an object with prompt, and with agent or session, as POST /api/v0/turns takes them"
-	timerNoShell  = "a timer starts a saved agent's turn, never a command line: shell is no saved agent"
+	timerNoShell  = "a timer starts a saved agent's turn, never a command line"
 	timerNoAgent  = "a timer's turn needs agent, or session to continue one"
 )
 

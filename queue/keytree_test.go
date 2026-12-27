@@ -15,7 +15,7 @@ import (
 // agent's.
 func treeJob(t *testing.T, q *Queue, l Links) Job {
 	t.Helper()
-	j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, l)
+	j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, l)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestOnlyTheKeyThatMakesTheAskIsChecked(t *testing.T) {
 	if _, err := q.RevokeKey(DefaultTeam, k.ID, now); err != nil {
 		t.Fatal(err)
 	}
-	spec := Spec{Harness: "claude", Folder: "/x", Prompt: "the result"}
+	spec := Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "the result"}
 	for name, l := range map[string]Links{
 		"its own ask":                      {KeyID: k.ID, KeyName: k.Name},
 		"a delivery of an on the key made": {ResultOf: &ResultOf{Job: "job_other", Turn: "t_other"}, MadeBy: k.ID},
@@ -197,10 +197,10 @@ func TestSignInRotationEndsNothingItMade(t *testing.T) {
 	}
 }
 
-// With the root revoked every key has ended, the built-in agents' too. A
-// sign-in made on the machine, with no key, is the way back in: it gets a new
-// root, and a harness named by itself works again. The person's agent stays
-// ended: what the old root made is not brought back.
+// With the root revoked every key has ended, the agents' too. A sign-in made on
+// the machine, with no key, is the way back in: it gets a new root, and a
+// command, which acts with its caller's key, works again. The person's agent
+// stays ended: what the old root made is not brought back.
 func TestSignInAfterTheRootIsRevoked(t *testing.T) {
 	q := keysQueue(t)
 	now := time.Unix(1_800_000_000, 0)
@@ -211,7 +211,7 @@ func TestSignInAfterTheRootIsRevoked(t *testing.T) {
 	if _, err := q.RevokeKey(DefaultTeam, root, now); err != nil {
 		t.Fatal(err)
 	}
-	spec := Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}
+	spec := Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}
 	if _, _, err := q.Create(DefaultTeam, KindTurn, "", spec, Links{}); !errors.Is(err, ErrTreeRevoked) {
 		t.Fatalf("a turn with every key ended: %v, want ErrTreeRevoked", err)
 	}
@@ -222,10 +222,9 @@ func TestSignInAfterTheRootIsRevoked(t *testing.T) {
 	if _, err := q.KeyByHash("h-back"); err != nil || k.MadeBy == "" || k.MadeBy == root {
 		t.Fatalf("the sign-in: %+v %v, want it live below a new root", k, err)
 	}
-	if _, _, err := q.Create(DefaultTeam, KindTurn, "", spec, Links{KeyID: k.ID}); err != nil {
-		t.Errorf("a harness named by itself: %v, want made", err)
+	if j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "shell", Folder: "/x", Prompt: "ls"}, Links{KeyID: k.ID}); err != nil || j.Spec.AgentKey != k.MadeBy {
+		t.Errorf("a command: %+v %v, want it made with the sign-in's maker's key", j.Spec, err)
 	}
-	spec.AgentID = "a_1"
 	if _, _, err := q.Create(DefaultTeam, KindTurn, "", spec, Links{KeyID: k.ID}); !errors.Is(err, ErrTreeRevoked) {
 		t.Errorf("a turn of the old root's agent: %v, want ErrTreeRevoked", err)
 	}

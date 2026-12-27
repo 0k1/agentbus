@@ -206,6 +206,7 @@ func signInWith(t *testing.T, svc *service, code string) string {
 // the person removes the file, the key still works.
 func TestFirstKeyWorksAfterItsFileIsRemoved(t *testing.T) {
 	t.Parallel()
+	ownEnv(t).Setenv(newFolderEnv, "1")
 	home := t.TempDir()
 	svc := keysService(t, home)
 	key := readToken(t, home)

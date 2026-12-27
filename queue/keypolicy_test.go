@@ -257,7 +257,7 @@ func TestASignInActsAsItsMaker(t *testing.T) {
 // runningTurn makes a turn asked with key and starts it on a runner.
 func runningTurn(t *testing.T, q *Queue, r Runner, key Key) Job {
 	t.Helper()
-	j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/f" + key.Name, Prompt: "p"}, Links{KeyID: key.ID, KeyName: key.Name})
+	j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/f" + key.Name, Prompt: "p"}, Links{KeyID: key.ID, KeyName: key.Name})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +326,7 @@ func TestANarrowingReachesTheNextTurn(t *testing.T) {
 	root := testRoot(t, q)
 	own := agentKey(t, q, "claude")
 	running := runningTurn(t, q, r, root)
-	waiting, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/later", Prompt: "p"}, Links{KeyID: root.ID})
+	waiting, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/later", Prompt: "p"}, Links{KeyID: root.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +382,7 @@ func TestTheEndOfTheAgentsKeyReachesTheNextTurn(t *testing.T) {
 func TestARevokeBeforeTheStart(t *testing.T) {
 	q, _ := open(t)
 	r := runner(t, q, 5)
-	j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/f", Prompt: "p"}, Links{KeyID: testRoot(t, q).ID})
+	j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/f", Prompt: "p"}, Links{KeyID: testRoot(t, q).ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -573,7 +573,7 @@ func TestOpenWork(t *testing.T) {
 	running := runningTurn(t, q, r, key)
 	queued := func(folder string, k Key) Job {
 		t.Helper()
-		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: folder, Prompt: "p"}, Links{KeyID: k.ID})
+		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: folder, Prompt: "p"}, Links{KeyID: k.ID})
 		if err != nil {
 			t.Fatal(err)
 		}

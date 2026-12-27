@@ -8,11 +8,15 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/queue/queuetest"
 )
 
 // memKeys is a KeyStore in memory, for an API a test builds with no queue.
@@ -39,6 +43,24 @@ func keysIn(q *queue.Queue, key string) queueKeys {
 		panic(err)
 	}
 	return queueKeys{q, k.ID}
+}
+
+// savedIn is q's saved agents, with the general ones (queuetest.General) saved
+// first, nothing of them due to the record. Call it once q has a key.
+func savedIn(t testing.TB, q *queue.Queue, owner string) *agents.Store {
+	t.Helper()
+	err := queuetest.General(q, ids.OwnerID(owner))
+	if err == nil {
+		_, err = q.SettleDue(100, func(queue.Due) error { return nil }, nil)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := agents.Open(q, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(owner)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return saved
 }
 
 // queueKeys is a queue as the key store. A turn that a test's fake token names

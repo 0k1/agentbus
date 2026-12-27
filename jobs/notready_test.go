@@ -94,7 +94,7 @@ func TestChangesNotReadyUntilTheFinisherEnds(t *testing.T) {
 	}
 
 	// The first turn, in a copy of the folder.
-	first, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x",
+	first, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "x",
 		FolderRef: folder, Machine: machine, Isolate: true}, queue.Links{})
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +116,7 @@ func TestChangesNotReadyUntilTheFinisherEnds(t *testing.T) {
 	}
 
 	// A later turn of the same session.
-	second, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Session: ids.SessionID(first.Session), Prompt: "y"}, queue.Links{})
+	second, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(first.Session), Prompt: "y"}, queue.Links{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -97,7 +97,7 @@ func newUpdateWorldWith(t *testing.T, first func(folder string)) *updateWorld {
 	if !w.space.Shadow {
 		t.Skip("the copy made no private git on this disk")
 	}
-	w.spec = queue.Spec{Harness: "claude", FolderRef: ref, Machine: w.reg.Machine(), Isolate: true}
+	w.spec = queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: ref, Machine: w.reg.Machine(), Isolate: true}
 	return w
 }
 

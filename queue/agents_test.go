@@ -91,7 +91,8 @@ func TestNoAgentWithoutItsOwnKey(t *testing.T) {
 // act with, and none stands in for one.
 func TestATurnNeedsItsAgentsKey(t *testing.T) {
 	q := keysQueue(t)
-	for _, spec := range []Spec{{Harness: "claude", AgentID: "a_nobody", Folder: "/x", Prompt: "hi"}, {Harness: "nothing", Folder: "/x", Prompt: "hi"}} {
+	for _, spec := range []Spec{{Harness: "claude", AgentID: "a_nobody", Folder: "/x", Prompt: "hi"}, {Harness: "nothing", Folder: "/x", Prompt: "hi"},
+		{Harness: "claude", Folder: "/x", Prompt: "hi"}} { // a harness's name alone is no agent
 		if _, _, err := q.Create(DefaultTeam, KindTurn, "", spec, Links{}); !errors.Is(err, ErrNoAgentKey) {
 			t.Errorf("%+v: %v, want ErrNoAgentKey", spec, err)
 		}
@@ -99,7 +100,7 @@ func TestATurnNeedsItsAgentsKey(t *testing.T) {
 	j := treeJob(t, q, Links{})
 	var agent string
 	if err := q.db.QueryRow(`SELECT agent FROM api_keys WHERE id = ?`, j.Spec.AgentKey).Scan(&agent); err != nil || agent != "claude" {
-		t.Errorf("a turn on claude by name acts with %q (%v), want the built-in agent's key", agent, err)
+		t.Errorf("a turn on claude acts with the key of %q (%v), want its agent's", agent, err)
 	}
 }
 
@@ -229,8 +230,8 @@ func TestEveryKeysMakingAndEndIsDue(t *testing.T) {
 			t.Errorf("key %s: made told %v, end told %v; want its making, and its end %v", name, made[id], ended[id], over)
 		}
 	}
-	// Two roots, script, the sign-in, the agent's, and the built-in ones twice.
-	if want := 5 + 2*len(builtIns()); n != want {
+	// Two roots, script, the sign-in, and the agent's.
+	if want := 5; n != want {
 		t.Errorf("%d keys, want %d", n, want)
 	}
 }
@@ -251,7 +252,7 @@ func TestAFileOfAnotherShapeIsRefused(t *testing.T) {
 	for _, c := range []struct {
 		mark string
 		want error
-	}{{"0.7.3", ErrNotUpgraded}, {"", ErrTooOld}, {"9.9.9", ErrOtherShape}} {
+	}{{"0.7.4", ErrNotUpgraded}, {"0.7.3", ErrTooOld}, {"", ErrTooOld}, {"9.9.9", ErrOtherShape}} {
 		db, err := OpenFile(path, false)
 		if err != nil {
 			t.Fatal(err)

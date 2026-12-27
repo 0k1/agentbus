@@ -102,6 +102,9 @@ exec '%s' "$@"
 
 			files := map[string]string{gh: github, ask: tool, reviewer: named("reviewer"),
 				"agents/builder.yaml": named("builder"), "agents/designer.yaml": named("designer")}
+			for _, general := range []string{"agy", "claude", "codex", "opencode"} {
+				files["agents/"+general+".yaml"] = named(general)
+			}
 			for f, text := range c.change {
 				files[f] = text
 			}
