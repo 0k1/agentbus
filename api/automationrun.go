@@ -213,6 +213,7 @@ type RunFacts struct {
 	State      string     `json:"state" doc:"working, completed, failed or canceled (stopped)."`
 	Error      string     `json:"error,omitempty" doc:"Why it failed or was stopped."`
 	FailedStep string     `json:"failed_step,omitempty" doc:"The step that failed; of several, the first."`
+	Trigger    string     `json:"trigger" doc:"What started it: call, step (a step of another run), schedule or event."`
 	Started    time.Time  `json:"started"`
 	Ended      *time.Time `json:"ended,omitempty"`
 }
@@ -221,6 +222,7 @@ type RunFacts struct {
 type RunList struct {
 	Runs       []RunFacts `json:"runs" doc:"Newest first."`
 	NextBefore *int64     `json:"next_before" doc:"The before for the next, older page, or null when there is none."`
+	RunsHidden bool       `json:"runs_hidden,omitempty" doc:"With automation: true when your key may not read the runs of an automation of that name (getRun), so an empty runs does not say that there are none. Runs left out of a list of every automation are not told of."`
 }
 
 // RunView is one run.
@@ -230,11 +232,10 @@ type RunView struct {
 	Session  string                  `json:"session,omitempty" doc:"The session of turn. Absent for an API key's."`
 	ReportTo string                  `json:"report_to,omitempty" doc:"The session its result is delivered to, by the file's report_to. Absent: that of the turn that started it by a call, if one did."`
 	Turn     string                  `json:"turn,omitempty" doc:"The turn that started it, or that added the automation a schedule or an event started."`
-	Trigger  string                  `json:"trigger" doc:"What started it: call, step (a step of another run), schedule or event."`
 	Due      *time.Time              `json:"due,omitempty" doc:"For schedule: when it was due, in UTC."`
-	Event    *event.AutomationEvent  `json:"event,omitempty" doc:"For event: the turn whose end started it. Absent when your key may not read that turn or its agent."`
-	Caller   *event.AutomationCaller `json:"caller,omitempty" doc:"For step: the step that called it. Absent when your key may not read that run."`
-	Via      []string                `json:"via,omitempty" doc:"The automations on the way to this run, by name. None of them starts, by an event or as a step, for work below it. One your key may not read is left out."`
+	Event    *event.AutomationEvent  `json:"event,omitempty" names:",leave" doc:"For event: the turn whose end started it. Absent when your key may not read that turn or its agent."`
+	Caller   *event.AutomationCaller `json:"caller,omitempty" names:",leave" doc:"For step: the step that called it. Absent when your key may not read that run."`
+	Via      []string                `json:"via,omitempty" names:"automation,leave" doc:"The automations on the way to this run, by name. None of them starts, by an event or as a step, for work below it. One your key may not read is left out."`
 	Inputs   json.RawMessage         `json:"inputs,omitempty"`
 	Steps    []RunStep               `json:"steps" doc:"Every step of the file, in order."`
 	Outputs  json.RawMessage         `json:"outputs,omitempty" doc:"Once completed: its result, by name."`
@@ -247,7 +248,7 @@ type RunStep struct {
 	State   string     `json:"state" doc:"waiting (not started, and in a run that failed or was stopped it never will), working, completed, failed, or canceled (its run was stopped)."`
 	Turn    string     `json:"turn,omitempty" doc:"The turn it started."`
 	Session string     `json:"session,omitempty" doc:"That turn's session."`
-	Run     string     `json:"run,omitempty" doc:"The run of another automation it started. Absent when your key may not read that run."`
+	Run     string     `json:"run,omitempty" names:"run,leave" doc:"The run of another automation it started. Absent when your key may not read that run."`
 	Result  string     `json:"result,omitempty" doc:"What it ended with: its turn's last reply, the result of the run it started, or its call's answer. One over 32 KiB is cut and says so, and where to read it whole when that is kept: an integration's answer is not."`
 	Error   string     `json:"error,omitempty" doc:"Why it failed."`
 	Started *time.Time `json:"started,omitempty"`
@@ -469,7 +470,7 @@ func ownKey(c *caller) string {
 
 func runFacts(start event.Event, end *event.Event) RunFacts {
 	of := start.Automation
-	f := RunFacts{ID: of.Run, Automation: of.Name, Version: of.Version, State: queue.TurnWorking, Started: start.Time}
+	f := RunFacts{ID: of.Run, Automation: of.Name, Version: of.Version, State: queue.TurnWorking, Trigger: of.Trigger, Started: start.Time}
 	if end != nil {
 		f.State, f.Error, f.FailedStep, f.Ended = end.State, end.Error, end.Automation.Step, &end.Time
 	}
@@ -482,39 +483,22 @@ func (a *API) listRuns(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	name := r.URL.Query().Get("automation")
-	c, out := callerOf(r), RunList{Runs: []RunFacts{}}
-	for len(out.Runs) < limit {
-		starts, err := a.cfg.Store.WholeEventsBefore(event.AutomationRunStarted, before, limit)
+	name, c := r.URL.Query().Get("automation"), callerOf(r)
+	reads := func(name string) bool { return c.keeps("getRun", policy.Named(policy.Automation, name)) }
+	out := RunList{Runs: []RunFacts{}, RunsHidden: name != "" && !reads(name)}
+	if !out.RunsHidden {
+		runs, more, err := a.cfg.Store.RunPage(name, before, limit, reads)
 		if err != nil {
 			a.internal(w)
 			return
 		}
-		for _, e := range starts {
-			if len(out.Runs) == limit {
-				break
-			}
-			before = e.Seq
-			if name != "" && e.Automation.Name != name || !c.keeps("getRun", policy.Named(policy.Automation, e.Automation.Name)) {
-				continue
-			}
-			ends, err := a.cfg.Store.EventsByID(runEndedID(e.Automation.Run))
-			if err != nil {
-				a.internal(w)
-				return
-			}
-			var end *event.Event
-			if len(ends) > 0 {
-				end = &ends[0]
-			}
-			out.Runs = append(out.Runs, runFacts(e, end))
+		for _, run := range runs {
+			out.Runs = append(out.Runs, runFacts(run.Start, run.End))
 		}
-		if len(starts) < limit {
-			writeJSON(w, http.StatusOK, out)
-			return
+		if more {
+			out.NextBefore = &runs[len(runs)-1].Start.Seq
 		}
 	}
-	out.NextBefore = &before
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -527,28 +511,20 @@ func (a *API) getRun(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	var v RunView
 	if err == nil {
-		v, err = a.runView(st, a.seenBy(callerOf(r)))
+		v, err = a.runView(st)
 	}
 	if err != nil {
 		a.internal(w)
 		return
 	}
+	a.seenBy(callerOf(r)).shows(&v, "getTurn") // its tags leave out, and refuse none
 	writeJSON(w, http.StatusOK, v)
 }
 
-// runView is st as see's caller is shown it: what is not the run's own, and that
-// one may not read, is left out: the turn whose end started it, the automations on
-// the way to it, the run that started it and those its steps did.
-func (a *API) runView(st *runState, see *eventReader) (RunView, error) {
+func (a *API) runView(st *runState) (RunView, error) {
 	of := st.start.Automation
 	v := RunView{RunFacts: runFacts(st.start, st.end), Key: of.KeyID, Session: of.Session, ReportTo: of.ReportTo, Turn: of.Turn, Inputs: of.Inputs,
-		Trigger: of.Trigger, Due: of.Due, Via: slices.DeleteFunc(slices.Clone(of.Via), func(name string) bool { return !see.automation(name) })}
-	if of.Event != nil && see.started(of.Event) {
-		v.Event = of.Event
-	}
-	if of.Caller != nil && see.run(of.Caller.Run) {
-		v.Caller = of.Caller
-	}
+		Due: of.Due, Event: of.Event, Caller: of.Caller, Via: of.Via}
 	if st.end != nil {
 		v.Outputs = st.end.Automation.Outputs
 	}
@@ -575,9 +551,6 @@ func (a *API) runView(st *runState, see *eventReader) (RunView, error) {
 			} else if below != nil {
 				x.Run = below.id()
 			}
-		}
-		if x.Run != "" && !see.run(x.Run) {
-			x.Run = ""
 		}
 		v.Steps = append(v.Steps, x)
 	}
@@ -658,13 +631,13 @@ var automationRoutes = []route{
 		serve: plain((*API).addAutomation)},
 	{method: "GET", path: "/api/v0/automations", op: "listAutomations", level: policy.Read, in: inNone, res: policy.Automation,
 		tag: "Automations", summary: "List automations",
-		doc:     "The automations your key may run, by name: each with the first line of its description and what starts it. One whose on has call is run with POST /api/v0/automations/{name}/runs, by the tool run_automation where it is added. One your key may not list, read and run is left out.",
+		doc:     "The automations your key may run, by name: each with the first line of its description and what starts it. One whose on has call is run with POST /api/v0/automations/{name}/runs, by the tool run_automation where it is added. One your key may not list, read and run is left out. Each has its last run (last_run), when its schedule is next due (due) and the last start it skipped (skipped), so a page of them is one read; runs_hidden says that your key may not read its runs, which is not the same as none.",
 		query:   []param{{name: "q", doc: "Only those whose name, title or description holds this text, ignoring case."}},
 		replies: []reply{ok(200, AutomationList{}, "The automations."), storeFailed},
 		serve:   plain((*API).listAutomations)},
 	{method: "GET", path: "/api/v0/automations/runs", op: "listRuns", action: "getRun", level: policy.Read, in: inNone, res: policy.Automation,
 		tag: "Automations", summary: "List runs",
-		doc:     "The runs of automations, newest first, those of removed ones too. Only those of automations your key may read runs of.",
+		doc:     "The runs of automations, newest first, those of removed ones too. Only those of automations your key may read runs of; with automation, runs_hidden says that it is not one of them.",
 		query:   []param{qAutomation, {name: "before", doc: "next_before of the page before.", integer: true}, {name: "limit", doc: "At most this many.", integer: true, min: 1, max: maxLimit}},
 		replies: []reply{ok(200, RunList{}, "A page of runs."), badRequest, storeFailed},
 		serve:   plain((*API).listRuns)},
@@ -672,7 +645,8 @@ var automationRoutes = []route{
 		idDoc: "The run's id (ar_ and 16 hex digits).",
 		tag:   "Automations", summary: "Get a run",
 		doc: "One run: each step, its state, the turn it started and its result; the step that failed and why; and, once completed, the outputs. " +
-			"It is read from the record's events of the run. Its results are read by who may read the run, whatever session a step worked in.",
+			"It is read from the record's events of the run. Its results are read by who may read the run, whatever session a step worked in. " +
+			"A run of an automation your key may not read runs of is refused as any other read is, with the line that refuses it, which may name the automation (403).",
 		replies: []reply{ok(200, RunView{}, "The run."), fail(404, "No such run."), storeFailed},
 		serve:   (*API).getRun},
 	{method: "POST", path: "/api/v0/automations/runs/{id}/stop", op: "stopRun", level: policy.Write, in: inNone, res: policy.Automation, at: atRun,

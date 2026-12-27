@@ -50,7 +50,7 @@ func readsOf(t *testing.T, e *env, spec policy.Spec, evs []event.Event) string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r.reads(b) {
+		if _, ok := r.serves(b); ok {
 			out = append(out, ev.ID)
 		}
 	}
@@ -164,6 +164,12 @@ func TestTheStreamHidesAKeysPolicy(t *testing.T) {
 // event of kind last.
 func streamUntil(t *testing.T, e *env, who, last string) string {
 	t.Helper()
+	return streamUntilN(t, e, who, last, 1)
+}
+
+// streamUntilN is streamUntil up to the nth.
+func streamUntilN(t *testing.T, e *env, who, last string, n int) string {
+	t.Helper()
 	req := e.req(t, "GET", "/api/v0/events?after=0&store="+e.store.ID(), nil)
 	req.Header.Set("Authorization", "Bearer "+who)
 	resp, err := http.DefaultClient.Do(req)
@@ -177,7 +183,9 @@ func streamUntil(t *testing.T, e *env, who, last string) string {
 	for sc.Scan() {
 		out += sc.Text() + "\n"
 		if sc.Text() == "event: "+last {
-			return out
+			if n--; n == 0 {
+				return out
+			}
 		}
 	}
 	t.Fatalf("the stream ended before %s", last)

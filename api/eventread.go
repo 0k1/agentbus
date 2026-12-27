@@ -38,38 +38,58 @@ type eventReader struct {
 	// caller's policy applies to its next request.
 	sessions map[string]bool
 	keys     map[string]string
+	// turns are the sessions of turns, and runs the automations of runs, found once
+	// and never changed.
+	turns, runs map[string]string
+	// left are the fields shows left out, by their JSON names.
+	left []string
 }
 
 // eventsFor is c's reads of the events a route serves; action is the route's.
 func (a *API) eventsFor(c *caller, action string) *eventReader {
-	return &eventReader{a: a, c: c, action: action, all: policy.Everything(c.Chain) && c.Direct(), sessions: map[string]bool{}, keys: map[string]string{}}
+	return &eventReader{a: a, c: c, action: action, all: policy.Everything(c.Chain) && c.Direct(), sessions: map[string]bool{}, keys: map[string]string{}, turns: map[string]string{}, runs: map[string]string{}}
 }
 
-// reads says the caller may read the event data holds. One that cannot be read
-// is served to a caller that holds everything alone.
-func (r *eventReader) reads(data []byte) bool {
+// serves is the event data holds as the caller is sent it, ok false when it may
+// not read it: as the record holds it, less a field its guard left out (by). One
+// that cannot be read is served to a caller that holds everything alone.
+func (r *eventReader) serves(data []byte) (out []byte, ok bool) {
 	if r.all {
-		return true
+		return data, true
 	}
 	var of struct {
 		Session string `json:"session"`
 	}
 	if json.Unmarshal(data, &of) != nil {
-		return false
+		return nil, false
 	}
 	if of.Session != "" {
-		return r.session(of.Session)
+		return data, r.session(of.Session)
 	}
 	var e event.Event
 	if json.Unmarshal(data, &e) != nil {
-		return false
+		return nil, false
 	}
-	guard := eventGuards[e.Kind]
-	return guard != nil && guard(r, &e)
+	r.left = nil
+	if guard := eventGuards[e.Kind]; guard == nil || !guard(r, &e) {
+		return nil, false
+	}
+	if len(r.left) == 0 {
+		return data, true
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil {
+		return nil, false
+	}
+	for _, name := range r.left {
+		delete(fields, name)
+	}
+	out, err := json.Marshal(fields)
+	return out, err == nil
 }
 
 // eventGuard says whether r's caller may read what e, an event of no session,
-// holds.
+// holds, and takes out of e what is left out for it (shows).
 type eventGuard func(r *eventReader, e *event.Event) bool
 
 // eventGuards is every kind's. The action named is the one that reads the same
@@ -152,12 +172,11 @@ var eventGuards = map[event.Kind]eventGuard{
 	event.OnSkipped:    byOn,
 	// A run's events hold its steps' results, as GET of the run does: whoever
 	// may read the run reads them.
-	event.AutomationAdded:   byAutomation("getAutomation"),
-	event.AutomationRemoved: byAutomation("getAutomation"),
-	// The first and the third may name what is not the run's own (runNames).
-	event.AutomationRunStarted:   byRun,
+	event.AutomationAdded:        byAutomation("getAutomation"),
+	event.AutomationRemoved:      byAutomation("getAutomation"),
+	event.AutomationRunStarted:   byAutomation("getRun"),
 	event.AutomationStepStarted:  byAutomation("getRun"),
-	event.AutomationStepEnded:    byRun,
+	event.AutomationStepEnded:    byAutomation("getRun"),
 	event.AutomationRunEnded:     byAutomation("getRun"),
 	event.AutomationRunDelivered: byAutomation("getRun"),
 	event.AutomationSessionKept:  byAutomation("getRun"),
@@ -263,81 +282,42 @@ func byTurn(r *eventReader, e *event.Event) bool {
 	return session != "" && r.c.keepsIn("getTurn", session)
 }
 
-// byOn asks as GET /api/v0/ons does, and for the turn a skip names.
+// byOn asks as GET /api/v0/ons does.
 func byOn(r *eventReader, e *event.Event) bool {
-	return e.On != nil && r.on(refsOf(e.JobSession, e.On)) && (e.On.Turn == "" || r.turn(e.On.Turn))
-}
-
-// onRefs is what an on refers to: the session it delivers to ("" for none, asked
-// as an on of no session) and the one it watches; the automation it starts and the
-// one whose turns it watches; and the agent whose turns it watches, by name.
-type onRefs struct {
-	sessions, automations []string
-	agent                 string
-}
-
-// refsOf is what on, which delivers to session, refers to. Every answer that shows
-// an on, or an event of one, asks for these (eventReader.on), and nothing else
-// says what an on refers to.
-func refsOf(session string, on *event.On) onRefs {
-	refs := onRefs{sessions: []string{session}, agent: on.WatchesAgent}
-	if on.Watches != "" {
-		refs.sessions = append(refs.sessions, on.Watches)
-	}
-	for _, name := range []string{on.Automation, on.WatchesAutomation} {
-		if name != "" {
-			refs.automations = append(refs.automations, name)
-		}
-	}
-	return refs
-}
-
-// on says the caller may be told of an on that refers to refs: it may read each.
-// To any other the on is as if it were not there.
-func (r *eventReader) on(refs onRefs) bool {
-	for _, s := range refs.sessions {
-		if !r.c.keepsIn("listOns", s) {
-			return false
-		}
-	}
-	for _, name := range refs.automations {
-		if !r.automation(name) {
-			return false
-		}
-	}
-	return refs.agent == "" || r.agentCalled(refs.agent)
+	return e.On != nil && r.c.keepsIn("listOns", e.JobSession) && r.shows(e, "listOns")
 }
 
 func byAutomation(action string) eventGuard {
 	return func(r *eventReader, e *event.Event) bool {
-		return e.Automation != nil && r.may(action, policy.Named(policy.Automation, e.Automation.Name))
+		return e.Automation != nil && r.may(action, policy.Named(policy.Automation, e.Automation.Name)) && r.shows(e, "getTurn")
 	}
 }
 
-// byRun is byAutomation("getRun") for an event that may name what is not the
-// run's own.
-func byRun(r *eventReader, e *event.Event) bool {
-	if !byAutomation("getRun")(r, e) {
-		return false
-	}
-	of := e.Automation
-	for _, name := range of.Via {
-		if !r.automation(name) {
-			return false
+// found is of(id), kept in at once it is known; "" for a thing that is not there.
+func found(at map[string]string, id string, of func(string) (string, error)) string {
+	v, ok := at[id]
+	if !ok {
+		var err error
+		if v, err = of(id); err == nil && v != "" {
+			at[id] = v
 		}
 	}
-	return (of.Event == nil || r.started(of.Event)) && (of.Caller == nil || r.run(of.Caller.Run)) && (of.Started == "" || r.run(of.Started))
-}
-
-// started says the caller reads the turn whose end started a run, and its agent.
-func (r *eventReader) started(e *event.AutomationEvent) bool {
-	return r.c.keepsIn("getTurn", e.Session) && (e.Agent == "" || r.agentCalled(e.Agent))
+	return v
 }
 
 // run says the caller reads run id.
 func (r *eventReader) run(id string) bool {
-	name, found, err := r.a.automationOfRun(id)
-	return err == nil && found && r.may("getRun", policy.Named(policy.Automation, name))
+	name := found(r.runs, id, func(id string) (string, error) {
+		name, _, err := r.a.automationOfRun(id)
+		return name, err
+	})
+	return name != "" && r.may("getRun", policy.Named(policy.Automation, name))
+}
+
+// turn says the caller may do action in the session of turn id.
+func (r *eventReader) turn(action, id string) bool {
+	session := found(r.turns, id, func(id string) (string, error) { return r.a.sessionOfTurn(id, "") })
+	return session != "" && r.c.keepsIn(action, session)
 }
 
 // automation says the caller reads the automation of this name, there or not.
@@ -345,20 +325,14 @@ func (r *eventReader) automation(name string) bool {
 	return r.may("getAutomation", policy.Named(policy.Automation, name))
 }
 
-// turn says the caller reads turn id.
-func (r *eventReader) turn(id string) bool {
-	session, err := r.a.sessionOfTurn(id, "")
-	return err == nil && session != "" && r.c.keepsIn("getTurn", session)
-}
-
-// agentCalled says the caller reads the agent a text names, by that text and, when
-// it is a saved agent's name in other letters or its id, by its own name.
+// agentCalled says the caller reads the agent a text names, by its name in any
+// letters or by its id.
 func (r *eventReader) agentCalled(name string) bool {
-	if !r.may("getAgent", policy.Named(policy.Agent, name)) {
-		return false
-	}
 	id, why := r.a.namedAgentID(ids.AgentID(name))
-	return why != "" || r.agent(id)
+	if why != "" {
+		return r.may("getAgent", policy.Named(policy.Agent, name))
+	}
+	return r.agent(id)
 }
 
 // seenBy is c's reads for an answer that names things c did not: agents, sessions,

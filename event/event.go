@@ -750,7 +750,7 @@ type Event struct {
 	Policy string `json:"policy,omitempty" doc:"On a turn's events: the mode the turn ran under, direct or copy (sandbox on some turns before 0.7.4). Each turn has its own: an asked turn's may be narrower than its asker's. Absent before 0.6.16."`
 	// By, on key.created, key.revoked, secret.set, secret.removed, on.registered,
 	// settings.changed and an old approval.decided: who did it.
-	By *By `json:"by,omitempty" doc:"On action.refused: who was refused: the person through a key, named, or an agent's turn. On key.created and key.revoked: who made or revoked it: the person (through a key, named), an agent's turn, or absent when AgentBus did (the first key, a sign-in past ten). On secret.set and secret.removed: who set or removed the secret. On on.registered: who registered it, an agent's turn or the person (through a key, by its id). On settings.changed: who changed the settings, absent for AgentBus's own changes (an import, an upgrade) and before 0.6.16. On session.archived: who archived the session or brought it back, absent for retention (before 0.7.4) and before 0.7.2. On approval.decided: who answered through the approvals API, absent when the gate or the runner ended it, and before 0.6.16."`
+	By *By `json:"by,omitempty" names:",leave" doc:"On action.refused: who was refused: the person through a key, named, or an agent's turn. On key.created and key.revoked: who made or revoked it: the person (through a key, named), an agent's turn, or absent when AgentBus did (the first key, a sign-in past ten). On secret.set and secret.removed: who set or removed the secret. On on.registered: who registered it, an agent's turn or the person (through a key, by its id). On automation.added, automation.removed and automation.run.ended: who added or removed the automation, or stopped the run. On those and on on.registered it is left out, whole, for a reader who may not read the session, turn, agent or key it names: so there, absent means that nobody is recorded or that you may not read who it was. The event is sent all the same. On settings.changed: who changed the settings, absent for AgentBus's own changes (an import, an upgrade) and before 0.6.16. On session.archived: who archived the session or brought it back, absent for retention (before 0.7.4) and before 0.7.2. On approval.decided: who answered through the approvals API, absent when the gate or the runner ended it, and before 0.6.16."`
 	// Setting, Keys and File, only on settings.changed: which setting
 	// changed, the names of what changed, and on an import the file it came
 	// from. Never a value.
@@ -799,7 +799,7 @@ type Event struct {
 	// It is not Session on purpose: turn.ended joins no session's stream and
 	// never makes a session appear (jobs/ended.go). Only control writes
 	// turn.ended (jobs.RunnerKinds), so a runner never names it.
-	JobSession string `json:"job_session,omitempty" doc:"On turn.asked, turn.taken and turn.ended: the session control gave the turn's job when it made it. On on.registered, on.removed and on.skipped: the session the on delivers to, or a timer's turns go to. Not the event's session: these events belong to no session's stream, and the session may not be in the record (a turn refused before its session existed)."`
+	JobSession string `json:"job_session,omitempty" names:"session" doc:"On turn.asked, turn.taken and turn.ended: the session control gave the turn's job when it made it. On on.registered, on.removed and on.skipped: the session the on delivers to, or a timer's turns go to. Not the event's session: these events belong to no session's stream, and the session may not be in the record (a turn refused before its session existed)."`
 	// JobWorkspace, only on turn.ended, turn.asked and turn.taken: the workspace control gave the
 	// turn's job (queue.Spec.Workspace), so the put-away a turn's end
 	// queues finds its workspace even when the turn never started: one
@@ -1238,14 +1238,14 @@ type PackageRef struct {
 // the token itself.
 type By struct {
 	Kind    string `json:"kind" doc:"person (an API key) or agent (a turn's own token). Only on a note's from: agentbus, for a result AgentBus delivered."`
-	Session string `json:"session,omitempty" doc:"agent: the session of the turn whose token asked."`
-	Turn    string `json:"turn,omitempty" doc:"agent: the turn whose token asked."`
+	Session string `json:"session,omitempty" names:"session" doc:"agent: the session of the turn whose token asked."`
+	Turn    string `json:"turn,omitempty" names:"session:Session" doc:"agent: the turn whose token asked."`
 	// Agent is the saved agent the asking turn ran as, read from its token.
-	Agent ids.AgentID `json:"agent,omitempty" doc:"agent: the saved agent the turn whose token asked ran as, read from that token. Absent for a turn named by harness alone, and on events stored before 0.6.14."`
+	Agent ids.AgentID `json:"agent,omitempty" names:"agent" doc:"agent: the saved agent the turn whose token asked ran as, read from that token. Absent for a turn named by harness alone, and on events stored before 0.6.14."`
 	// KeyID and KeyName: the API key the person asked with, from control's
 	// table of them. Never its value.
-	KeyID   string `json:"key_id,omitempty" doc:"person: the id of the API key the person asked with. Absent before 0.6.15."`
-	KeyName string `json:"key_name,omitempty" doc:"person: the name of the API key the person asked with, as control keeps it. Absent before 0.6.15."`
+	KeyID   string `json:"key_id,omitempty" names:"key" doc:"person: the id of the API key the person asked with. Absent before 0.6.15."`
+	KeyName string `json:"key_name,omitempty" names:"key:KeyID" doc:"person: the name of the API key the person asked with, as control keeps it. Absent before 0.6.15."`
 }
 
 // The kinds of a By.
@@ -1391,6 +1391,8 @@ type Origin struct {
 	Automation string `json:"automation,omitempty" doc:"automation: the automation's name. result, of a run: its automation's name."`
 	Run        string `json:"run,omitempty" doc:"automation: the run, as GET /api/v0/automations/runs/{id} reads it. result, of a run: the run whose result this is."`
 	Step       string `json:"step,omitempty" doc:"automation: the step of the run that started the turn."`
+	// Title is never recorded: the turn views fill it as they are read.
+	Title string `json:"title,omitempty" names:"automation:Automation,leave" doc:"automation, and result of a run: the automation's title, from its file as the run started with it. Only on GET /api/v0/turns and GET /api/v0/turns/{id}, never in the record. Absent when your key may not read the automation."`
 }
 
 // StepOrigin is the origin of what a step of an automation's run makes: a turn,
@@ -1400,6 +1402,16 @@ type Origin struct {
 func StepOrigin(automation, run, step, session, turn string) *Origin {
 	return &Origin{Kind: OriginAutomation, Automation: automation, Run: run, Step: step, Session: session, Turn: turn}
 }
+
+// A field that names a thing says so in its tag names, for the types of the on.*
+// and automation.* events here and of the API's views of ons, automations and
+// runs: the kind of the thing (session, turn, run, automation, agent or key), of a
+// value or a list of them. One that goes with a thing another field names, such as
+// a key's name or a turn beside its session, is <kind>:<Field>, and that field is
+// asked. What a reader may not read makes what holds the field unread too, up to the
+// first field tagged leave, which is left out alone: in an event that is by. api's
+// eventReader asks (api/names.go), and its test holds each field to a tag or to a
+// reason for none.
 
 // Automation is what an automation.* event is of: an automation, a run of it,
 // or one step of a run.
@@ -1426,8 +1438,8 @@ type Automation struct {
 
 	ReportTo string `json:"report_to,omitempty" doc:"On automation.run.started: the session its result is delivered to, as its file's report_to names it. Absent: that of the turn that started it by a call, if one did."`
 
-	Runs []string `json:"below_runs,omitempty" doc:"On automation.run.started: the runs this one is below, as the turn that started it is. To stop one of them stops this one."`
-	Via  []string `json:"via,omitempty" doc:"On automation.run.started: the names of the automations on the way to this run. One in it starts neither by an event nor as a step for work below this run."`
+	Runs []string `json:"below_runs,omitempty" names:"run" doc:"On automation.run.started: the runs this one is below, as the turn that started it is. To stop one of them stops this one."`
+	Via  []string `json:"via,omitempty" names:"automation" doc:"On automation.run.started: the names of the automations on the way to this run. One in it starts neither by an event nor as a step for work below this run."`
 
 	Step string          `json:"step,omitempty" doc:"The step, by its id in the file. On automation.run.ended: the step that failed."`
 	Tool string          `json:"tool,omitempty" doc:"On automation.step.started: the tool the step uses."`
@@ -1436,20 +1448,20 @@ type Automation struct {
 	// credential in it is hidden.
 	Answer  string          `json:"answer,omitempty" doc:"On automation.step.ended: the step's result, at most 32 KiB."`
 	Fields  json.RawMessage `json:"step_fields,omitempty" doc:"On automation.step.ended of a call that started no turn: the fields of its answer another step reads, by name, or the outputs of the run it started."`
-	Started string          `json:"started_run,omitempty" doc:"On automation.step.ended: the run the step started."`
+	Started string          `json:"started_run,omitempty" names:"run" doc:"On automation.step.ended: the run the step started."`
 	Outputs json.RawMessage `json:"outputs,omitempty" doc:"On automation.run.ended, completed: the run's result, by name."`
 }
 
 // AutomationEvent is the event that started a run.
 type AutomationEvent struct {
-	Turn    string `json:"turn" doc:"The turn that ended."`
-	Session string `json:"session" doc:"Its session."`
-	Agent   string `json:"agent,omitempty" doc:"Its saved agent, by name."`
+	Turn    string `json:"turn" names:"session:Session" doc:"The turn that ended."`
+	Session string `json:"session" names:"session" doc:"Its session."`
+	Agent   string `json:"agent,omitempty" names:"agent" doc:"Its saved agent, by name."`
 }
 
 // AutomationCaller is a step that started a run.
 type AutomationCaller struct {
-	Run  string `json:"run" doc:"The step's run."`
+	Run  string `json:"run" names:"run" doc:"The step's run."`
 	Step string `json:"step" doc:"The step."`
 }
 
@@ -1561,15 +1573,15 @@ type Join struct {
 type On struct {
 	ID      string `json:"id" doc:"The on's id, as GET /api/v0/ons lists it."`
 	Event   string `json:"event" doc:"What it waits for: turn.completed, command.ended, or timer for a due time."`
-	Watches string `json:"watches,omitempty" doc:"The session whose turns it watches. Absent for an on over one turn or command."`
+	Watches string `json:"watches,omitempty" names:"session" doc:"The session whose turns it watches. Absent for an on over one turn or command."`
 	Subject string `json:"subject,omitempty" doc:"The one turn or command it waits for. Absent for an on over a session."`
 	Report  string `json:"report,omitempty" doc:"When an on over a session delivers: done (once the session has nothing in flight) or every (each turn)."`
 	Reason  string `json:"reason,omitempty" doc:"On on.removed: why it ended, fired, withdrawn, key_ended or run_stopped (a run of an automation it was made below was stopped). On on.skipped: why nothing was started, missed, overlap, refused or circle."`
 	// Of one that starts an automation.
-	Automation        string `json:"automation,omitempty" doc:"The automation it starts a run of."`
-	WatchesAgent      string `json:"watches_agent,omitempty" doc:"For one that starts an automation by an event: the agent whose turns it watches, by name."`
-	WatchesAutomation string `json:"watches_automation,omitempty" doc:"For one that starts an automation by an event: the automation whose steps' turns it watches."`
-	Turn              string `json:"turn,omitempty" doc:"On on.skipped of an on over an event: the turn that ended."`
+	Automation        string `json:"automation,omitempty" names:"automation" doc:"The automation it starts a run of."`
+	WatchesAgent      string `json:"watches_agent,omitempty" names:"agent" doc:"For one that starts an automation by an event: the agent whose turns it watches, by name."`
+	WatchesAutomation string `json:"watches_automation,omitempty" names:"automation" doc:"For one that starts an automation by an event: the automation whose steps' turns it watches."`
+	Turn              string `json:"turn,omitempty" names:"turn" doc:"On on.skipped of an on over an event: the turn that ended."`
 	// A timer's schedule and due time.
 	Every    string     `json:"every,omitempty" doc:"For a timer: its interval, such as 30m."`
 	Cron     string     `json:"cron,omitempty" doc:"For a timer: its five cron fields, read in timezone."`

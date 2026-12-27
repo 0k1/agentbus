@@ -189,6 +189,8 @@ var (
 )
 
 // streamDoc is the one description of the event stream's framing.
+const byDoc = "by is absent from an on's or an automation's event when nobody is recorded, and when the reader may not read who it was. "
+
 const streamDoc = "Server-sent events. Every stored event after the cursor, in order, then new ones as they land. " +
 	"Without store and after it starts with new events only. Each message is `id: <store>/<seq>`, " +
 	"`event: <kind>`, `data: <one Event as JSON on one line>`, then a blank line. " +
@@ -726,7 +728,7 @@ var routes = slices.Concat([]route{
 		summary: "Read a session's events",
 		doc: "One session's stored events, oldest first, a page at a time. With turn, only that turn's events. " +
 			"With kind and no turn, only the session's events of those kinds, such as a session's turn.started events.\n\n" +
-			"Without turn or kind, the page also holds each events.dropped that names the session.",
+			"Without turn or kind, the page also holds each events.dropped that names the session. An event of an on or an automation is of no session: GET /api/v0/events sends it. " + byDoc,
 		query: []param{qStore, qAfter,
 			{name: "turn", doc: "Only this turn's events."},
 			{name: "kind", doc: "Only events of these kinds, comma separated, such as turn.started,turn.completed. Ignored with turn."},
@@ -994,7 +996,7 @@ var routes = slices.Concat([]route{
 		doc: "A live stream of the record's events: every session's, or one session's. A cockpit follows it; an export reads it from the start. " +
 			"turn.asked, turn.taken, turn.ended, on.registered and on.removed belong to no session, so one session's stream leaves them out: job_session names theirs. " +
 			"With them a client follows GET /api/v0/turns and GET /api/v0/ons without polling either. " +
-			"An event of a session is sent to a caller whose policy lets it read that session. One of no session is sent to a caller that may read what it holds: a key's to one that may read the key, a turn's to one that may read its session, a setting's, a secret's or a machine's to one that may list them. The rest is left out, with no notice. A key's lines hold on its open streams from the next event; a stream whose key has ended closes. " +
+			"An event of a session is sent to a caller whose policy lets it read that session. One of no session is sent to a caller that may read what it holds: a key's to one that may read the key, a turn's to one that may read its session, a setting's, a secret's or a machine's to one that may list them. The rest is left out, with no notice. " + byDoc + "A key's lines hold on its open streams from the next event; a stream whose key has ended closes. " +
 			"So it follows GET /api/v0/runners with runner.asked, runner.declined, runner.enrolled, runner.gone, runner.back, runner.reported and runner.removed, which belong to no session either.\n\n" + streamDoc,
 		query: []param{qStore, qAfter,
 			{name: "session", doc: "Only this session's events, plus the drops that name it. Sent twice, empty or not a session id, it is refused (400), whoever asks."}},

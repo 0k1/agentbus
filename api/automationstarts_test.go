@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1103,7 +1104,8 @@ func TestAnOnIsReadByAllItRefersTo(t *testing.T) {
 		{"getAutomation", "Automation::A", "timer agent turn ran"},
 		{"getAutomation", "Automation::B", "timer starts run ran"},
 		{"getAgent", "Agent::Writer", "timer starts follows turn run"},
-		{"getTurn", "Session::" + w.Session, "timer starts follows agent run"},
+		{"getTurn", "Session::" + w.Session, "timer starts follows agent turn run"},
+		{"listOns", "Session::" + w.Session, "timer starts follows agent run ran"},
 		{"listOns", "", "run ran"},
 	} {
 		spec := policy.Spec{Forbid: []policy.Rule{{Action: c.action, On: c.on}}}
@@ -1189,6 +1191,37 @@ func TestAnAddAsksWhatTheStepsWillAsk(t *testing.T) {
 	}
 	// One that forbids what no step asks adds it.
 	x.added(t, madeWith(t, x, `{"forbid":[{"action":"startTurn","on":"Agent::Scout"},{"action":"send"}]}`), dailyWhole, inputs)
+}
+
+// An agent the adder may not read is asked as the saved one it is, whatever word
+// the file has for it: its turn starts when it is due, a line that forbids it is
+// told at the add, and the plan alone says the word sent.
+func TestAnAliasOfAnUnreadAgent(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	scout := string(agentIDOf(t, x.env, "Scout"))
+	for i, word := range []string{"scout", scout} {
+		name := "alias" + strconv.Itoa(i)
+		file := startedBy(strings.NewReplacer("gap_scan", name, "Scout, Steward", word+", Steward", "agent: Scout", "agent: "+word).Replace(gapScan), hourly)
+		var plan AutomationPlan
+		blind := madeWith(t, x, `{"forbid":[{"action":"getAgent","on":"Agent::Scout"}]}`)
+		_, raw := x.addWith(t, blind, file, nil, true)
+		if err := json.Unmarshal([]byte(raw), &plan); err != nil || !plan.Valid || !strings.Contains(raw, "Agent::"+word) || strings.Contains(raw, "Agent::Scout") {
+			t.Errorf("%s: the plan: %s", word, raw)
+		}
+		barred := madeWith(t, x, `{"forbid":[{"action":"getAgent","on":"Agent::Scout"},{"action":"startTurn","on":"Agent::Scout"}]}`)
+		if code, raw := x.addWith(t, barred, file, nil, false); code != http.StatusForbidden || !strings.Contains(raw, "forbid startTurn on Agent::Scout") {
+			t.Errorf("%s: an add that is forbidden it: %d %s", word, code, raw)
+		}
+		if _, raw := x.addWith(t, barred, file, nil, true); strings.Contains(raw, "Agent::Scout") || !strings.Contains(raw, `"valid":false`) {
+			t.Errorf("%s: its plan: %s", word, raw)
+		}
+		x.added(t, blind, file, nil)
+		x.goes(t, time.Hour)
+		if v := x.view(t, x.nRuns(t, name, 1)[0].ID); v.State != "working" || v.Steps[0].Turn == "" {
+			t.Errorf("%s: due, it is %s: %s", word, v.State, v.Error)
+		}
+	}
 }
 
 func stoppedCtx() context.Context {

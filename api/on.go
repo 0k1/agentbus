@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -55,9 +54,9 @@ type OnFilter struct {
 
 // OnWatches is which turns an on watches.
 type OnWatches struct {
-	Session    string `json:"session,omitempty" doc:"Those of this session."`
-	Agent      string `json:"agent,omitempty" doc:"Those of this agent, by name."`
-	Automation string `json:"automation,omitempty" doc:"Those a step of this automation started."`
+	Session    string `json:"session,omitempty" names:"session" doc:"Those of this session."`
+	Agent      string `json:"agent,omitempty" names:"agent" doc:"Those of this agent, by name."`
+	Automation string `json:"automation,omitempty" names:"automation" doc:"Those a step of this automation started."`
 }
 
 // OnView is a registered on, as the API shows it. The queue's job id stays out.
@@ -65,10 +64,10 @@ type OnView struct {
 	ID         string     `json:"id" doc:"The on's id (on_...), to remove it with DELETE /api/v0/ons/{id}."`
 	Event      string     `json:"event" doc:"The event it reacts to: turn.completed, timer for a timer, or command.ended for a command an agent handed to AgentBus through POST /api/v0/commands before that route was removed."`
 	Filter     *OnWatches `json:"filter,omitempty" doc:"For an on over a session: the session whose turns it watches. For one that starts an automation by an event: which turns. It stays until it is removed."`
-	Automation string     `json:"automation,omitempty" doc:"The automation it starts a run of, for one made with an automation that a schedule or an event starts."`
+	Automation string     `json:"automation,omitempty" names:"automation" doc:"The automation it starts a run of, for one made with an automation that a schedule or an event starts."`
 	Turn       string     `json:"turn,omitempty" doc:"For an on over one turn or command, which control registers itself (a command's delivery, or an on made before 0.6.8): the turn it watches, or for command.ended the command (c_...). It goes once it fires."`
 	// Session is where the on delivers, for both shapes.
-	Session string `json:"session" doc:"The session its action delivers to. For a timer: the session its turns run in, empty when each opens a new one."`
+	Session string `json:"session" names:"session" doc:"The session its action delivers to. For a timer: the session its turns run in, empty when each opens a new one."`
 	Report  string `json:"report,omitempty" doc:"For an on over a session, when it delivers: done (once the watched session's work is done, its latest turn's reply) or every (each turn's reply)."`
 	// A timer's.
 	Every    string     `json:"every,omitempty" doc:"For a timer: its interval."`
@@ -79,13 +78,13 @@ type OnView struct {
 	Due      *time.Time `json:"due,omitempty" doc:"For a timer: when it is next due, in UTC."`
 	Skipped  *OnSkip    `json:"skipped,omitempty" doc:"For a timer, and for one that starts an automation: the last start it skipped, and why. Absent once it has started one since."`
 	// By is who registered it, as the queue's Maker names it.
-	By *OnMaker `json:"by,omitempty" doc:"The turn whose token registered the on, and that turn's session. Absent for an on an API key registered."`
+	By *OnMaker `json:"by,omitempty" names:",leave" doc:"The turn whose token registered the on, and that turn's session. Absent for an on an API key registered, and when your key may not read the ons of that session."`
 }
 
 // OnMaker is the turn that registered an on.
 type OnMaker struct {
-	Session string `json:"session" doc:"The registering turn's session."`
-	Turn    string `json:"turn" doc:"The registering turn."`
+	Session string `json:"session" names:"session" doc:"The registering turn's session."`
+	Turn    string `json:"turn" names:"session:Session" doc:"The registering turn."`
 }
 
 // OnList is the reply of GET /api/v0/ons.
@@ -318,17 +317,11 @@ func (a *API) reportBackOn(session, report, key string, c *caller, asker *event.
 		Key: key, Maker: queue.MakerOf(c.cause(), asker.Session, asker.Turn, ""), From: a.cfg.Store.Last()}
 }
 
-// onSeen is on as r's caller is shown it, seen false when it is told of none. The
-// turn whose end started nothing is left out when the caller may not read it.
+// onSeen is on as r's caller is shown it, seen false when it is told of none: one
+// that refers to what the caller may not read (OnView's tags).
 func (r *eventReader) onSeen(on queue.On) (v OnView, seen bool) {
-	if !r.on(refsOf(on.Session, jobs.OnOf(on))) {
-		return v, false
-	}
 	v = onView(on)
-	if s := v.Skipped; s != nil && s.Turn != "" && !r.turn(s.Turn) {
-		s.Turn = ""
-	}
-	return v, true
+	return v, r.c.keepsIn("listOns", on.Session) && r.shows(&v, "listOns")
 }
 
 // GET /api/v0/ons: the ons still waiting to react, oldest first, those
@@ -358,7 +351,7 @@ func (a *API) listOns(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		// Each on is asked of the caller's policy, by all it refers to
-		// (refsOf): each must be readable.
+		// (OnView's tags): each must be readable.
 		// An on over one turn (Turn, no Filter) is asked by the session it
 		// delivers to only, and that is enough: nothing makes one now
 		// (queue.RegisterOn and a create's Delivery have no caller but tests;

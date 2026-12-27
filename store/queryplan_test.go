@@ -63,6 +63,12 @@ func TestHotReadsUseTheirIndexes(t *testing.T) {
 		// What a stop of a run reads, and the end of each run writes, in the queue's one writer.
 		{"OpenRunsBelow", openRunsBelowSQL, []any{"ar_x"}, []string{"SEARCH b USING PRIMARY KEY (above=?)", "SEARCH e USING INTEGER PRIMARY KEY (rowid=?)"}, ""},
 		{"a run's end", endBelowSQL, []any{"ar_x"}, []string{"INDEX runs_below_seq (seq=?)", "SEARCH left_runs USING"}, ""},
+		// A page of automations, of runs and of turns, one read each: by the name's
+		// own runs, and each end and title by its id.
+		{"LastRuns", lastRunsSQL, []any{`["a"]`}, []string{"SEARCH s USING INTEGER PRIMARY KEY (rowid=?)", "SEARCH events USING INDEX events_automation_run (<expr>=?)", "SEARCH e USING INDEX events_id (session=? AND turn=? AND <expr>=?)"}, ""},
+		{"RunPage", runPageSQL(false), []any{9}, []string{"SEARCH s USING INDEX events_kind (kind=? AND seq<?)", "SEARCH e USING INDEX events_id (session=? AND turn=? AND <expr>=?)"}, ""},
+		{"RunPage of one", runPageSQL(true), []any{9, "a"}, []string{"SEARCH s USING INDEX events_automation_run (<expr>=? AND seq<?)", "SEARCH e USING INDEX events_id (session=? AND turn=? AND <expr>=?)"}, ""},
+		{"RunTitles", runTitlesSQL, []any{`["ar_x"]`}, []string{"SEARCH s USING INDEX events_id (session=? AND turn=? AND <expr>=?)", "SEARCH a USING INDEX events_id (session=? AND turn=? AND <expr>=?)"}, ""},
 		{"EventsByID", eventsByIDsSQL(2), []any{"x", "y"}, []string{"INDEX events_id (session=? AND turn=? AND <expr>=?)"}, ""},
 		{"WorkspaceOutcome", workspaceOutcomeSQL, []any{"ws", "x"}, []string{"INDEX events_workspace"}, ""},
 		{"copyEnds", copyEndsSQL, []any{"s"},
@@ -108,6 +114,9 @@ func TestHotReadsUseTheirIndexes(t *testing.T) {
 				if !strings.Contains(all, w) {
 					t.Errorf("plan lacks %q:\n%s", w, all)
 				}
+			}
+			if strings.Contains(all, "TEMP B-TREE") && c.name == "RunPage of one" {
+				t.Errorf("a page of runs is sorted: %s", all)
 			}
 			for _, step := range plan {
 				if tableScan.MatchString(step) && step != c.scan {

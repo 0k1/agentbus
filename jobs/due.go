@@ -128,7 +128,7 @@ func dueEvent(d queue.Due) event.Event {
 		return e
 	}
 	o := d.On
-	e := event.Event{ID: "evt_on_" + o.ID, Kind: event.OnRegistered, Time: time.Unix(0, o.Created).UTC(), JobSession: o.Session, On: OnOf(o)}
+	e := event.Event{ID: "evt_on_" + o.ID, Kind: event.OnRegistered, Time: time.Unix(0, o.Created).UTC(), JobSession: o.Session, On: onOf(o)}
 	if first := o.FirstDue(); !first.IsZero() {
 		e.On.Due = &first
 	}
@@ -152,8 +152,8 @@ func dueEvent(d queue.Due) event.Event {
 	return e
 }
 
-// OnOf is o as the record names it: never a timer's prompt.
-func OnOf(o queue.On) *event.On {
+// onOf is o as the record names it: never a timer's prompt.
+func onOf(o queue.On) *event.On {
 	on := &event.On{ID: o.ID, Event: o.Event, Watches: o.Filter.Session, Subject: o.Subject, Report: o.Report,
 		Automation: o.Action.Name, WatchesAgent: o.Filter.Agent, WatchesAutomation: o.Filter.Automation}
 	if t := o.Timer; t != nil {

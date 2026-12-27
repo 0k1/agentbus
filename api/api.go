@@ -919,10 +919,11 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				after = rec.Seq
-				if !events.reads(rec.Data) {
+				data, ok := events.serves(rec.Data)
+				if !ok {
 					continue
 				}
-				if _, err := fmt.Fprintf(w, "id: %s/%d\nevent: %s\ndata: %s\n\n", id, rec.Seq, oneLine(string(rec.Kind)), rec.Data); err != nil {
+				if _, err := fmt.Fprintf(w, "id: %s/%d\nevent: %s\ndata: %s\n\n", id, rec.Seq, oneLine(string(rec.Kind)), data); err != nil {
 					return
 				}
 			}
@@ -1042,8 +1043,8 @@ func (a *API) eventPage(w http.ResponseWriter, r *http.Request, f store.Filter) 
 	// A drop that names the session is of none itself, so each is asked.
 	events := a.eventsFor(callerOf(r), "sessionEvents")
 	for _, rec := range recs {
-		if events.reads(rec.Data) {
-			evs = append(evs, rec.Data)
+		if data, ok := events.serves(rec.Data); ok {
+			evs = append(evs, data)
 		}
 	}
 	writeJSON(w, http.StatusOK, Page{a.cfg.Store.ID(), evs, next})

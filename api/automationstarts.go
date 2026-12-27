@@ -149,27 +149,48 @@ type ownStart struct {
 	spec   policy.Spec
 	needs  []policy.Ask
 	filter *queue.OnFilter
+	// shown is spec as a plan shows it to who adds it: an agent they may not read
+	// by the word they sent for it, as one that is not there is. hidden are those
+	// words, by the agent's own. Nothing is decided by either.
+	shown  policy.Spec
+	hidden map[string]string
+}
+
+// tell is text as shown says it.
+func (own ownStart) tell(text string) string {
+	for _, on := range sortedNames(own.hidden) {
+		text = strings.ReplaceAll(text, on, own.hidden[on])
+	}
+	return text
 }
 
 // linesOf are the lines the key of p needs, and what is asked of them: one for each
 // call of a step, what the steps of an automation it runs need too, as they ask
 // with the same key, and startTurn on the agent of the session to that hears the
-// result. c is who adds it, and is told the lines: what c may not read is for them
-// as if it were not there (eventReader).
+// result. An agent is asked as the saved one it is, as its turn's start asks, and
+// shown as c, who adds it, may read it (ownStart.shown). Any other thing c may not
+// read is as if it were not there (eventReader).
 func (a *API) linesOf(c *caller, p packages.Package, to string) (own ownStart, bad *packages.Refusal) {
 	see := a.seenBy(c)
-	var allow []policy.Rule
+	own.hidden = map[string]string{}
+	var allow, shown []policy.Rule
 	need := func(ask policy.Ask) {
 		if !slices.Contains(own.needs, ask) {
 			own.needs = append(own.needs, ask)
 		}
 	}
-	line := func(action, on string) {
-		r := policy.Rule{Action: action, On: on}
-		if !slices.ContainsFunc(allow, func(x policy.Rule) bool { return x.String() == r.String() }) {
-			allow = append(allow, r)
+	lineAs := func(action, on, said string) {
+		for _, x := range []struct {
+			to *[]policy.Rule
+			on string
+		}{{&allow, on}, {&shown, said}} {
+			r := policy.Rule{Action: action, On: x.on}
+			if !slices.ContainsFunc(*x.to, func(y policy.Rule) bool { return y.String() == r.String() }) {
+				*x.to = append(*x.to, r)
+			}
 		}
 	}
+	line := func(action, on string) { lineAs(action, on, on) }
 	// hear is the line of a result's delivery to session, or why there is none.
 	hear := func(session string) (why string) {
 		if session == "" {
@@ -213,16 +234,21 @@ func (a *API) linesOf(c *caller, p packages.Package, to string) (own ownStart, b
 			}
 			typ, name, fixed := call.object(s)
 			on := ""
-			switch {
-			case typ == policy.Agent:
-				on = policy.Named(policy.Agent, name)
-				if id, seen := see.agentNamed(name); seen {
-					on = a.agentResource(id)
-				}
-			case typ != "" && fixed:
+			if typ != "" && fixed {
 				on = policy.Named(typ, name)
 			}
-			line(call.rt.asks(), on)
+			said := on
+			if typ == policy.Agent {
+				id, _ := a.namedAgentID(ids.AgentID(name))
+				if on = a.agentResource(id); on != said {
+					if _, seen := see.agentNamed(name); seen {
+						said = on
+					} else {
+						own.hidden[on] = said
+					}
+				}
+			}
+			lineAs(call.rt.asks(), on, said)
 			need(call.asked(on))
 			if c.Turn != "" && call.turns() && call.opens(s) {
 				line("createSession", "") // as the ask of a turn that names no folder needs (firstTurn)
@@ -277,7 +303,8 @@ func (a *API) linesOf(c *caller, p packages.Package, to string) (own ownStart, b
 	if spec.Allow == nil {
 		spec.Allow = []policy.Rule{} // none, which allows nothing
 	}
-	own.spec = spec
+	own.spec, own.shown = spec, spec
+	own.shown.Allow = append(shown, spec.Allow[len(allow):]...)
 	return own, nil
 }
 

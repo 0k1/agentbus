@@ -68,6 +68,11 @@ type AutomationFacts struct {
 	Summary string                     `json:"summary" doc:"The first line of its description."`
 	On      *packages.AutomationStarts `json:"on" doc:"What starts it. You run it only with call."`
 	Added   time.Time                  `json:"added"`
+	// The rest saves a page of them a read for each.
+	LastRun    *RunFacts  `json:"last_run,omitempty" doc:"The run that started last. Absent when it has not run since it was added, and when runs_hidden."`
+	RunsHidden bool       `json:"runs_hidden,omitempty" doc:"True when your key may not read its runs (getRun): last_run is then absent whether it has run or not."`
+	Due        *time.Time `json:"due,omitempty" doc:"When its schedule is next due, in UTC. Absent without one, and when your key may not read its ons (listOns)."`
+	Skipped    *OnSkip    `json:"skipped,omitempty" doc:"The last start its schedule or its event skipped, and why. Absent once that one has started a run since, and when your key may not read its ons."`
 }
 
 // AutomationList is the answer to GET /api/v0/automations.
@@ -283,8 +288,21 @@ func (a *API) listAutomations(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
+	ons := map[string][]queue.On{}
+	if a.cfg.Queue != nil {
+		live, err := a.cfg.Queue.ListOns(queue.DefaultTeam)
+		if err != nil {
+			a.internal(w)
+			return
+		}
+		for _, on := range live {
+			ons[on.Action.Automation] = append(ons[on.Action.Automation], on)
+		}
+	}
 	c, q := callerOf(r), strings.ToLower(r.URL.Query().Get("q"))
+	see := a.seenBy(c)
 	out := AutomationList{Automations: []AutomationFacts{}}
+	var runsOf, idOf []string
 	for _, m := range all {
 		// What starts it is of its file, which getAutomation reads.
 		on := policy.Named(policy.Automation, m.Name)
@@ -292,7 +310,38 @@ func (a *API) listAutomations(w http.ResponseWriter, r *http.Request) {
 			!strings.Contains(strings.ToLower(m.Name+"\n"+m.file.Title+"\n"+m.file.Description), q) {
 			continue
 		}
-		out.Automations = append(out.Automations, AutomationFacts{Name: m.Name, Version: m.Version, Title: m.file.Title, Summary: m.file.FirstLine(), On: m.file.On, Added: m.added})
+		f := AutomationFacts{Name: m.Name, Version: m.Version, Title: m.file.Title, Summary: m.file.FirstLine(), On: m.file.On, Added: m.added, RunsHidden: !c.keeps("getRun", on)}
+		var at time.Time
+		for _, on := range ons[m.ID] {
+			v, seen := see.onSeen(on)
+			if !seen {
+				continue
+			}
+			if v.Due != nil {
+				f.Due = v.Due
+			}
+			if v.Skipped != nil && !on.Skipped.At.Before(at) {
+				f.Skipped, at = v.Skipped, on.Skipped.At
+			}
+		}
+		if !f.RunsHidden {
+			runsOf = append(runsOf, m.Name)
+		}
+		idOf = append(idOf, m.ID)
+		out.Automations = append(out.Automations, f)
+	}
+	last, err := a.cfg.Store.LastRuns(runsOf)
+	if err != nil {
+		a.internal(w)
+		return
+	}
+	for i := range out.Automations {
+		f := &out.Automations[i]
+		// One removed and added again has run by its name, and not since.
+		if run, ran := last[f.Name]; ran && run.Start.Automation.ID == idOf[i] {
+			facts := runFacts(run.Start, run.End)
+			f.LastRun = &facts
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -770,7 +819,7 @@ func (a *API) automationPlan(who *caller, p packages.Package, vals map[string]an
 		// As the add would decide it, but for what only the add writes.
 		w := &answer{header: http.Header{}}
 		own, ok := a.ownStartOf(w, who, p, vals)
-		out.Lines = &own.spec
+		out.Lines = &own.shown
 		if !ok {
 			why, err := w.refusal()
 			if err != nil {
@@ -787,9 +836,9 @@ func (a *API) automationPlan(who *caller, p packages.Package, vals map[string]an
 			return AutomationPlan{Field: field, Error: why}
 		}
 		if gap := policy.Covered(who.Chain, own.spec); gap != nil {
-			out.Valid, out.Field, out.Error = false, "lines."+gap.Field, "your key does not hold a line its own key needs: "+gap.Error()
+			out.Valid, out.Field, out.Error = false, "lines."+gap.Field, "your key does not hold a line its own key needs: "+own.tell(gap.Error())
 		} else if no := queue.NeedsRefused(who.Chain, own.needs); no != nil {
-			out.Valid, out.Field, out.Error = false, "lines", refusedLine(a.refusalOf(who, no.Ask, no.Decision))
+			out.Valid, out.Field, out.Error = false, "lines", own.tell(refusedLine(a.refusalOf(who, no.Ask, no.Decision)))
 		}
 	}
 	see := a.seenBy(who)

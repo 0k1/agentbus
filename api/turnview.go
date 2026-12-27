@@ -251,7 +251,7 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	out.Turns = kept
-	if err := a.withMachines(out.Turns); err != nil {
+	if err := errors.Join(a.withMachines(out.Turns), a.withTitles(c, out.Turns)); err != nil {
 		a.internal(w)
 		return
 	}
@@ -290,6 +290,29 @@ func (a *API) withMachines(turns []Turn) error {
 	for i := range turns {
 		if t := &turns[i]; t.Machine == "" && t.StartedSeq == 0 && t.Ended == nil {
 			t.Machine = fixed[t.ID]
+		}
+	}
+	return nil
+}
+
+// withTitles fills the title of the automation each turn's origin names, by its
+// run, in one read, as c may read it.
+func (a *API) withTitles(c *caller, turns []Turn) error {
+	var runs []string
+	for _, t := range turns {
+		if t.Origin != nil && t.Origin.Run != "" {
+			runs = append(runs, t.Origin.Run)
+		}
+	}
+	titles, err := a.cfg.Store.RunTitles(runs)
+	if err != nil {
+		return err
+	}
+	see := a.seenBy(c)
+	for _, t := range turns {
+		if t.Origin != nil && t.Origin.Run != "" {
+			t.Origin.Title = titles[t.Origin.Run]
+			see.shows(t.Origin, "getTurn")
 		}
 	}
 	return nil
@@ -342,7 +365,7 @@ func (a *API) getTurn(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	one := []Turn{t}
-	if err := a.withMachines(one); err != nil {
+	if err := errors.Join(a.withMachines(one), a.withTitles(callerOf(r), one)); err != nil {
 		a.internal(w)
 		return
 	}
