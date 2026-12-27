@@ -201,7 +201,8 @@ From 0.7.4 or 0.7.5: stop agentbus when no turn runs, and run
 `upgrade076 ~/.local/share/agentbus` once, then start again. The program comes
 with the release and copies your jobs database first. It saves an agent for each
 tool your turns named by itself, such as `claude`, so they go on as before. Read
-what it prints. Until then the new version does not start on that folder, and it
+what it prints. It stops, changing nothing, when something could do more than
+before, and says what to do. Until then the new version does not start on that folder, and it
 prints the command to run.
 
 From 0.7.3: install 0.7.5 first and run its `upgrade074` on the folder, then

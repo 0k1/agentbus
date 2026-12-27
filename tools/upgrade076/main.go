@@ -18,6 +18,15 @@
 //   - a turn that waits on such a harness names the agent now, and a command that
 //     waits acts with the key of whoever asked for it, in their box.
 //
+// It never lets anything do more than it could before, unless the person says so.
+// The shell's key bounded every command. When that key has ended, or it or a key
+// above it holds lines that would bind a caller no more, the program stops, and
+// says what to put on the callers' keys instead; the flag acceptFlag is the
+// person's word that they have. A command that waits and that the shell's key
+// would not have started never runs, flag or not. When a harness must take
+// another name, since an agent of the person's has its own, every key's lines
+// must say the same of both names, or it stops.
+//
 // It refuses while agentbus runs on the folder, and while a turn has started
 // and not ended. It removes nothing. A stop at any point leaves jobs.db as it
 // was, and a second run changes nothing. It copies jobs.db beside itself first:
@@ -35,17 +44,41 @@ import (
 	"github.com/staysup/agentbus/clock"
 )
 
+// acceptFlag is the person's word that commands may run on their callers' keys,
+// where the shell's own key said otherwise.
+const acceptFlag = "--commands-run-on-callers-keys"
+
+const usage = "usage: upgrade076 [" + acceptFlag + "] DATA-FOLDER\n\n" +
+	"The data folder of agentbus up or agentbus server, such as ~/.local/share/agentbus. Stop agentbus first.\n" +
+	"The flag is for when the program stops and asks for it."
+
 func main() {
-	if len(os.Args) != 2 || os.Args[1] == "-h" || os.Args[1] == "--help" {
-		fmt.Fprintln(os.Stderr, "usage: upgrade076 DATA-FOLDER\n\nThe data folder of agentbus up or agentbus server, such as ~/.local/share/agentbus. Stop agentbus first.")
+	home, accept, ok := arguments(os.Args[1:])
+	if !ok {
+		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
-	if err := run(os.Args[1], os.Stdout); err != nil {
+	if err := run(home, accept, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "upgrade076: "+err.Error())
 		os.Exit(1)
 	}
 }
 
-func run(home string, out io.Writer) error {
-	return (&upgrade{home: home, out: out, clock: clock.Now}).run()
+// arguments reads the command line: the folder, and the flag before or after it.
+func arguments(args []string) (home string, accept, ok bool) {
+	for _, a := range args {
+		switch {
+		case a == acceptFlag:
+			accept = true
+		case home != "" || a == "" || a[0] == '-':
+			return "", false, false
+		default:
+			home = a
+		}
+	}
+	return home, accept, home != ""
+}
+
+func run(home string, accept bool, out io.Writer) error {
+	return (&upgrade{home: home, accept: accept, out: out, clock: clock.Now}).run()
 }

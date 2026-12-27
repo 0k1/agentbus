@@ -143,7 +143,7 @@ func dump(t *testing.T, home string) string {
 func upgraded(t *testing.T, home string) string {
 	t.Helper()
 	var out bytes.Buffer
-	if err := run(home, &out); err != nil {
+	if err := run(home, false, &out); err != nil {
 		t.Fatal(err)
 	}
 	return out.String()
@@ -154,7 +154,7 @@ func upgraded(t *testing.T, home string) string {
 func refused(t *testing.T, home string, want ...string) {
 	t.Helper()
 	before := dump(t, home)
-	err := run(home, io.Discard)
+	err := run(home, false, io.Discard)
 	if err == nil {
 		t.Fatalf("it ran, want a refusal with %q", want)
 	}
@@ -166,6 +166,19 @@ func refused(t *testing.T, home string, want ...string) {
 	if dump(t, home) != before {
 		t.Error("the folder changed")
 	}
+	if copies, _ := filepath.Glob(filepath.Join(home, "*.before-*")); len(copies) > 0 {
+		t.Errorf("it wrote %q", copies)
+	}
+}
+
+// accepted runs the program with the person's word on commands.
+func accepted(t *testing.T, home string) string {
+	t.Helper()
+	var out bytes.Buffer
+	if err := run(home, true, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
 }
 
 // What an install used by its name is a saved agent on the same id and key, and
@@ -313,18 +326,139 @@ func TestANameAnAgentHolds(t *testing.T) {
 	refused(t, home, "an agent called codex", fx.Keys["no codex"])
 }
 
-// What the shell's key said binds no command now, and the person is told.
-func TestTheShellsOwnLinesAreTold(t *testing.T) {
+// Lines that name agents by a pattern count as the policy matches them: where the
+// harness needs another name, a line that would say something else of it stops
+// the program, as a forbid, as an allow and in what a line skips. One that says
+// the same of both names, or of neither, does not, nor one on a key that ended.
+func TestAPatternOnATakenName(t *testing.T) {
 	t.Parallel()
-	home, _ := folder075(t)
-	change(t, home, `UPDATE api_keys SET policy = '{"forbid":[{"action":"box"}]}' WHERE agent = 'shell'`)
-	if said := upgraded(t, home); !strings.Contains(said, `held lines of its own, which bind no command now: {"forbid":[{"action":"box"}]}`) {
+	for _, c := range []struct {
+		name, policy, stops string
+	}{
+		{"a forbid", `{"forbid":[{"action":"startTurn","on":"Agent::*de"}]}`, "forbid startTurn on Agent::*de"},
+		{"an allow", `{"allow":[{"action":"read"},{"action":"startTurn","on":"Agent::cl*e"}]}`, "allow startTurn on Agent::cl*e"},
+		{"an except", `{"allow":[{"action":"write","except":["Agent::*de"]}]}`, "allow write except Agent::*de"},
+		{"an except of a pattern", `{"forbid":[{"action":"startTurn","on":"Agent::**","except":["Agent::c*e"]}]}`, "forbid startTurn on Agent::** except Agent::c*e"},
+		{"the new name alone", `{"allow":[{"action":"startTurn","on":"Agent::*(general)"}]}`, "allow startTurn on Agent::*(general)"},
+		{"both names", `{"forbid":[{"action":"startTurn","on":"Agent::cl*"}]}`, ""},
+		{"neither, by its case", `{"forbid":[{"action":"startTurn","on":"Agent::Claude"}]}`, ""},
+		{"neither", `{"forbid":[{"action":"startTurn","on":"Agent::Writer","except":["Agent::*de"]}]}`, ""},
+		{"no agent", `{"forbid":[{"action":"send"},{"action":"read","on":"Session::*de"}]}`, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			home, fx := folder075(t)
+			change(t, home, `UPDATE agents SET data = json_set(data, '$.name', 'Claude') WHERE id = ?`, fx.Agents["Open"])
+			change(t, home, `UPDATE api_keys SET policy = ? WHERE id = ?`, c.policy, fx.Keys["script"])
+			if c.stops != "" {
+				refused(t, home, fx.Keys["script"], c.stops, `"claude (general)"`)
+				change(t, home, `UPDATE api_keys SET revoked = 1 WHERE id = ?`, fx.Keys["script"])
+			}
+			upgraded(t, home)
+			if got := one(t, home, `SELECT json_extract(data, '$.name') FROM agents WHERE id = 'claude'`); got != "claude (general)" {
+				t.Errorf("claude is saved as %q", got)
+			}
+		})
+	}
+}
+
+// waitsOnItsEndedKey says the fixture's waiting command keeps the shell's key,
+// which has ended, so the queue never starts it.
+func waitsOnItsEndedKey(t *testing.T, home string, fx fixture) {
+	t.Helper()
+	q, err := queue.Open(filepath.Join(home, "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	j, err := q.JobByTurn(queue.DefaultTeam, fx.Waiting["shell"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Live(queue.DefaultTeam, j.Spec.AgentKey); !errors.Is(err, queue.ErrTreeRevoked) || j.Spec.AgentKey == fx.Keys["script"] {
+		t.Errorf("the waiting command acts with %s (%v), want the shell's ended key", j.Spec.AgentKey, err)
+	}
+}
+
+// The shell's key bounded every command. Where it had ended, the program stops,
+// and goes on with the person's word; the command that waits never runs.
+func TestAShellKeyThatEnded(t *testing.T) {
+	t.Parallel()
+	home, fx := folder075(t)
+	change(t, home, `UPDATE api_keys SET revoked = 1 WHERE agent = 'shell'`)
+	shell := one(t, home, `SELECT id FROM api_keys WHERE agent = 'shell'`)
+	refused(t, home, shell+" has ended", "forbid runCommand and runShell", acceptFlag)
+	said := accepted(t, home)
+	waitsOnItsEndedKey(t, home, fx)
+	if !strings.Contains(said, "will not run: its key "+shell+" had ended") {
 		t.Errorf("it says\n%s", said)
 	}
-	home, _ = folder075(t)
-	change(t, home, `UPDATE api_keys SET revoked = 1 WHERE agent = 'shell'`)
-	if said := upgraded(t, home); !strings.Contains(said, "That key had ended before") {
-		t.Errorf("it says\n%s", said)
+}
+
+// Where it, or a key above it, held lines that no caller's key has, the same. A
+// command that waits still runs if those lines would have started it, and not if
+// they would have refused it.
+func TestAShellKeyWithLines(t *testing.T) {
+	t.Parallel()
+	const between = `INSERT INTO api_keys (id, team, name, created, policy, made_by) SELECT 'key_between', team, 'between', created, ?, made_by FROM api_keys WHERE agent = 'shell'`
+	for _, c := range []struct {
+		name, lines string
+		above, runs bool
+	}{
+		{"a forbid of the box", `{"forbid":[{"action":"box"}]}`, false, false},
+		{"a forbid of something else", `{"forbid":[{"action":"send"}]}`, false, true},
+		{"an allow of nothing", `{"allow":[]}`, false, false},
+		{"lines that cannot be read", `?`, false, false},
+		{"a key above it", `{"forbid":[{"action":"box"}]}`, true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			home, fx := folder075(t)
+			holds := one(t, home, `SELECT id FROM api_keys WHERE agent = 'shell'`)
+			if c.above {
+				holds = "key_between"
+				change(t, home, between, c.lines)
+				change(t, home, `UPDATE api_keys SET made_by = 'key_between' WHERE agent = 'shell'`)
+			} else {
+				change(t, home, `UPDATE api_keys SET policy = ? WHERE agent = 'shell'`, c.lines)
+			}
+			refused(t, home, holds, c.lines, "forbid runCommand and runShell", acceptFlag)
+			said := accepted(t, home)
+			if !c.runs {
+				waitsOnItsEndedKey(t, home, fx)
+				if !strings.Contains(said, "will not run") {
+					t.Errorf("it says\n%s", said)
+				}
+			} else if got := one(t, home, `SELECT json_extract(spec, '$.agent_key') FROM jobs WHERE turn = ?`, fx.Waiting["shell"]); got != fx.Keys["script"] {
+				t.Errorf("the waiting command acts with %s, want script's key", got)
+			}
+		})
+	}
+}
+
+// Lines on the root bind every caller as they bound the shell: no word is asked.
+// The command that waits is held to them all the same.
+func TestLinesAboveEveryCallerAskNothing(t *testing.T) {
+	t.Parallel()
+	home, fx := folder075(t)
+	change(t, home, `UPDATE api_keys SET policy = '{"forbid":[{"action":"box"}]}' WHERE made_by IS NULL`)
+	upgraded(t, home)
+	waitsOnItsEndedKey(t, home, fx)
+}
+
+func TestTheCommandLine(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		args       string
+		home       string
+		accept, ok bool
+	}{
+		{"/d", "/d", false, true}, {acceptFlag + " /d", "/d", true, true}, {"/d " + acceptFlag, "/d", true, true},
+		{"", "", false, false}, {acceptFlag, "", true, false}, {"/d /e", "", false, false}, {"--other /d", "", false, false}, {"-h", "", false, false},
+	} {
+		if home, accept, ok := arguments(strings.Fields(c.args)); home != c.home || accept != c.accept || ok != c.ok {
+			t.Errorf("%q: %q %v %v", c.args, home, accept, ok)
+		}
 	}
 }
 
@@ -378,7 +512,7 @@ func TestItRefuses(t *testing.T) {
 		refused(t, home, "agentbus is running")
 	})
 	t.Run("no data", func(t *testing.T) {
-		if err := run(t.TempDir(), io.Discard); err == nil || !strings.Contains(err.Error(), "holds no jobs.db") {
+		if err := run(t.TempDir(), false, io.Discard); err == nil || !strings.Contains(err.Error(), "holds no jobs.db") {
 			t.Errorf("an empty folder: %v", err)
 		}
 	})
