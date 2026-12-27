@@ -1978,6 +1978,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		// The turn's end, with how it ended and, when it failed, why: the
 		// record says it, not only the runner's log.
 		var tail, why string
+		var whose *event.ErrorOf
 		state := store.RunFailed
 		// A child the done grace ended (lingered) ended its turn itself: its
 		// harness wrote the line that says so. It ended as that line says, not
@@ -2003,9 +2004,12 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			// The harness's own error end on its stdout says why first: its
 			// stderr may hold nothing (claude) or a line that is not the
 			// reason (codex's "Reading additional input from stdin...").
-			why = h.Info().Plain(errorReason(b, cut, code, hide...))
+			line, said := errorReason(b, cut, code, hide...)
 			if r := resultReason(ids.Failed(), hide...); r != "" {
-				why = h.Info().Plain(r)
+				line, said = r, true
+			}
+			if why = h.Info().Plain(line); said && why == line {
+				whose = &event.ErrorOf{Author: event.ErrorTurn} // not the plain words put in its place
 			}
 			// What is known of the kernel's memory killer while it ran: how
 			// many it stopped in the runner's cgroup, not whose.
@@ -2033,7 +2037,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		}
 		if _, _, err := e.cfg.Store.Append(event.Event{ID: newEventID(), Kind: event.RunEnded,
 			Time: ended.UTC(), Session: t.session, Turn: t.id, Hold: holdID, ExitCode: &code, ResumeID: resumeOf(ids.ID(), loginDir, stateGoes),
-			Unsettled: unsettled, Stopped: stopped, Lingered: lingered && !stopped, ErrorTail: tail, State: state, Error: why,
+			Unsettled: unsettled, Stopped: stopped, Lingered: lingered && !stopped, ErrorTail: tail, State: state, Error: why, ErrorOf: whose,
 			Output: output, OutputBytes: outputBytes, Resources: ResourcesOf(cmd.ProcessState)}); err != nil {
 			// The session reads open until the next start.
 			e.cfg.Logf("run.unclosed session=%s turn=%s hold=%s reason=store", t.session, t.id, holdID)

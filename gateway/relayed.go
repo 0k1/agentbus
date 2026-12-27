@@ -48,6 +48,15 @@ const EditedHeader = "X-Agentbus-Edited"
 // LineOff (OffLineOf), never as text, and a vendor never gets it.
 const LineHeader = "X-Agentbus-Line"
 
+// ReplyHeader, set to ReplyControl, says that control itself wrote a reply: every
+// one of the runner protocol (jobs.FromControl), and an answer the relay gives in
+// the vendor's place, which its runner's gateway else reads as the vendor's
+// (finish). It is read only as that one word.
+const (
+	ReplyHeader  = "X-Agentbus-Reply"
+	ReplyControl = "control"
+)
+
 // LineOff is LineHeader's one word.
 const LineOff = "off"
 
@@ -297,7 +306,7 @@ func (f *Refusal) Reply(req *http.Request) *http.Response {
 	if req.Body != nil {
 		_ = req.Body.Close()
 	}
-	h := http.Header{}
+	h := http.Header{ReplyHeader: {ReplyControl}}
 	if f.ContentType != "" {
 		h.Set("Content-Type", f.ContentType)
 	}
@@ -315,6 +324,7 @@ func relayFailed(w http.ResponseWriter, msg, reason string) {
 		Error string `json:"error"`
 	}{"control could not reach the model's vendor: " + msg + "; cause: " + reason})
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set(ReplyHeader, ReplyControl)
 	w.WriteHeader(http.StatusBadGateway)
 	_, _ = w.Write(b)
 }

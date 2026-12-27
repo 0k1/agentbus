@@ -379,3 +379,89 @@ func TestXProcAnAutomationStartsByItself(t *testing.T) {
 		}
 	}
 }
+
+// Why a model call of a step was refused, across control and a runner process of its
+// own. The vendor's refusal is content: whoever reads the run reads it. Control's,
+// whose relay finds no key set any more, is AgentBus's own, though the turn's agent
+// failed of it and said a line of its own: one who may not read the run's key is told
+// a fixed sentence.
+func TestXProcWhoRefusedAStepsModelCall(t *testing.T) {
+	t.Parallel()
+	const said = "request t_0123456789abcdef was refused"
+	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"type":"invalid_request_error","message":"`+said+`"}}`)
+	}))
+	t.Cleanup(vendor.Close)
+	dir := t.TempDir()
+	report, release := filepath.Join(dir, "report"), filepath.Join(dir, "release")
+	x := startServerEnv(t, []string{"AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + vendor.URL}, "claude")
+	x.setAgentEnv("ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_CALL_AFTER="+freshClaudeBody("scan"),
+		"ABTEST_FAKE_STDERR=Error: the agent's own line", "ABTEST_FAKE_EXIT=1")
+	x.setModelKey("openrouter", testORKey)
+	if code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": "Scout", "harness": "claude", "access": "openrouter", "model": "anthropic/claude-haiku-5-5"}); code != 201 {
+		t.Fatalf("save the agent: %d %s", code, raw)
+	}
+	x.addRunner("far")
+	file := scanAndFile[:strings.Index(scanAndFile, "  - id: file")]
+	if code, raw := x.post("/api/v0/automations", map[string]any{"file": strings.Replace(file, "[Scout, Steward]", "[Scout]", 1)}); code != 201 {
+		t.Fatalf("add: %d %s", code, raw)
+	}
+	code, raw := x.post("/api/v0/keys", map[string]any{"name": "blind", "policy": map[string]any{"forbid": []any{map[string]any{"action": "getKey"}}}})
+	var blind struct{ Key string }
+	if code != 201 || json.Unmarshal(raw, &blind) != nil || blind.Key == "" {
+		t.Fatalf("a key: %d", code)
+	}
+	for _, c := range []struct {
+		by, whole, told string
+		before          func()
+	}{
+		{event.ErrorService, said, said, func() {}},
+		{event.ErrorAgentBus, "no OpenRouter key is set on control", "it could not go on; your key may not read the details", func() {
+			req, _ := http.NewRequest("DELETE", x.base+"/api/v0/secrets/model/openrouter", nil)
+			req.Header.Set("Authorization", "Bearer "+x.tok)
+			req.Header.Set("If-Match", "*")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.Body.Close(); resp.StatusCode/100 != 2 {
+				t.Fatalf("remove the key: %d", resp.StatusCode)
+			}
+		}},
+	} {
+		code, raw := x.post("/api/v0/automations/gap_scan/runs", map[string]any{})
+		var st struct{ Run string }
+		if code != 202 || json.Unmarshal(raw, &st) != nil {
+			t.Fatalf("run: %d %s", code, raw)
+		}
+		waitFor(t, "the step's agent at work", func() bool { _, err := os.Stat(report); return err == nil })
+		c.before()
+		if err := os.WriteFile(release, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the run ends", func() bool { return x.automationRun(st.Run).State != "working" })
+		whole := x.automationRun(st.Run)
+		first := x.tok
+		x.tok = blind.Key
+		told := x.automationRun(st.Run)
+		x.tok = first
+		if !strings.Contains(whole.Steps[0].Error, c.whole) || !strings.Contains(whole.Error, c.whole) {
+			t.Errorf("by %s, whole: %q, %q", c.by, whole.Steps[0].Error, whole.Error)
+		}
+		if !strings.Contains(told.Steps[0].Error, c.told) || !strings.Contains(told.Error, c.told) || c.told != c.whole && strings.Contains(told.Steps[0].Error+told.Error, "OpenRouter") {
+			t.Errorf("by %s, to who may not read the key: %q, %q", c.by, told.Steps[0].Error, told.Error)
+		}
+		for _, e := range x.onControl(event.AutomationStepEnded) {
+			if e.Automation.Run == st.Run && (e.ErrorOf == nil || e.ErrorOf.Author != c.by) {
+				t.Errorf("the step's end is by %+v, want %s", e.ErrorOf, c.by)
+			}
+		}
+		for _, p := range []string{report, release} {
+			if err := os.Remove(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}

@@ -177,11 +177,13 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 	name, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, RelayPrefix), "/")
 	up, ok := s.cfg.Relay[name]
 	if !ok || !strings.HasPrefix(rest, up.Under) {
+		w.Header().Set(ReplyHeader, ReplyControl)
 		fail(w, http.StatusNotFound, noRelay)
 		return
 	}
 	j, ok := s.standInJob(callToken(r))
 	if !ok {
+		w.Header().Set(ReplyHeader, ReplyControl)
 		fail(w, http.StatusUnauthorized, noTurn)
 		return
 	}

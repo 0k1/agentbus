@@ -65,6 +65,8 @@ func (r *eventReader) walk(v reflect.Value, action string) bool {
 			ok = r.walk(in, action)
 		case kind == "reason":
 			in.SetString(r.reason(in.String(), v.FieldByName("Kept").Interface().(kept)))
+		case in.Kind() == reflect.Pointer: // named by a field of its own
+			ok = in.IsNil() || reads(in.Elem().FieldByName(by))
 		case by != "":
 			ok = in.Len() == 0 || reads(v.FieldByName(by))
 		case in.Kind() != reflect.Slice:
@@ -119,11 +121,11 @@ var told = map[string]string{
 // all, for a view and an event alike. What a turn or a service said is content.
 // AgentBus's own is for who may read the automation and the key, and for that key.
 func (r *eventReader) reason(text string, k kept) string {
+	if k.of.Content() {
+		return text
+	}
 	why := event.WhyFailed
-	if k.of != nil {
-		if k.of.Author != event.ErrorAgentBus {
-			return text
-		}
+	if k.of != nil && k.of.Author == event.ErrorAgentBus && told[k.of.Kind] != "" {
 		why = k.of.Kind
 	}
 	if text == "" || r.all || k.key != "" && (k.key == ownKey(r.c) || (k.automation == "" || r.automation(k.automation)) && r.key(k.key, "")) {

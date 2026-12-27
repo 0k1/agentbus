@@ -25,19 +25,18 @@ import (
 
 // notNamed are the fields that hold an id or a name and have no tag, and why.
 var notNamed = map[string]string{
-	"Automation.ID":         "what the event is about: its guard has asked",
-	"Automation.Name":       "what the event is about: its guard has asked",
-	"Automation.Run":        "what the event is about: its guard has asked",
-	"Automation.On":         "the automation's own schedule or event",
-	"Automation.KeyID":      "the run's own key, session, turn and report_to are shown to who may read the run",
-	"Automation.Session":    "the run's own, or its step's",
-	"Automation.Turn":       "the run's own, or its step's",
-	"Automation.ReportTo":   "the run's own",
-	"Automation.Step":       "a step of the run's own file",
-	"Automation.Tool":       "a tool the run's own file names",
-	"AutomationCaller.Step": "a step of the run beside it, which is asked",
-	"On.ID":                 "what the event is about: its guard has asked",
-	"On.Subject":            "the one turn or command of an on made before 0.6.8, asked by the session it delivers to",
+	"Automation.ID":       "what the event is about: its guard has asked",
+	"Automation.Name":     "what the event is about: its guard has asked",
+	"Automation.Run":      "what the event is about: its guard has asked",
+	"Automation.On":       "the automation's own schedule or event",
+	"Automation.KeyID":    "the run's own key, session, turn and report_to are shown to who may read the run",
+	"Automation.Session":  "the run's own, or its step's",
+	"Automation.Turn":     "the run's own, or its step's",
+	"Automation.ReportTo": "the run's own",
+	"Automation.Step":     "a step of the run's own file",
+	"Automation.Tool":     "a tool the run's own file names",
+	"On.ID":               "what the event is about: its guard has asked",
+	"On.Subject":          "the one turn or command of an on made before 0.6.8, asked by the session it delivers to",
 
 	"OnView.ID":     "what the view is about",
 	"OnView.Turn":   "the one turn or command of an on made before 0.6.8, asked by the session it delivers to",
@@ -135,10 +134,14 @@ func TestEveryNameSaysWhatItNames(t *testing.T) {
 				}
 			case kind == "":
 				t.Errorf("%s holds text and does not say what it names: give it the tag names, or a reason here", at)
-			case kind != "" && (!slices.Contains(nameKinds, kind) || in.Kind() != reflect.String):
+			case !slices.Contains(nameKinds, kind) || in.Kind() != reflect.String && f.Type.Kind() != reflect.Pointer:
 				t.Errorf("%s names a %q, of a %s", at, kind, in)
 			}
-			if of, there := ty.FieldByName(by); by != "" && (!there || of.Type.Kind() != reflect.String) {
+			of := ty
+			if in.Kind() == reflect.Struct {
+				of = in // it is named by a field of its own
+			}
+			if of, there := of.FieldByName(by); by != "" && (!there || of.Type.Kind() != reflect.String) {
 				t.Errorf("%s is of %q, which is no text beside it", at, by)
 			}
 		}
@@ -349,7 +352,7 @@ func TestARunBelowOneThatMayNotBeRead(t *testing.T) {
 		t.Errorf("sent the starts of %v, below a run of top", got)
 	}
 	code, raw := with(t, x.env, blind, "GET", "/api/v0/automations/runs/"+low, "")
-	if code != http.StatusOK || strings.Contains(raw, up) || !strings.Contains(raw, `"via"`) || !strings.Contains(raw, `"caller"`) {
+	if code != http.StatusOK || strings.Contains(raw, up) || !strings.Contains(raw, `"via"`) || !strings.Contains(raw, `"origin"`) {
 		t.Errorf("the lowest run: %d %s", code, raw)
 	}
 	x.holdsNoOther(t)
@@ -664,7 +667,8 @@ func TestAReasonThatNamesAnAgentIsWholeOrNot(t *testing.T) {
 }
 
 // What a turn's agent or a service said is content: told to the letter to whoever
-// reads the run, though it looks like an id. What the runner says of a turn is not.
+// reads the run, though it looks like an id. An error with no author, as from an older
+// runner, is AgentBus's, though the turn's agent failed.
 func TestContentOfAnErrorIsUnchanged(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
@@ -680,13 +684,13 @@ func TestContentOfAnErrorIsUnchanged(t *testing.T) {
 			}
 		}
 	}
-	x.failsAs = "changes_not_kept"
+	x.unsigned = true
 	run = x.run(t, token, "gap_scan", `{}`)
 	x.ends(t, run, "scan", "", said)
 	for i, bearer := range readers {
 		for at, text := range x.errorsOf(t, bearer, "gap_scan", run) {
 			if strings.Contains(text, said) != (i < 2) {
-				t.Errorf("of the runner's, %s: %q", at, text)
+				t.Errorf("of no author, %s: %q", at, text)
 			}
 		}
 	}
@@ -810,6 +814,21 @@ func TestEachKindOfReasonHasASentence(t *testing.T) {
 	}
 	if len(told) != len(seen) {
 		t.Errorf("%d sentences for %d kinds", len(told), len(seen))
+	}
+	// One of no author, of none known or of no kind known is AgentBus's own.
+	blind := &caller{limits: noLimits{}}
+	all, none := policy.Root(), policy.Spec{Forbid: []policy.Rule{{Action: "read"}}}
+	blind.Chain = []policy.Link{{Key: "root", Spec: &all}, {Key: "k", Spec: &none}}
+	see := newAutoEnv(t).api.seenBy(blind)
+	for _, of := range []*event.ErrorOf{nil, {}, {Kind: event.WhyFull}, {Author: "harness", Kind: event.WhyFull}, {Author: event.ErrorAgentBus}, {Author: event.ErrorAgentBus, Kind: "new"}} {
+		if got := see.reason("of somebody", kept{of: of, key: "key_0"}); got != "it could not go on; your key may not read the details" {
+			t.Errorf("%+v: %q", of, got)
+		}
+	}
+	for _, by := range []string{event.ErrorTurn, event.ErrorService} {
+		if got := see.reason("of somebody", kept{of: &event.ErrorOf{Author: by}, key: "key_0"}); got != "of somebody" {
+			t.Errorf("%s: %q", by, got)
+		}
 	}
 	// One whose key is not known is told to nobody but who holds everything, a caller
 	// with no key of its own neither.

@@ -61,12 +61,12 @@ outputs:
 // ends turns with the replies the test gives, and the agents the files ask.
 type autoEnv struct {
 	*timerEnv
-	r       *reactor
-	runner  string
-	replies map[string]string
-	held    map[string]heldTurn
-	stopNow bool   // read by a test's own stopAt
-	failsAs string // the reason a runner gives for a failed turn; "" is the agent's
+	r        *reactor
+	runner   string
+	replies  map[string]string
+	held     map[string]heldTurn
+	stopNow  bool // read by a test's own stopAt
+	unsigned bool // a failed turn's runner says no author, as an older one
 }
 
 func newAutoEnv(t *testing.T) *autoEnv {
@@ -215,12 +215,14 @@ func (x *autoEnv) finish(t *testing.T, j queue.Job, reply, why string) {
 		if got.ID == j.ID {
 			x.replies[j.Turn] = reply
 			if why != "" {
-				b, _ := json.Marshal(queue.Result{Error: why})
+				res := queue.Result{Error: why, ErrorAuthor: event.ErrorTurn}
+				if x.unsigned {
+					res.ErrorAuthor = ""
+				}
+				b, _ := json.Marshal(res)
 				f.Status, f.Result = queue.Failed, b
 				f.Unreached = why == vendorAway
-				if f.Reason = queue.ReasonAgent; x.failsAs != "" {
-					f.Reason = x.failsAs
-				}
+				f.Reason = queue.ReasonAgent
 			}
 		}
 		if got.Spec.Isolate {

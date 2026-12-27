@@ -696,7 +696,7 @@ func TestAStepRunsAnotherAutomation(t *testing.T) {
 	}
 	up, low := start()
 	v := x.view(t, low)
-	if v.Trigger != "step" || v.Caller == nil || *v.Caller != (event.AutomationCaller{Run: up, Step: "below"}) || !slices.Equal(v.Via, []string{"upper"}) || !strings.Contains(string(v.Inputs), "x/y") || x.view(t, up).Steps[0].Run != low {
+	if v.Trigger != "step" || v.Origin == nil || *v.Origin != (event.Origin{Kind: event.OriginAutomation, Automation: "upper", Run: up, Step: "below"}) || !slices.Equal(v.Via, []string{"upper"}) || !strings.Contains(string(v.Inputs), "x/y") || x.view(t, up).Steps[0].Run != low {
 		t.Errorf("%+v", v)
 	}
 	x.ends(t, low, "scan", "read", "")

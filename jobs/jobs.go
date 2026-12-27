@@ -110,6 +110,7 @@ import (
 	"github.com/staysup/agentbus/cost"
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/queue"
@@ -503,8 +504,8 @@ func (s *Server) CloseSession(session string) (queue.Workspace, error) {
 // runner.callLimit, blobs.Client.Answered). It carries no sign-in, and a
 // runner reads only whether it is there.
 const (
-	ReplyHeader  = "X-Agentbus-Reply"
-	ReplyControl = "control"
+	ReplyHeader  = gateway.ReplyHeader
+	ReplyControl = gateway.ReplyControl
 )
 
 // FromControl says whether a reply with header h came from control itself

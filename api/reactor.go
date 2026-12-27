@@ -514,10 +514,8 @@ func (r *reactor) turnEnded(st *runState, s packages.AutomationStep, j queue.Job
 			why = because(event.WhyStopped, queue.TimedOutWhy(j.Spec.TimeLimit))
 		case res.Refused != "":
 			why = because(whyOf(res.Status), res.Refused)
-		case res.Error != "" && j.Reason == queue.ReasonAgent:
-			// The turn's own, from its agent. Any other failed job's is the
-			// runner's or control's.
-			why = reason{res.Error, event.ErrorOf{Author: event.ErrorTurn}}
+		case res.Error != "" && (&event.ErrorOf{Author: res.ErrorAuthor}).Content():
+			why = reason{res.Error, event.ErrorOf{Author: res.ErrorAuthor}}
 		default:
 			why = because(event.WhyFailed, firstNonEmpty(firstNonEmpty(res.Error, j.Reason), "its turn failed"))
 		}
@@ -1007,10 +1005,10 @@ func (r *reactor) ended(e event.Event) error {
 		}
 	}
 	evs, err := r.a.cfg.Store.EventsByID(runStartedID(e.Automation.Run))
-	if err != nil || len(evs) == 0 || evs[0].Automation.Caller == nil {
+	if err != nil || len(evs) == 0 || evs[0].Automation.Origin == nil {
 		return err
 	}
-	return r.advance(evs[0].Automation.Caller.Run)
+	return r.advance(evs[0].Automation.Origin.Run)
 }
 
 // delivered delivers the result of the ended run of, once, and records that it

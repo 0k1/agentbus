@@ -246,17 +246,17 @@ type RunList struct {
 // RunView is one run.
 type RunView struct {
 	RunFacts
-	Key      string                  `json:"key" doc:"The id of the key its steps are asked with."`
-	Session  string                  `json:"session,omitempty" doc:"The session of turn. Absent for an API key's."`
-	ReportTo string                  `json:"report_to,omitempty" doc:"The session its result is delivered to, by the file's report_to. Absent: that of the turn that started it by a call, if one did."`
-	Turn     string                  `json:"turn,omitempty" doc:"The turn that started it, or that added the automation a schedule or an event started."`
-	Due      *time.Time              `json:"due,omitempty" doc:"For schedule: when it was due, in UTC."`
-	Event    *event.AutomationEvent  `json:"event,omitempty" names:",leave" doc:"For event: the turn whose end started it. Absent when your key may not read that turn or its agent."`
-	Caller   *event.AutomationCaller `json:"caller,omitempty" names:",leave" doc:"For step: the step that called it. Absent when your key may not read that run."`
-	Via      []string                `json:"via,omitempty" names:"automation,leave" doc:"The automations on the way to this run, by name. None of them starts, by an event or as a step, for work below it. One your key may not read is left out."`
-	Inputs   json.RawMessage         `json:"inputs,omitempty"`
-	Steps    []RunStep               `json:"steps" doc:"Every step of the file, in order."`
-	Outputs  json.RawMessage         `json:"outputs,omitempty" doc:"Once completed: its result, by name."`
+	Key      string                 `json:"key" doc:"The id of the key its steps are asked with."`
+	Session  string                 `json:"session,omitempty" doc:"The session of turn. Absent for an API key's."`
+	ReportTo string                 `json:"report_to,omitempty" doc:"The session its result is delivered to, by the file's report_to. Absent: that of the turn that started it by a call, if one did."`
+	Turn     string                 `json:"turn,omitempty" doc:"The turn that started it, or that added the automation a schedule or an event started."`
+	Due      *time.Time             `json:"due,omitempty" doc:"For schedule: when it was due, in UTC."`
+	Event    *event.AutomationEvent `json:"event,omitempty" names:",leave" doc:"For event: the turn whose end started it. Absent when your key may not read that turn or its agent."`
+	Origin   *event.Origin          `json:"origin,omitempty" names:"run:Run,leave" doc:"For step: the step that started it, as the origin of a turn names one: kind automation, automation, run and step, and session and turn, those of the turn that started that run. Absent when your key may not read that run."`
+	Via      []string               `json:"via,omitempty" names:"automation,leave" doc:"The automations on the way to this run, by name. None of them starts, by an event or as a step, for work below it. One your key may not read is left out."`
+	Inputs   json.RawMessage        `json:"inputs,omitempty"`
+	Steps    []RunStep              `json:"steps" doc:"Every step of the file, in order."`
+	Outputs  json.RawMessage        `json:"outputs,omitempty" doc:"Once completed: its result, by name."`
 }
 
 // RunStep is one step of a run.
@@ -368,7 +368,7 @@ func (a *API) runAutomation(w http.ResponseWriter, r *http.Request, name string)
 	}
 	if c.step != nil {
 		s := c.step.StepAsk.Step
-		of.Trigger, of.KeyID, of.Caller = byStep, c.step.key, &event.AutomationCaller{Run: s.Run, Step: s.Step}
+		of.Trigger, of.KeyID, of.Origin = byStep, c.step.key, event.StepOrigin(s.Automation, s.Run, s.Step, c.Session, c.Turn)
 		e.IdempotencyKey = runKey("", turnScope(c), body.IdempotencyKey)
 	}
 	m, found, err := a.liveAutomation(name)
@@ -543,7 +543,7 @@ func (a *API) getRun(w http.ResponseWriter, r *http.Request, id string) {
 func (a *API) runView(st *runState) (RunView, error) {
 	of := st.start.Automation
 	v := RunView{RunFacts: runFacts(st.start, st.end), Key: of.KeyID, Session: of.Session, ReportTo: of.ReportTo, Turn: of.Turn, Inputs: of.Inputs,
-		Due: of.Due, Event: of.Event, Caller: of.Caller, Via: of.Via}
+		Due: of.Due, Event: of.Event, Origin: of.Origin, Via: of.Via}
 	if st.end != nil {
 		v.Outputs = st.end.Automation.Outputs
 	}

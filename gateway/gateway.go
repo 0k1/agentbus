@@ -1227,6 +1227,10 @@ func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byt
 		}
 		if e.Kind == event.ModelResponded {
 			e.LatencyMS = &latency
+			// A refusal's words are the vendor's, but for one of control's relay.
+			if status != http.StatusOK && e.Error != "" && header.Get(ReplyHeader) != ReplyControl {
+				e.ErrorOf = &event.ErrorOf{Author: event.ErrorService}
+			}
 			if cut {
 				e.Error = strings.TrimPrefix(e.Error+"; the reply was cut off", "; ")
 			}

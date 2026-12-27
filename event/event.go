@@ -626,7 +626,7 @@ type Event struct {
 	Status       int      `json:"status,omitempty" doc:"The HTTP status of the vendor's reply. Absent on a call the agent closed before the vendor replied, as when its turn is stopped."`
 	Error        string   `json:"error,omitempty" doc:"Why it failed or was refused, such as the vendor's own error message. On an event of an on or an automation, AgentBus's own reason (error_of) is sent whole to a reader who may read the automation and the key the run or the start acted with, and to that key itself; to any other it is one fixed sentence. Anything in it shaped like a credential (an API key, a token, a value named as a secret) is replaced by [hidden], as in every field that says why something ended. A credential AgentBus handled (a key or token it sent, got or gave a turn) is replaced by [hidden] in the vendor and tool text of every event too, the conversation included. A file's content and diff in a turn's changes are the person's own and may keep one (SECURITY.md)."`
 	// ErrorOf is told where Error is written, never read out of its text.
-	ErrorOf *ErrorOf `json:"error_of,omitempty" doc:"On an event of an on or an automation that has an error: who wrote it. Absent before 0.7.6, which reads as agentbus."`
+	ErrorOf *ErrorOf `json:"error_of,omitempty" doc:"Who wrote error: on an event of an on or an automation, on a run.ended whose error is the agent's own line, and on a model.responded whose call the vendor refused (a status other than 200). Absent from one of these: agentbus. Other events do not say."`
 	// ErrorType and RequestID, on a failed model.responded: what the vendor's
 	// error body says beside its message (adapter.Fault). Never a header.
 	ErrorType string `json:"error_type,omitempty" doc:"On a failed model.responded: the vendor's own word for the kind of error, from its error body, such as invalid_request_error. Absent when the body names none, and before 0.7.4."`
@@ -1406,7 +1406,8 @@ func StepOrigin(automation, run, step, session, turn string) *Origin {
 // runs: the kind of the thing (session, turn, run, automation, agent or key), of a
 // value or a list of them. One that goes with a thing another field names, such as
 // a key's name or a turn beside its session, is <kind>:<Field>, and that field is
-// asked. What a reader may not read makes what holds the field unread too, up to the
+// asked; of a struct, Field is one of its own. What a reader may not read makes what
+// holds the field unread too, up to the
 // first field tagged leave, which is left out alone: in an event that is by. api's
 // eventReader asks (api/names.go), and its test holds each field to a tag or to a
 // reason for none.
@@ -1430,12 +1431,12 @@ type Automation struct {
 	On    string           `json:"on,omitempty" doc:"On automation.run.started, for schedule and event: the on that started it."`
 	Due   *time.Time       `json:"due,omitempty" doc:"On automation.run.started, for schedule: when it was due, in UTC."`
 	Event *AutomationEvent `json:"event,omitempty" doc:"On automation.run.started, for event: what the file reads as {event.<field>}."`
-	// Caller is the step whose call started it.
-	Caller  *AutomationCaller `json:"caller,omitempty" doc:"On automation.run.started, for step: the step that called it, which ends when this run does."`
-	Inputs  json.RawMessage   `json:"inputs,omitempty" doc:"On automation.run.started: the run's inputs, with the defaults of those left out."`
-	KeyID   string            `json:"key_id,omitempty" doc:"On automation.run.started: the id of the key every step is asked with, as that key is when the step starts: the API key that started the run, the key of the agent whose turn did, or, started by a schedule or an event, the automation's own. On automation.added: that key."`
-	Session string            `json:"session,omitempty" doc:"On automation.run.started: the session of turn; the result of a call is delivered there, unless report_to names another. On automation.step.ended: the session of the step's turn."`
-	Turn    string            `json:"turn,omitempty" doc:"On automation.run.started: the turn that started it, or, for a schedule or an event, that added the automation: its steps reach no further than it. Absent for an API key. On automation.step.ended: the turn the step started."`
+	// Origin is the step whose call started it.
+	Origin  *Origin         `json:"origin,omitempty" names:"run:Run" doc:"On automation.run.started, for step: the step that started it, as the origin of a turn names one (kind automation). That step ends when this run does."`
+	Inputs  json.RawMessage `json:"inputs,omitempty" doc:"On automation.run.started: the run's inputs, with the defaults of those left out."`
+	KeyID   string          `json:"key_id,omitempty" doc:"On automation.run.started: the id of the key every step is asked with, as that key is when the step starts: the API key that started the run, the key of the agent whose turn did, or, started by a schedule or an event, the automation's own. On automation.added: that key."`
+	Session string          `json:"session,omitempty" doc:"On automation.run.started: the session of turn; the result of a call is delivered there, unless report_to names another. On automation.step.ended: the session of the step's turn."`
+	Turn    string          `json:"turn,omitempty" doc:"On automation.run.started: the turn that started it, or, for a schedule or an event, that added the automation: its steps reach no further than it. Absent for an API key. On automation.step.ended: the turn the step started."`
 
 	ReportTo string `json:"report_to,omitempty" doc:"On automation.run.started: the session its result is delivered to, as its file's report_to names it. Absent: that of the turn that started it by a call, if one did."`
 
@@ -1453,10 +1454,17 @@ type Automation struct {
 	Outputs json.RawMessage `json:"outputs,omitempty" doc:"On automation.run.ended, completed: the run's result, by name."`
 }
 
-// ErrorOf says who wrote the error of an event of an on or an automation.
+// ErrorOf says who wrote an error. It is told where the error is written and goes
+// with it. None, or an author not of the list, is AgentBus.
 type ErrorOf struct {
-	Author string `json:"author" doc:"agentbus (a refusal, or why it could not go on), turn (the agent's own error) or service (an integration's tool answered with one). What a turn or a service said is content, which whoever reads the run reads."`
+	Author string `json:"author" doc:"agentbus (a refusal, or why it could not go on), turn (the agent's own error) or service (an integration's tool, or a model's vendor, answered with one). What a turn or a service said is content, which whoever reads the run reads."`
 	Kind   string `json:"kind,omitempty" doc:"For agentbus, of what kind it is: not_allowed, not_found, full, refused, stopped or failed (it could not go on)."`
+}
+
+// Content says that a turn or a service wrote the error, so it is told as its other
+// words are.
+func (o *ErrorOf) Content() bool {
+	return o != nil && (o.Author == ErrorTurn || o.Author == ErrorService)
 }
 
 // Who writes an error, and what kinds AgentBus's own are of.
@@ -1478,12 +1486,6 @@ type AutomationEvent struct {
 	Turn    string `json:"turn" names:"session:Session" doc:"The turn that ended."`
 	Session string `json:"session" names:"session" doc:"Its session."`
 	Agent   string `json:"agent,omitempty" names:"agent" doc:"Its saved agent, by name."`
-}
-
-// AutomationCaller is a step that started a run.
-type AutomationCaller struct {
-	Run  string `json:"run" names:"run" doc:"The step's run."`
-	Step string `json:"step" doc:"The step."`
 }
 
 // Origin kinds.

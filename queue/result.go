@@ -14,14 +14,17 @@ import (
 type Result struct {
 	// Session is the session the turn ran in. For a turn job it is the job's
 	// own session; a review runs in a session of its own.
-	Session    string   `json:"session,omitempty"`
-	State      string   `json:"state,omitempty"`
-	ExitCode   *int     `json:"exit_code,omitempty"`
-	Stopped    bool     `json:"stopped,omitempty"`
-	Unsettled  bool     `json:"unsettled,omitempty"`
-	Error      string   `json:"error,omitempty"`
-	ModelCalls int      `json:"model_calls,omitempty"`
-	CostUSD    *float64 `json:"cost_usd,omitempty" doc:"The turn's cost, as the turn in the record states it. Absent when it is unknown, never 0 for an unknown cost."`
+	Session   string `json:"session,omitempty"`
+	State     string `json:"state,omitempty"`
+	ExitCode  *int   `json:"exit_code,omitempty"`
+	Stopped   bool   `json:"stopped,omitempty"`
+	Unsettled bool   `json:"unsettled,omitempty"`
+	Error     string `json:"error,omitempty"`
+	// ErrorAuthor is who wrote Error, in the words of the record's
+	// event.ErrorOf: turn or service. Absent, as from an older runner: AgentBus.
+	ErrorAuthor string   `json:"error_author,omitempty"`
+	ModelCalls  int      `json:"model_calls,omitempty"`
+	CostUSD     *float64 `json:"cost_usd,omitempty" doc:"The turn's cost, as the turn in the record states it. Absent when it is unknown, never 0 for an unknown cost."`
 	// Output, OutputBytes, TimedOut and DurationMS, for an exec job: the end
 	// of what the command wrote to stdout and stderr together (at most
 	// MaxCommandOutput bytes, the end kept), all the bytes it wrote, whether

@@ -509,6 +509,7 @@ func TestFailedTurnTakesItsLastCallsRefusal(t *testing.T) {
 		return e
 	}
 	refusal := "no codex subscription is connected on control; connect it once"
+	turns, vendors := &event.ErrorOf{Author: event.ErrorTurn}, &event.ErrorOf{Author: event.ErrorService}
 	for _, e := range []event.Event{
 		// a: failed, its one call refused.
 		runOpened("s", "t_a", "h1"), started("s", "t_a", "hi"),
@@ -539,7 +540,7 @@ func TestFailedTurnTakesItsLastCallsRefusal(t *testing.T) {
 		mustAppend(t, s, e)
 	}
 	closed = runClosed("s", "t_e", "h5", &one)
-	closed.Error = "ERROR codex_api::endpoint: something else went wrong"
+	closed.Error, closed.ErrorOf = "ERROR codex_api::endpoint: something else went wrong", turns
 	mustAppend(t, s, closed)
 	// f: failed, no refusal: its agent's own error line.
 	for _, e := range []event.Event{runOpened("s", "t_f", "h6"), started("s", "t_f", "hi")} {
@@ -548,11 +549,35 @@ func TestFailedTurnTakesItsLastCallsRefusal(t *testing.T) {
 	closed = runClosed("s", "t_f", "h6", &one)
 	closed.Error = event.ExitError(1)
 	mustAppend(t, s, closed)
+	// g: as e, refused by the vendor. h: its agent's own line alone. i: that of
+	// a record from before 0.5.7, in the tail. j: closed twice, by its runner and by
+	// control, whichever is told.
+	said := answer("s", "t_g", "x7", 429, "slow down")
+	said.ErrorOf = vendors
+	for _, e := range []event.Event{runOpened("s", "t_g", "h7"), started("s", "t_g", "hi"), call("s", "t_g", "x7"), said,
+		runOpened("s", "t_h", "h8"), started("s", "t_h", "hi"), runOpened("s", "t_i", "h9"), started("s", "t_i", "hi"),
+		runOpened("s", "t_j", "h10"), started("s", "t_j", "hi"), runOpened("s", "t_j", "h11")} {
+		mustAppend(t, s, e)
+	}
+	for _, c := range []struct {
+		turn, hold, line, tail string
+		of                     *event.ErrorOf
+	}{{"t_g", "h7", "Error: own", "", turns}, {"t_h", "h8", "Error: own", "", turns}, {"t_i", "h9", "", "Error: own", nil},
+		{"t_j", "h10", "Error: own", "", turns}, {"t_j", "h11", "the runner stopped answering", "", nil}} {
+		closed = runClosed("s", c.turn, c.hold, &one)
+		closed.Error, closed.ErrorTail, closed.ErrorOf = c.line, c.tail, c.of
+		mustAppend(t, s, closed)
+	}
 	l, err := s.Turns(TurnQuery{Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := byID(l)
+	for turn, author := range map[string]string{"t_a": "", "t_d": "", "t_e": "", "t_f": "", "t_g": event.ErrorService, "t_h": event.ErrorTurn, "t_i": event.ErrorTurn, "t_j": ""} {
+		if got := m[turn]; got.Error == "" || got.ErrorAuthor != author {
+			t.Errorf("%s: %q is by %q, want %q", turn, got.Error, got.ErrorAuthor, author)
+		}
+	}
 	if a := m["t_a"]; a.State != TurnFailed || a.Error != refusal {
 		t.Errorf("refused turn %+v", a)
 	}
