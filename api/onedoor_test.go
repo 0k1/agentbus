@@ -83,6 +83,20 @@ func TestASessionWithNoFolderOpensOneWay(t *testing.T) {
 	if again, _ := open(body, http.StatusCreated); again.Session != s.Session {
 		t.Fatalf("the same request again made %s, want %s", again.Session, s.Session)
 	}
+	// Again once that agent has another name, and once another agent has its
+	// old one: the same session, still its own agent's.
+	writer := agentIDOf(t, e, "Writer")
+	saveAgent(t, e, "PUT", "/api/v0/agents/"+string(writer), `{"name":"Author","harness":"claude","access":"subscription","mode":"copy"}`)
+	if again, _ := open(body, http.StatusCreated); again.Session != s.Session {
+		t.Fatalf("the same request after the rename made %s, want %s", again.Session, s.Session)
+	}
+	saveAgentBody(t, e, `{"name":"Writer","harness":"claude","access":"subscription","mode":"copy"}`)
+	if again, _ := open(body, http.StatusCreated); again.Session != s.Session {
+		t.Fatalf("the same request after the name moved made %s, want %s", again.Session, s.Session)
+	}
+	if had, _, err := e.store.SessionAgent(ids.SessionID(s.Session)); err != nil || had != writer {
+		t.Fatalf("its agent is %s %v, want %s", had, err, writer)
+	}
 	code, st, raw := postTurnBody(t, e, fmt.Sprintf(`{"session":%q,"prompt":"hi"}`, s.Session))
 	if code != http.StatusAccepted {
 		t.Fatalf("its first turn: %d %s", code, raw)

@@ -916,14 +916,6 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
-	// By its id or its name, as a first turn takes it.
-	if body.Agent != "" {
-		var msg string
-		if body.Agent, msg = a.namedAgentID(body.Agent); msg != "" {
-			writeError(w, http.StatusBadRequest, msg)
-			return
-		}
-	}
 	a.openSession(w, r, body, nil, func(s CreateSessionResponse) { writeJSON(w, http.StatusCreated, s) })
 }
 
@@ -959,10 +951,21 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 	// it even when its agent was removed since. It is set once the session
 	// is recorded (store.SetSessionAgent), a retry's too.
 	var own agents.Agent
+	// named: body.Agent may still be a name, as sent.
+	named := body.Agent != "" && !a.isAgentID(body.Agent)
 	readOwn := func() bool {
 		if body.Agent == "" {
 			return true
 		}
+		// By its id or its name, as a first turn takes it. The key's hash has
+		// what was sent, so a retry finds its session once the agent has
+		// another name.
+		var msg string
+		if body.Agent, msg = a.namedAgentID(body.Agent); msg != "" {
+			writeError(w, http.StatusBadRequest, msg)
+			return false
+		}
+		named = false
 		var err error
 		if own, err = a.resolveAgent(body.Agent); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -1075,13 +1078,13 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 	}
 	// The agent is part of the ask when it is sent; leaving it out adds
 	// nothing, so a retry's hash from before 0.6.15 still matches.
-	narrowFor := ""
+	narrow := false
 	if body.Agent != "" {
 		parts = append(parts, "agent="+string(body.Agent))
 		if body.Workspace == nil && !fromFolder && asker != nil {
 			// Only a session that leaves its workspace to AgentBus may get a
 			// narrower one: a request naming the same workspace is another.
-			narrowFor = string(body.Agent)
+			narrow = true
 			parts = append(parts, "narrow")
 		}
 	}
@@ -1175,8 +1178,8 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 		switch {
 		case fromFolder:
 			// Picked from the agent's mode (agentWorkspace).
-		case narrowFor != "":
-			if ws.ID, ok = a.askedWorkspace(w, r, c, ws, narrowFor, askedWorkspaceID(id, body.IdempotencyKey, hash), plan); !ok {
+		case narrow:
+			if ws.ID, ok = a.askedWorkspace(w, r, c, ws, string(body.Agent), askedWorkspaceID(id, body.IdempotencyKey, hash), plan); !ok {
 				return event.Event{}, false
 			}
 		case body.Agent != "":
@@ -1216,6 +1219,20 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 			} else if err != nil {
 				a.internal(w)
 				return
+			}
+			if named {
+				// A retry that sent a name: its session has the agent that
+				// name was then. One with none yet takes the one it is now.
+				had, ok, err := a.cfg.Store.SessionAgent(ids.SessionID(sID))
+				if err != nil {
+					a.internal(w)
+					return
+				}
+				if ok {
+					body.Agent = had
+				} else if !readOwn() {
+					return
+				}
 			}
 			if body.Agent != "" {
 				bound := boundInTx

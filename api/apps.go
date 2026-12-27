@@ -449,7 +449,9 @@ func validateArgs(inputs, args map[string]any) string {
 		if want, _ := prop.(map[string]any)["type"].(string); v != nil && !jsonTypeIs(v, want) {
 			return name + " must be a " + want
 		}
-		if why := outOfRange(name, prop, v); why != "" {
+		// 0 passes: the API's bodies read it as absent, and so does the step
+		// it goes to. A package's tool refuses it (inputValues).
+		if why := outOfRange(name, prop, v); why != "" && v != 0.0 {
 			return why
 		}
 	}
@@ -469,14 +471,13 @@ func turnMinutesInput(description string) map[string]any {
 }
 
 // outOfRange refuses a number outside the minimum and maximum its input
-// declares. 0 passes: the API's bodies read it as
-// absent, and so does the step it goes to.
+// declares.
 func outOfRange(name string, prop, v any) string {
 	p, _ := prop.(map[string]any)
 	n, isNum := v.(float64)
 	low, hasLow := number(p["minimum"])
 	high, hasHigh := number(p["maximum"])
-	if !isNum || n == 0 || ((!hasLow || n >= low) && (!hasHigh || n <= high)) {
+	if !isNum || ((!hasLow || n >= low) && (!hasHigh || n <= high)) {
 		return ""
 	}
 	text := func(n float64) string { return strconv.FormatFloat(n, 'f', -1, 64) }

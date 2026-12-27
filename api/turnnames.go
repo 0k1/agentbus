@@ -63,7 +63,7 @@ func (a *API) namedAgentID(v ids.AgentID) (id ids.AgentID, msg string) {
 	if len(v) > agents.MaxName {
 		return v, badAgentName
 	}
-	if _, err := a.cfg.Agents.Resolve(v); err == nil || errors.Is(err, agents.ErrRemoved) {
+	if a.isAgentID(v) {
 		return v, ""
 	}
 	if ag, ok := a.cfg.Agents.Named(string(v)); ok {
@@ -73,6 +73,15 @@ func (a *API) namedAgentID(v ids.AgentID) (id ids.AgentID, msg string) {
 		return v, "agent " + strconv.Quote(string(v)) + " is not a saved agent's id or name; GET /api/v0/agents lists them"
 	}
 	return v, ""
+}
+
+// isAgentID says v is a saved agent's id, a removed one's too, and no name.
+func (a *API) isAgentID(v ids.AgentID) bool {
+	if a.cfg.Agents == nil {
+		return true
+	}
+	_, err := a.cfg.Agents.Resolve(v)
+	return err == nil || errors.Is(err, agents.ErrRemoved)
 }
 
 // firstTurn serves POST /api/v0/turns for a turn that names no session: it

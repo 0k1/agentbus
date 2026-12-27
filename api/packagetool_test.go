@@ -108,6 +108,50 @@ func TestAskAgentFromItsPackage(t *testing.T) {
 	}
 }
 
+// A call that ask_agent began as an app, in two steps, and that its client
+// sends again once ask_agent is a package, never starts the work twice: after
+// both steps its key refuses it, and after the first its turn starts once.
+func TestAnAskSentAgainAcrossTheUpgradeIsNeverTwoTurns(t *testing.T) {
+	t.Parallel()
+	e, grants := askOneEnv(t)
+	g, writer := grants["tok_copy"], agentIDOf(t, e, "Writer")
+	for id, both := range map[int]bool{21: true, 22: false} {
+		prompt := fmt.Sprintf("ask %d", id)
+		args := map[string]any{"agent": string(writer), "prompt": prompt}
+		key := func(step string) string { return deriveKey(&g, "ask_agent", strconv.Itoa(id), args, step) }
+		// The two calls the app made, as it made them.
+		code, raw := callAs(t, e, "tok_copy", "POST", "/api/v0/sessions", fmt.Sprintf(`{"agent":%q,"idempotency_key":%q}`, writer, key("session")))
+		var s CreateSessionResponse
+		if code != http.StatusCreated || json.Unmarshal([]byte(raw), &s) != nil {
+			t.Fatalf("the app's session: %d %s", code, raw)
+		}
+		if both {
+			if code, raw := callAs(t, e, "tok_copy", "POST", "/api/v0/turns", fmt.Sprintf(`{"session":%q,"agent":%q,"prompt":%q,"idempotency_key":%q}`,
+				s.Session, writer, prompt, key("start"))); code != http.StatusAccepted {
+				t.Fatalf("the app's turn: %d %s", code, raw)
+			}
+		}
+		sent, _ := json.Marshal(args)
+		isErr, text := useTool(t, e, "tok_copy", id, "ask_agent", string(sent))
+		if isErr != both || both && !strings.HasPrefix(text, "HTTP 409") {
+			t.Errorf("after both steps %v: %v %s", both, isErr, text)
+		}
+		waiting, err := e.q.Waiting(queue.DefaultTeam)
+		if err != nil {
+			t.Fatal(err)
+		}
+		turns := 0
+		for _, j := range waiting {
+			if j.Spec.Prompt == prompt {
+				turns++
+			}
+		}
+		if turns != 1 {
+			t.Errorf("after both steps %v: %d turns do the work, want 1", both, turns)
+		}
+	}
+}
+
 // What the package's text says of the time limit is the limit.
 func TestAskAgentsTextIsTheRoutes(t *testing.T) {
 	t.Parallel()
@@ -317,6 +361,7 @@ func TestAToolsInputsAreItsSchemas(t *testing.T) {
 		{`{"r":null}`, "", "r is required"},
 		{`{"r":"x","n":"3"}`, "", "n must be a integer"},
 		{`{"r":"x","n":1}`, "", "n must be at least 2"},
+		{`{"r":"x","n":0}`, "", "n must be at least 2"},
 		{`{"r":"x","e":"c"}`, "", "e must be one of a, b"},
 		{`{"r":"x","z":1}`, "", "no input of that name"},
 	} {

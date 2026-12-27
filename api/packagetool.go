@@ -170,7 +170,8 @@ func packageRequest(g *run.Grant, st servedTool, args map[string]any, callID str
 		fields := filled.(map[string]any)
 		// The key of a repeat, made as an app's step makes it. The step is
 		// named start, as ask_agent's was while it was an app: a call sent
-		// again across that upgrade is then never a second turn.
+		// again across that upgrade is refused by its key or starts its turn
+		// once, and is never a second turn.
 		if _, set := fields["idempotency_key"]; !set && structFields(st.rt.body)["idempotency_key"] {
 			fields["idempotency_key"] = deriveKey(g, st.def.Name, callID, args, "start")
 		}
@@ -203,6 +204,10 @@ func inputValues(schema, args map[string]any) (vals map[string]any, why string) 
 		return nil, why
 	}
 	for name, v := range sent {
+		// 0 too: a bound the file sets holds for every number.
+		if why := outOfRange(name, props[name], v); why != "" {
+			return nil, why
+		}
 		if enum, _ := props[name].(map[string]any)["enum"].([]any); enum != nil && !slices.Contains(enum, v) {
 			var words []string
 			for _, e := range enum {
