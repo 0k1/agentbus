@@ -294,6 +294,13 @@ func (x *xproc) saveSecret(t *testing.T, name, value string) (out savedSecret) {
 // addedEdgeFixture is an edgeFixture whose integration has no secret yet.
 func addedEdgeFixture(t *testing.T, agentEnv ...string) *edgeFixture {
 	t.Helper()
+	return edgeFixtureVia(t, nil, nil, agentEnv...)
+}
+
+// edgeFixtureVia is addedEdgeFixture whose control has serverEnv too, and whose
+// runner reaches control at the address via gives for control's own, when set.
+func edgeFixtureVia(t *testing.T, serverEnv []string, via func(base string) string, agentEnv ...string) *edgeFixture {
+	t.Helper()
 	f := &edgeFixture{gh: newFakeGitHub(t)}
 	seed := t.TempDir()
 	mustEdgeGit(t, seed, "init", "-q", "-b", "main")
@@ -307,12 +314,16 @@ func addedEdgeFixture(t *testing.T, agentEnv ...string) *edgeFixture {
 
 	reg := registryAt(t, f.gh.srv.URL)
 	folder := t.TempDir()
-	f.x = startServerEnv(t, []string{"AGENTBUS_TEST_PACKAGES=" + reg, "AGENTBUS_TEST_INTEGRATION_ROOTS=" + certFile(t, f.gh.srv)}, "claude")
+	f.x = startServerEnv(t, append([]string{"AGENTBUS_TEST_PACKAGES=" + reg, "AGENTBUS_TEST_INTEGRATION_ROOTS=" + certFile(t, f.gh.srv)}, serverEnv...), "claude")
 	f.report = filepath.Join(t.TempDir(), "report")
 	f.release = filepath.Join(t.TempDir(), "go")
 	f.x.setAgentEnv("ABTEST_FAKE_OUT="+f.report, "ABTEST_FAKE_WAIT="+f.release, "ABTEST_FAKE_STDOUT=done")
 	f.x.setAgentEnv(agentEnv...)
-	f.x.addRunner("far", folder)
+	at := f.x.base
+	if via != nil {
+		at = via(at)
+	}
+	f.x.addRunnerVia(at, "far", folder)
 
 	if code, raw := f.x.post("/api/v0/integrations", map[string]any{"from": map[string]any{"package": "github"}}); code != 201 {
 		t.Fatalf("add the integration: %d %s", code, raw)

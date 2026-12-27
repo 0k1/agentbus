@@ -23,7 +23,8 @@ package queue
 //
 // A turn that runs has used its key already. It finishes, and its own calls
 // keep working until it ends: its token ends with it (jobs/tokens.go). So a
-// turn as a caller is not walked here. What it makes that outlives it is
+// turn as a caller is not walked here, and is asked one thing: whether it was
+// stopped (Live). What it makes that outlives it is
 // another use: a turn it asks for, a command, a folder job, a key or an agent.
 //
 // What it may do is its agent's key's lines and those of every key above it
@@ -84,10 +85,38 @@ type rowReader interface {
 	QueryRow(query string, args ...any) *sql.Row
 }
 
-// Live says ErrTreeRevoked (a KeyEnded) when key ref, or one above it, is
-// revoked. It reads through the readers (readsOffTheWriter): a revoke is seen
+// ErrTurnStopped: the turn was asked to stop. Its runner may not have heard yet.
+var ErrTurnStopped = errors.New("queue: the turn was stopped")
+
+// Live says whether caller ref may still send something out through AgentBus:
+// ErrTreeRevoked (a KeyEnded) when key ref, or one above it, is revoked, and
+// ErrTurnStopped when turn ref was stopped, whoever started it and whoever
+// stopped it, from the moment its job is marked. It is asked just before each
+// request to an outside service (integration.Edge.Live) and each model call
+// control relays (gateway.Relayed.Live). A stopped turn still ends: its runner
+// hands in its record and its changes with the runner's own token, and nothing
+// asks this for them.
+//
+// It reads through the readers (readsOffTheWriter): a revoke or a stop is seen
 // once it commits, and the check never waits in the writer's line.
-func (q *Queue) Live(team, ref string) error { return live(q.rd, team, []string{ref}) }
+func (q *Queue) Live(team, ref string) error {
+	if ref == "" || isKey(ref) {
+		return live(q.rd, team, []string{ref})
+	}
+	var stopped bool
+	err := q.rd.QueryRow(turnStoppedSQL, ref, team).Scan(&stopped)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil // no turn of the queue's
+	case err != nil:
+		return fmt.Errorf("queue: read job: %w", err)
+	case stopped:
+		return ErrTurnStopped
+	}
+	return nil
+}
+
+const turnStoppedSQL = `SELECT cancel FROM jobs WHERE turn = ? AND team = ?`
 
 // WithLive runs fn while holding the queue's write transaction, only if key ref
 // is live (empty, or a turn's id, always passes). Because the queue's

@@ -317,6 +317,7 @@ var routes = slices.Concat([]route{
 			"A stop ends this turn's own work only: what it asked for keeps running and reports back to its session, and keys and codes it made keep working until a key above them is revoked.\n\n" +
 			"Its runner hears the stop within 2 seconds, sends SIGTERM to the turn's whole process tree, then SIGKILL after 5 seconds to what still runs. " +
 			"The reply comes at once; the turn reads canceled once the tree has ended. " +
+			"From the stop on, nothing the turn sends out through AgentBus leaves: a call of an integration in any form, its git included, and a model call control relays are refused, also in the middle of a call. What had left before may have been done. A model call on the tool's own login goes from the runner, and ends with the agent. " +
 			"The session's next turn continues after it, and the model is told that the person stopped it. " +
 			"A second stop while it is stopping gets 202 again and sends nothing more. " +
 			"A stop of a turn that failed because its model's vendor could not be reached stops the retry that goes on with it, and the reply names that retry; 409 when none is left. A stop sent after such a turn's agent exited, while its runner still reports, gets 202 and no retry follows; the turn still reads failed. " +

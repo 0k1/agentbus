@@ -729,8 +729,9 @@ func (a *API) revokeKey(w http.ResponseWriter, r *http.Request, id string) {
 // token, else the API key id, else "" when no key or turn sent the request. A
 // turn's own calls work until it ends, so the queue checks no key for one
 // (queue/live.go).
-func callerRef(r *http.Request) string {
-	c := callerOf(r)
+func callerRef(r *http.Request) string { return callerOf(r).ref() }
+
+func (c *caller) ref() string {
 	if c.step != nil {
 		return c.step.key // the turn that started the run may have ended
 	}
@@ -738,6 +739,21 @@ func callerRef(r *http.Request) string {
 		return c.Turn
 	}
 	return c.KeyID
+}
+
+// live says why c may send nothing more out through AgentBus, or nil: its key was
+// revoked, or its turn stopped (queue.Live). A step of a run has no turn of its
+// own: it is live while its run's key is, and its run is open.
+func (c *caller) live(a *API) error {
+	if c.step != nil {
+		if err := c.step.Open(); err != nil {
+			return err
+		}
+	}
+	if ref := c.ref(); a.cfg.Keys != nil && ref != "" {
+		return a.cfg.Keys.Live(queue.DefaultTeam, ref)
+	}
+	return nil
 }
 
 // withLive runs write while holding the key store's write transaction, only if

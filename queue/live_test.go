@@ -715,3 +715,28 @@ func TestAHeldNoteIsHeldToTheAgentsKey(t *testing.T) {
 		})
 	}
 }
+
+// A turn may send nothing more from its stop on, while its runner still runs it;
+// one beside it may, and so may one that ended by itself.
+func TestAStoppedTurnIsNotLive(t *testing.T) {
+	q, _ := open(t)
+	a, _, _ := running(t, q)
+	b, _, _ := running(t, q)
+	for _, j := range []Job{a, b} {
+		if err := q.Live(DefaultTeam, j.Turn); err != nil {
+			t.Fatalf("a running turn: %v", err)
+		}
+	}
+	if _, err := q.Cancel(DefaultTeam, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if j, err := q.Get(DefaultTeam, a.ID); err != nil || j.State != Running {
+		t.Fatalf("the stopped turn: %+v %v", j, err)
+	}
+	if err := q.Live(DefaultTeam, a.Turn); !errors.Is(err, ErrTurnStopped) {
+		t.Errorf("the stopped turn: %v", err)
+	}
+	if err := q.Live(DefaultTeam, b.Turn); err != nil {
+		t.Errorf("the turn beside it: %v", err)
+	}
+}

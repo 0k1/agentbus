@@ -7,7 +7,9 @@ package jobs
 //
 //   - the answer to the attempt's next heartbeat names it (AttemptBeat.LocalCalls),
 //     within Heartbeat, 2 seconds;
-//   - the runner reads it (GET .../calls/{call}) and makes it on its own loopback;
+//   - the runner reads it (GET .../calls/{call}) and makes it on its own loopback.
+//     It reads it again before each request to the server: a read is refused, and
+//     ends the call, once its caller may send nothing more (LocalCall.Live);
 //   - it posts the answer (POST .../calls/{call}), which ends the wait.
 //
 // A heartbeat names a call and never holds one, so no argument, however long,
@@ -23,6 +25,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,7 +65,7 @@ type localCall struct {
 	end  chan localEnd // holds one: the first end stands
 }
 
-// localEnd is how a call ended: its answer, or why it was never handed over.
+// localEnd is how a call ended: its answer, or why control ended it.
 type localEnd struct {
 	answer integration.LocalAnswer
 	why    string
@@ -102,17 +105,28 @@ func (l *localCalls) take(attempt, id string) (*localCall, bool) {
 	return nil, false
 }
 
-// read is the call id of attempt, for the runner that is to make it.
+// read is the call id of attempt, for the runner that is to make it, or its next
+// request. One whose caller may send nothing more ends here instead.
 func (l *localCalls) read(attempt, id string) (integration.LocalCall, bool) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	for _, c := range l.by[attempt] {
-		if c.id == id {
-			c.sent = true
-			return c.call, true
-		}
+	i := slices.IndexFunc(l.by[attempt], func(c *localCall) bool { return c.id == id })
+	if i < 0 {
+		l.mu.Unlock()
+		return integration.LocalCall{}, false
 	}
-	return integration.LocalCall{}, false
+	c := l.by[attempt][i]
+	sent := c.sent
+	l.mu.Unlock()
+	if why := c.call.Live.Refusal(sent); why != "" {
+		if c, ok := l.take(attempt, id); ok {
+			c.end <- localEnd{why: why}
+		}
+		return integration.LocalCall{}, false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	c.sent = true
+	return c.call, true
 }
 
 func (l *localCalls) wasSent(c *localCall) bool {
@@ -152,7 +166,7 @@ func (s *Server) LocalCall(ctx context.Context, turn string, call integration.Lo
 	defer s.local.take(attempt, c.id)
 	ended := func(e localEnd) (integration.LocalAnswer, string, error) {
 		if e.why != "" {
-			return refuse(false, e.why)
+			return refuse(s.local.wasSent(c), e.why)
 		}
 		return e.answer, runner, nil
 	}

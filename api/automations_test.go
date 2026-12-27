@@ -232,6 +232,9 @@ func (x *autoEnv) finish(t *testing.T, j queue.Job, reply, why string) {
 	}
 	for {
 		if h, ok := x.held[j.ID]; ok {
+			if why == atWork {
+				return
+			}
 			end(h.job, h.at)
 			return
 		}
@@ -269,6 +272,9 @@ func (x *autoEnv) finish(t *testing.T, j queue.Job, reply, why string) {
 
 // vendorAway is a finish's why for a turn whose vendor could not be reached.
 const vendorAway = "vendor away"
+
+// atWork is a finish's why that leaves the turn with the runner, at work.
+const atWork = "at work"
 
 // heldTurn is a turn the runner took and has not ended.
 type heldTurn struct {

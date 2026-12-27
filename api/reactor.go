@@ -503,6 +503,13 @@ func (r *reactor) answer(ctx context.Context, st *runState, s packages.Automatio
 			return r.turnEnded(st, s, j)
 		}
 		if why != "" {
+			// Refused as the run was stopped: the run's end says so, for a step
+			// that has none.
+			if err := r.a.runOpen(st.id())(); errors.Is(err, queue.ErrRunEnded) {
+				return nil
+			} else if err != nil {
+				return err
+			}
 			return r.end(st, s, did, why)
 		}
 		return r.end(st, s, answered(st, s, c, text), "")

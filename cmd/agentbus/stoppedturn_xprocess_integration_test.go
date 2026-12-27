@@ -1,0 +1,140 @@
+//go:build integration
+
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/testwait"
+)
+
+// A person starts two turns and stops one, with no automation anywhere. Its runner
+// has not heard, since its heartbeats are held, and its agent still works: no call
+// of an integration, no git and no relayed model call of it leaves control, and the
+// turn beside it goes on. Once the runner hears, the stopped turn ends canceled,
+// and its record and its changes arrive.
+func TestXProcAStoppedTurnSendsNothingAndStillEnds(t *testing.T) {
+	t.Parallel()
+	const reqBody = `{"model":"anthropic/claude-haiku-5-5","messages":[{"role":"user","content":"fake turn"}]}`
+	var model atomic.Int64
+	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		model.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"type":"message","model":"claude-haiku-5-5","role":"assistant","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":1}}`)
+	}))
+	t.Cleanup(vendor.Close)
+	var p *deskProxy
+	f := edgeFixtureVia(t, []string{"AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + vendor.URL}, func(base string) string {
+		p = newDeskProxy(t, base)
+		return p.srv.URL
+	}, "ABTEST_FAKE_WRITE=made.txt=by the turn")
+	x := f.x
+	x.saveSecret(t, "integration/github", ghMarked)
+	x.setModelKey("openrouter", "sk-or-v1-CONTROL-KEY-FAKE-STOP-0123456789")
+	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "copy", "name": "OR", "harness": "claude",
+		"access": "openrouter", "model": "anthropic/claude-haiku-5-5", "key_env": "AB_TEST_OR_KEY"})
+	var ag struct{ ID string }
+	if code != http.StatusCreated || json.Unmarshal(raw, &ag) != nil {
+		t.Fatalf("save the agent: %d %s", code, raw)
+	}
+	type caller struct {
+		st           turnStart
+		tok, standIn string
+	}
+	start := func() caller {
+		st, rep := f.turnOf(t, ag.ID, "copy")
+		c := caller{st, rep.ToolsToken, settingsEnvOf(t, f.report)["ANTHROPIC_AUTH_TOKEN"]}
+		if !strings.HasPrefix(c.standIn, jobs.StandInPrefix) {
+			t.Fatal("the agent holds no stand-in")
+		}
+		return c
+	}
+	reached := func() [3]int64 {
+		f.gh.mu.Lock()
+		defer f.gh.mu.Unlock()
+		return [3]int64{int64(f.gh.mcp), int64(len(f.gh.headers)), model.Load()}
+	}
+	// sends makes one call of each kind as c, and says whether each was answered.
+	sends := func(c caller) (tool, git, llm bool, said string) {
+		t.Helper()
+		text, isErr := callText(mcpCall(t, x.base, c.tok, "tools/call", map[string]any{"name": "github_get_me", "arguments": map[string]any{}}))
+		out, gitOK := edgeGit(t, t.TempDir(), "-c", "http.extraHeader=Authorization: Bearer "+c.tok, "ls-remote", x.base+"/api/v0/integrations/github/git/o/r.git")
+		req, _ := http.NewRequest("POST", x.base+jobs.RelayPrefix+"openrouter/v1/messages", strings.NewReader(reqBody))
+		req.Header.Set("Authorization", "Bearer "+c.standIn)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return !isErr, gitOK, resp.StatusCode == http.StatusOK, text + "\n" + out + "\n" + string(b)
+	}
+	goesOn := func(what string, c caller) {
+		t.Helper()
+		if tool, git, llm, said := sends(c); !tool || !git || !llm {
+			t.Fatalf("%s: tool %v, git %v, model %v: %s", what, tool, git, llm, said)
+		}
+	}
+	stopped, beside := start(), start()
+	goesOn("before the stop", stopped)
+
+	hold := make(chan struct{})
+	p.beats.Store(&hold)
+	// Every running attempt has a heartbeat that waits here, so none is on its way.
+	held := map[string]bool{}
+	for len(held) < 2 {
+		held[testwait.Recv(t, "a held heartbeat", p.beating)] = true
+	}
+	if code, raw := x.post("/api/v0/turns/"+stopped.st.Turn+"/stop", nil); code != http.StatusAccepted {
+		t.Fatalf("stop: %d %s", code, raw)
+	}
+	was := reached()
+	tool, git, llm, said := sends(stopped)
+	if now := reached(); tool || git || llm || now != was {
+		t.Errorf("after the stop: tool %v, git %v, model %v; the services had %v requests, and now %v", tool, git, llm, was, now)
+	}
+	if !strings.Contains(said, "this turn was stopped, so nothing was sent") || !strings.Contains(said, "this turn was stopped, so its model call was not sent") {
+		t.Errorf("the stopped turn is told %s", said)
+	}
+	goesOn("the turn beside it", beside)
+	p.beats.Store(nil)
+	close(hold)
+
+	x.waitTurnEnd(stopped.st.Turn, "canceled")
+	var ended, refused bool
+	for _, e := range x.sessionEvents(stopped.st.Session) {
+		ended = ended || e.Kind == event.RunEnded && e.Turn == stopped.st.Turn
+		refused = refused || e.Kind == event.ModelResponded && e.Status == http.StatusForbidden
+	}
+	if !ended || !refused {
+		t.Errorf("the record has the turn's end: %v, and its refused model call: %v", ended, refused)
+	}
+	// Its changes reach the record as its job ends, after the run's own end.
+	testwait.Until(t, "the stopped turn's changes", func() bool {
+		for _, e := range x.sessionEvents(stopped.st.Session) {
+			if e.Kind == event.TurnChanged {
+				return true
+			}
+		}
+		return false
+	})
+	if code, raw := x.get("/api/v0/turns/" + stopped.st.Turn + "/changes"); code != 200 || !strings.Contains(string(raw), "made.txt") {
+		t.Errorf("its changes: %d %s", code, raw)
+	}
+	goesOn("the turn beside it, later", beside)
+	if err := os.WriteFile(f.release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	x.waitTurnEnd(beside.st.Turn, "completed")
+}

@@ -194,6 +194,7 @@ func TestStopReadsUseTheirIndexes(t *testing.T) {
 		{openWorkSQL, []any{"ar_x", DefaultTeam}, "SEARCH c USING COVERING INDEX carries_run (run=?)"},
 		{stopOnsSQL, []any{1, OnRunStopped, "ar_x", DefaultTeam}, "carries_run (run=?)"},
 		{turnRunsSQL, []any{"t_x", DefaultTeam}, "jobs_turn (turn=?)"},
+		{turnStoppedSQL, []any{"t_x", DefaultTeam}, "jobs_turn (turn=?)"},
 		{onRunsSQL, []any{"on_x", DefaultTeam}, "SEARCH c USING PRIMARY KEY (id=?)"},
 	} {
 		rows, err := q.db.Query("EXPLAIN QUERY PLAN "+c.query, c.args...)

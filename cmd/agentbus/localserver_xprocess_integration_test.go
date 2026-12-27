@@ -30,11 +30,15 @@ type deskServer struct {
 	got  atomic.Int64  // requests
 	held chan struct{} // a call of hold arrived
 	gone chan struct{} // and its caller's connection closed
+	// init, when set, holds the answer to an initialize until it is closed.
+	init  atomic.Pointer[chan struct{}]
+	came  chan struct{} // an initialize that is held arrived
+	calls atomic.Int64  // of tools
 }
 
 func newDeskServer(t *testing.T) *deskServer {
 	t.Helper()
-	d := &deskServer{held: make(chan struct{}, 1), gone: make(chan struct{}, 1)}
+	d := &deskServer{held: make(chan struct{}, 1), gone: make(chan struct{}, 1), came: make(chan struct{}, 4)}
 	d.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.got.Add(1)
 		if r.Header.Get("Authorization") != "" {
@@ -56,6 +60,10 @@ func newDeskServer(t *testing.T) *deskServer {
 		var result any
 		switch req.Method {
 		case "initialize":
+			if h := d.init.Load(); h != nil {
+				d.came <- struct{}{}
+				<-*h
+			}
 			result = map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "desk", "version": "1"}}
 		case "tools/list":
 			var tools []any
@@ -64,6 +72,7 @@ func newDeskServer(t *testing.T) *deskServer {
 			}
 			result = map[string]any{"tools": tools}
 		case "tools/call":
+			d.calls.Add(1)
 			text := "DESK-ANSWER"
 			switch req.Params.Name {
 			case "big":
@@ -90,6 +99,10 @@ type deskProxy struct {
 	hold atomic.Pointer[chan struct{}]
 	old  atomic.Bool
 	read chan struct{} // the runner asked for a call that is held
+	// beats, when set, holds every heartbeat until it is closed; beating has the
+	// path of each that is held.
+	beats   atomic.Pointer[chan struct{}]
+	beating chan string
 }
 
 func newDeskProxy(t *testing.T, base string) *deskProxy {
@@ -98,12 +111,16 @@ func newDeskProxy(t *testing.T, base string) *deskProxy {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &deskProxy{read: make(chan struct{}, 1)}
+	p := &deskProxy{read: make(chan struct{}, 1), beating: make(chan string, 64)}
 	rp := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(u) }, FlushInterval: -1}
 	p.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		attempt := strings.HasPrefix(r.URL.Path, "/api/v0/runner/attempts/")
 		if h := p.hold.Load(); h != nil && attempt && r.Method == "GET" && strings.Contains(r.URL.Path, "/calls/") {
 			p.read <- struct{}{}
+			<-*h
+		}
+		if h := p.beats.Load(); h != nil && attempt && strings.HasSuffix(r.URL.Path, "/heartbeat") {
+			p.beating <- r.URL.Path
 			<-*h
 		}
 		if p.old.Load() && attempt && strings.HasSuffix(r.URL.Path, "/heartbeat") {
@@ -305,4 +322,65 @@ func TestXProcTheRunnerGoesAwayDuringALocalCall(t *testing.T) {
 		t.Fatalf("recorded %v", last)
 	}
 	os.WriteFile(f.release, nil, 0o600)
+}
+
+// A turn that a step started calls a server on its runner's machine, and the run
+// is stopped while the server has yet to answer initialize. Once it does, the
+// runner asks control before the next request, and the tool is not called.
+func TestXProcAStoppedRunsLocalCallGoesNoFurther(t *testing.T) {
+	t.Parallel()
+	f, d := deskFixture(t)
+	x := f.x
+	saveAgentOf(t, x, "Copier", "copy")
+	x.addRunner("far", t.TempDir())
+	f.fs = x.folders()
+	file := `package: at_desk
+kind: automation
+version: 1
+title: At the desk
+description: A turn.
+needs: {agents: [Copier]}
+on: {call: {}}
+steps:
+  - id: work
+    uses: call_api
+    with: {method: POST, path: /api/v0/turns, body: {agent: Copier, prompt: work, folder_ref: ` + f.fs[0].Ref + `}}
+`
+	if code, raw := x.post("/api/v0/automations", map[string]any{"file": file}); code != 201 {
+		t.Fatalf("add: %d %s", code, raw)
+	}
+	code, raw := x.post("/api/v0/automations/at_desk/runs", map[string]any{})
+	var st struct{ Run string }
+	if code != 202 || json.Unmarshal(raw, &st) != nil {
+		t.Fatalf("run: %d %s", code, raw)
+	}
+	var rep fakeReport
+	testwait.Until(t, "the agent's report", func() bool {
+		b, err := os.ReadFile(f.report)
+		return err == nil && json.Unmarshal(b, &rep) == nil && rep.ToolsToken != ""
+	})
+	deskLists(t, x.base, rep.ToolsToken)
+	if text, isErr := deskCall(t, x.base, rep.ToolsToken, "look"); isErr || text != "DESK-ANSWER" {
+		t.Fatalf("before the stop: %s", text)
+	}
+	hold := make(chan struct{})
+	d.init.Store(&hold)
+	done := make(chan string, 1)
+	go func() {
+		text, _ := deskCall(t, x.base, rep.ToolsToken, "look")
+		done <- text
+	}()
+	testwait.Recv(t, "the runner's initialize", d.came)
+	was := d.calls.Load()
+	if code, raw := x.post("/api/v0/automations/runs/"+st.Run+"/stop", nil); code != 200 {
+		t.Fatalf("stop: %d %s", code, raw)
+	}
+	close(hold)
+	if text := testwait.Recv(t, "the call's end", done); strings.Contains(text, "DESK-ANSWER") {
+		t.Errorf("the call: %s", text)
+	}
+	x.waitTurnEnd(x.automationRun(st.Run).Steps[0].Turn, "canceled")
+	if n := d.calls.Load(); n != was {
+		t.Errorf("%d tools were called after the stop", n-was)
+	}
 }

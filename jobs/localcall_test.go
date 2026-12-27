@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/staysup/agentbus/integration"
@@ -45,12 +46,14 @@ type localGot struct {
 }
 
 // ask makes one local call of the turn, and returns once it waits.
-func (w *localWorld) ask(ctx context.Context) <-chan localGot {
+func (w *localWorld) ask(ctx context.Context) <-chan localGot { return w.askOf(ctx, nil) }
+
+func (w *localWorld) askOf(ctx context.Context, may integration.Live) <-chan localGot {
 	w.t.Helper()
 	attempt := strings.TrimPrefix(w.at, "/api/v0/runner/attempts/")
 	was, done := len(w.s.local.waiting(attempt)), make(chan localGot, 1)
 	go func() {
-		a, r, err := w.s.LocalCall(ctx, w.turn, integration.LocalCall{Integration: "box", Endpoint: "http://127.0.0.1:9/mcp", Tool: "look"})
+		a, r, err := w.s.LocalCall(ctx, w.turn, integration.LocalCall{Integration: "box", Endpoint: "http://127.0.0.1:9/mcp", Tool: "look", Live: may})
 		done <- localGot{a, r, err}
 	}()
 	testwait.Until(w.t, "the call to wait", func() bool { return len(w.s.local.waiting(attempt)) > was })
@@ -141,5 +144,37 @@ func TestALocalCallNeverHangs(t *testing.T) {
 	}
 	if _, _, err := w.s.LocalCall(context.Background(), w.turn, integration.LocalCall{}); err == nil || !strings.Contains(err.Error(), "no runner runs this turn now") {
 		t.Fatalf("a turn that ended: %v", err)
+	}
+}
+
+// A read of a call whose caller may send nothing more is refused, and ends the call: before
+// the runner has it, nothing was sent; read again before a later request, no more is.
+func TestAStoppedLocalCallIsReadNoMore(t *testing.T) {
+	w := newLocalWorld(t)
+	for _, reads := range []int{0, 2} {
+		var stopped atomic.Bool
+		done := w.askOf(context.Background(), func() string {
+			if stopped.Load() {
+				return "it was stopped"
+			}
+			return ""
+		})
+		at := w.at + "/calls/" + w.beat(ProtocolVersion)[0] + "?number=1"
+		for range reads {
+			var c integration.LocalCall
+			if code := send(t, w.srv, w.tok, "GET", at, nil, &c); code != 200 {
+				t.Fatalf("read: %d %+v", code, c)
+			}
+		}
+		stopped.Store(true)
+		if code := send(t, w.srv, w.tok, "GET", at, nil, nil); code != 404 {
+			t.Fatalf("after %d reads and a stop: %d", reads, code)
+		}
+		if r := refusedWhy(t, testwait.Recv(t, "the call's end", done)); r.NotSent != (reads == 0) || !strings.Contains(r.Why, "was stopped") {
+			t.Errorf("after %d reads: %+v", reads, r)
+		}
+		if ids := w.beat(ProtocolVersion); ids != nil {
+			t.Errorf("still named: %v", ids)
+		}
 	}
 }

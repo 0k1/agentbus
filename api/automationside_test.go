@@ -78,7 +78,9 @@ outputs:
 type sideService struct {
 	mu     sync.Mutex
 	args   []map[string]any
-	answer string // after the credential
+	seen   []string // what each request asked for, in order: MCP's method, or HTTP's and the path
+	at     string   // the method whose calls are held
+	answer string   // after the credential
 	isErr  bool
 	hold   chan struct{} // when set, a call waits for it
 	came   chan struct{} // one for each call that is held
@@ -91,7 +93,53 @@ func (s *sideService) calls() int {
 	return len(s.args)
 }
 
+func (s *sideService) saw(what string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.seen = append(s.seen, what)
+}
+
+// sees is what reached s, and forgets it.
+func (s *sideService) sees() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.seen
+	s.seen = nil
+	return out
+}
+
+// held waits, when s holds what, and says false once the caller went away.
+func (s *sideService) held(r *http.Request, what string) bool {
+	s.mu.Lock()
+	hold := s.hold
+	if s.at != what {
+		hold = nil
+	}
+	s.mu.Unlock()
+	if hold == nil {
+		return true
+	}
+	s.came <- struct{}{}
+	select {
+	case <-hold:
+		return true
+	case <-r.Context().Done():
+		s.cut <- struct{}{}
+		return false
+	}
+}
+
 func (s *sideService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/mcp" {
+		s.saw(r.Method + " " + r.URL.Path)
+		if strings.HasPrefix(r.URL.Path, "/git/") {
+			w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+		}
+		_, _ = io.WriteString(w, `{}`)
+		return
+	}
 	var req struct {
 		ID     json.RawMessage `json:"id"`
 		Method string          `json:"method"`
@@ -100,13 +148,18 @@ func (s *sideService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} `json:"params"`
 	}
 	b, _ := io.ReadAll(r.Body)
-	if _ = json.Unmarshal(b, &req); req.ID == nil {
+	_ = json.Unmarshal(b, &req)
+	s.saw(firstNonEmpty(req.Method, r.Method))
+	if req.ID == nil {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 	var result any
 	switch req.Method {
 	case "initialize":
+		if !s.held(r, "initialize") {
+			return
+		}
 		result = map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "fake", "version": "1"}}
 	case "tools/list":
 		result = map[string]any{"tools": []any{map[string]any{"name": "list_pull_requests", "description": "Lists them.", "inputSchema": map[string]any{
@@ -115,16 +168,10 @@ func (s *sideService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "tools/call":
 		s.mu.Lock()
 		s.args = append(s.args, req.Params.Arguments)
-		text, isErr, hold := r.Header.Get("Authorization")+s.answer, s.isErr, s.hold
+		text, isErr := r.Header.Get("Authorization")+s.answer, s.isErr
 		s.mu.Unlock()
-		if hold != nil {
-			s.came <- struct{}{}
-			select {
-			case <-hold:
-			case <-r.Context().Done():
-				s.cut <- struct{}{}
-				return
-			}
+		if !s.held(r, "tools/call") {
+			return
 		}
 		result = map[string]any{"isError": isErr, "content": []any{map[string]any{"type": "text", "text": text}}}
 	}
@@ -133,10 +180,13 @@ func (s *sideService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // holds has s hold its calls from now on, until the function it gives is called.
-func (s *sideService) holds() (release func()) {
+func (s *sideService) holds() (release func()) { return s.holdsAt("tools/call") }
+
+func (s *sideService) holdsAt(method string) (release func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	hold := make(chan struct{})
+	s.at = method
 	s.hold, s.came, s.cut = hold, make(chan struct{}, 10), make(chan struct{}, 10)
 	return func() {
 		s.mu.Lock()
@@ -156,7 +206,15 @@ func newSideEnv(t *testing.T) (*autoEnv, *sideService) {
 	withIntegrations(t, x.env)
 	x.api.cfg.Secrets = &credentials.Files{Dir: filepath.Join(t.TempDir(), "secrets"), Record: RecordSecrets(x.store, nil)}
 	x.api.cfg.IntegrationVia = credentials.NewSender(credentials.SenderOptions{RootsPEM: testCert, OwnConn: true, DisableCompression: true})
-	bundle(t, x.env, map[string]string{"gh": strings.Replace(ghPackage(srv.URL, ""), "get_me: tool:read", "list_pull_requests: tool:read", 1)})
+	bundle(t, x.env, map[string]string{"gh": strings.Replace(ghPackage(srv.URL, `  http:
+    endpoint: `+srv.URL+`/api
+    auth: bearer
+    paths:
+      - {name: set_label, method: POST, match: "repos/*/*/labels", kind: tool:write}
+  git:
+    endpoint: `+srv.URL+`/git
+    user: x-access-token
+`), "get_me: tool:read", "list_pull_requests: tool:read", 1)})
 	if code, raw := with(t, x.env, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated {
 		t.Fatalf("add: %d %s", code, raw)
 	}
@@ -682,7 +740,7 @@ func TestAStopFindsEveryStepAtWork(t *testing.T) {
 		t.Fatal(err, bad)
 	}
 	x.stopRun(t, run)
-	if _, why := x.api.serveTool(context.Background(), who, c); why != runOver || s.calls() != sent {
+	if _, why := x.api.serveTool(context.Background(), who, c); !strings.Contains(why, "this run has ended, so nothing was sent") || s.calls() != sent {
 		t.Errorf("%q, %d calls", why, s.calls()-sent)
 	}
 }
@@ -701,4 +759,168 @@ func TestThePlanSaysWhatWaits(t *testing.T) {
 		!strings.Contains(raw, `[{"name":"gh","met":true},{"name":"mail","met":false}]`) {
 		t.Errorf("%s", raw)
 	}
+}
+
+// tool is one call of gh's tool with bearer: what it answered, and whether that
+// is an error.
+func (x *autoEnv) tool(t *testing.T, bearer string) (string, bool) {
+	t.Helper()
+	_, v := rpc(t, x.env, bearer, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gh_list_pull_requests","arguments":{"repo":"a/b"}}}`)
+	b, _ := json.Marshal(dig(v, "result", "content"))
+	return string(b), dig(v, "result", "isError") == true
+}
+
+const (
+	formPath = "/api/v0/integrations/gh/http/repos/o/r/labels"
+	gitPath  = "/api/v0/integrations/gh/git/o/r.git/info/refs?service=git-upload-pack"
+)
+
+// sends asks s for something as bearer in each form a call has: a tool, a path of
+// its HTTP form, and git. Either all of it reaches s, or, as bearer's turn was
+// stopped, none does and each is refused with why.
+func (x *autoEnv) sends(t *testing.T, s *sideService, bearer string, leaves bool) {
+	t.Helper()
+	s.sees()
+	text, isErr := x.tool(t, bearer)
+	form, formRaw := with(t, x.env, bearer, "POST", formPath, `{}`)
+	git, gitRaw := with(t, x.env, bearer, "GET", gitPath, "")
+	got := s.sees()
+	if leaves {
+		if isErr || form != 200 || git != 200 || !slices.Contains(got, "tools/call") || !slices.Contains(got, "POST /api/repos/o/r/labels") || !slices.Contains(got, "GET /git/o/r.git/info/refs") {
+			t.Errorf("a caller that goes on: %s, %d %s, %d %s; it saw %v", text, form, formRaw, git, gitRaw, got)
+		}
+		return
+	}
+	for _, raw := range []string{text, formRaw, gitRaw} {
+		if !strings.Contains(raw, "this turn was stopped, so nothing was sent") {
+			t.Errorf("refused as %s", raw)
+		}
+	}
+	if len(got) != 0 || !isErr || form != http.StatusBadGateway || git != http.StatusBadGateway {
+		t.Errorf("after the stop the service saw %v; %d %d", got, form, git)
+	}
+}
+
+// A turn a person started, and a person stopped, with no automation anywhere,
+// sends nothing more from the stop on, though its runner has not heard of it. The
+// turn beside it goes on.
+func TestAStoppedTurnSendsNothing(t *testing.T) {
+	t.Parallel()
+	x, s := newSideEnv(t)
+	turn, beside := x.session(t, "Writer"), x.session(t, "Writer")
+	for _, st := range []queue.Job{turnJob(t, x.env, turn.Turn), turnJob(t, x.env, beside.Turn)} {
+		x.finish(t, st, "", atWork)
+		x.sends(t, s, "tok_"+st.Turn, true)
+	}
+	if code, raw := with(t, x.env, token, "POST", "/api/v0/turns/"+turn.Turn+"/stop", ""); code != http.StatusAccepted {
+		t.Fatalf("stop: %d %s", code, raw)
+	}
+	if j := turnJob(t, x.env, turn.Turn); j.State != queue.Running {
+		t.Fatalf("the turn is %s, not at work on a runner", j.State)
+	}
+	x.sends(t, s, "tok_"+turn.Turn, false)
+	x.sends(t, s, "tok_"+beside.Turn, true)
+}
+
+// A turn below a run that was stopped may still be at work, until its runner
+// hears of the stop. Nothing it asks of an outside service leaves, in any form,
+// nor what a turn two levels below it does, which the stop marked too, and the
+// record says that nothing was sent. What is beside the run goes on, and so does what is below a run that ended
+// by itself.
+func TestNothingLeavesBelowAStoppedRun(t *testing.T) {
+	t.Parallel()
+	x, s := newSideEnv(t)
+	x.add(t, gapScan)
+	run, beside, ended := x.run(t, token, "gap_scan", `{}`), x.run(t, token, "gap_scan", `{}`), x.run(t, token, "gap_scan", `{}`)
+	top := x.theTurn(t, run, "scan")
+	low := x.asks(t, x.asks(t, top.Turn, "Writer").Turn, "Writer")
+	over := x.theTurn(t, ended, "scan")
+	x.finish(t, over, "", "it failed by itself")
+	x.want(t, ended, "failed", "failed", "waiting")
+	x.finish(t, top, "", atWork)
+	if j := turnJob(t, x.env, top.Turn); j.State != queue.Running {
+		t.Fatalf("the step's turn is %s, not at work on a runner", j.State)
+	}
+	forms := func(bearer string, leaves bool) { t.Helper(); x.sends(t, s, bearer, leaves) }
+	forms("tok_"+top.Turn, true)
+	forms("tok_"+low.Turn, true)
+	x.stopRun(t, run)
+	if j := turnJob(t, x.env, top.Turn); j.State != queue.Running || !j.CancelRequested {
+		t.Fatalf("after the stop the step's turn is %s, asked to stop %v", j.State, j.CancelRequested)
+	}
+	was := len(kindEvents(t, x.env, event.IntegrationCompleted))
+	forms("tok_"+top.Turn, false)
+	forms("tok_"+low.Turn, false)
+	told := kindEvents(t, x.env, event.IntegrationCompleted)[was:]
+	if len(told) != 6 {
+		t.Errorf("%d calls recorded, want 6", len(told))
+	}
+	for _, e := range told {
+		if e.Status != 0 || !strings.Contains(e.Error, "nothing was sent") {
+			t.Errorf("recorded %+v", e)
+		}
+	}
+	forms("tok_"+x.theTurn(t, beside, "scan").Turn, true)
+	forms("tok_"+over.Turn, true)
+	forms(token, true)
+}
+
+// A run is stopped while a call's session waits for the service's answer to
+// initialize, a step's own and that of a turn below it, and a key is revoked in
+// the same place: once it is answered, nothing more leaves, though the reactor has
+// not read of the stop.
+func TestACallEndsBetweenItsRequests(t *testing.T) {
+	t.Parallel()
+	x, s := newSideEnv(t)
+	x.add(t, dailyFile)
+	x.add(t, gapScan)
+	to := x.session(t, "Writer")
+	turns := x.run(t, token, "gap_scan", `{}`)
+	turn := x.theTurn(t, turns, "scan")
+	was := len(kindEvents(t, x.env, event.IntegrationCompleted))
+	release := s.holdsAt("initialize")
+	said := make(chan string, 1)
+	go func() {
+		text, _ := x.tool(t, "tok_"+turn.Turn)
+		said <- text
+	}()
+	testwait.Recv(t, "the turn's initialize", s.came)
+	k := makeKeyAs(t, x.env, token, "k")
+	keyed := make(chan string, 1)
+	go func() {
+		text, _ := x.tool(t, k.Key)
+		keyed <- text
+	}()
+	testwait.Recv(t, "the key's initialize", s.came)
+	step := x.begin(t, token, "daily_prs_mail", `{"inputs":{"session":"`+to.Session+`"}}`)
+	testwait.Recv(t, "the step's initialize", s.came)
+	s.sees()
+	x.stopRun(t, turns)
+	x.stopRun(t, step)
+	if code, raw := with(t, x.env, token, "DELETE", "/api/v0/keys/"+k.ID, ""); code != http.StatusNoContent {
+		t.Fatalf("revoke: %d %s", code, raw)
+	}
+	release()
+	const why = "this turn was stopped, so nothing more was sent"
+	if text := testwait.Recv(t, "the key's answer", keyed); !strings.Contains(text, "(k) has ended, so nothing more was sent") {
+		t.Errorf("the key is told %s", text)
+	}
+	if text := testwait.Recv(t, "the turn's answer", said); !strings.Contains(text, why) {
+		t.Errorf("the turn is told %s", text)
+	}
+	x.r.calls.Wait()
+	if got := s.sees(); len(got) != 0 {
+		t.Errorf("after the stops the service saw %v", got)
+	}
+	told := kindEvents(t, x.env, event.IntegrationCompleted)[was:]
+	if len(told) != 3 {
+		t.Errorf("%d calls recorded, want 3", len(told))
+	}
+	for _, e := range told {
+		if !strings.Contains(e.Error, "so nothing more was sent") {
+			t.Errorf("recorded %+v", e)
+		}
+	}
+	x.settle(t)
+	x.want(t, step, "canceled", "canceled", "waiting", "canceled")
 }

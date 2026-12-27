@@ -753,13 +753,32 @@ func (a *API) syncIntegrations(list []integration.Record) {
 // edge is the integrations' edge for c's calls: control's secret store, and for a
 // local server the runner of c's turn.
 func (a *API) edge(c *caller) *integration.Edge {
-	e := &integration.Edge{Secrets: a.cfg.Secrets, Via: a.cfg.IntegrationVia, Version: a.cfg.Build.Version}
+	e := &integration.Edge{Secrets: a.cfg.Secrets, Via: a.cfg.IntegrationVia, Version: a.cfg.Build.Version, Live: a.mayStillSend(c)}
 	if c.Turn != "" && a.cfg.LocalCall != nil {
 		e.Local = func(ctx context.Context, call integration.LocalCall) (integration.LocalAnswer, string, error) {
 			return a.cfg.LocalCall(ctx, c.Turn, call)
 		}
 	}
 	return e
+}
+
+// mayStillSend is integration.Live for c: c's own answer (caller.live), in words.
+func (a *API) mayStillSend(c *caller) integration.Live {
+	return func() string {
+		err := c.live(a)
+		var ended *queue.KeyEnded
+		switch {
+		case err == nil:
+			return ""
+		case errors.Is(err, queue.ErrTurnStopped):
+			return "this turn was stopped"
+		case errors.Is(err, queue.ErrRunEnded):
+			return runOver
+		case errors.As(err, &ended):
+			return ended.Why()
+		}
+		return "whether this caller may still send could not be read"
+	}
 }
 
 // noRunner is why c calls no tool of rec, or "": rec's server is on a runner's
@@ -854,21 +873,16 @@ func (ic *integrationCall) event(kind event.Kind) event.Event {
 		Integration: ic.rec.Name, ToolName: ic.name, ToolID: ic.id, IntegrationKind: ic.kind, Secret: ic.rec.Secret, SecretVersion: ic.rec.SecretVersion, By: ic.by, Repository: ic.repo, IntegrationSent: ic.sent}
 }
 
-// requested records integration.requested, if the caller's key is live, and, for
-// a step, its run is open. A run is stopped under the same lock, so a call whose
-// run was stopped first does not leave.
+// requested records integration.requested, if the caller's key is live. Whether the
+// caller may still send is asked again as each request leaves
+// (integration.Edge.Live): a call of which none did has a completed that says so.
 func (ic *integrationCall) requested() error {
 	e := ic.event(event.IntegrationRequested)
 	err := ic.a.withLive(ic.r, func() error {
-		if step := callerOf(ic.r).step; step != nil {
-			if err := step.Open(); err != nil {
-				return err
-			}
-		}
 		_, _, err := ic.a.cfg.Store.Append(e)
 		return err
 	})
-	if err != nil && !errors.Is(err, queue.ErrTreeRevoked) && !errors.Is(err, queue.ErrRunEnded) && ic.a.cfg.Logf != nil {
+	if err != nil && !errors.Is(err, queue.ErrTreeRevoked) && ic.a.cfg.Logf != nil {
 		ic.a.cfg.Logf("store.error what=%s", e.Kind)
 	}
 	if err == nil && ic.a.cfg.Logf != nil {
@@ -920,9 +934,7 @@ func (a *API) runIntegration(r *http.Request, st servedTool, args map[string]any
 	ic.repo = rec.RepositoryOf(args)
 	if err := ic.requested(); err != nil {
 		res := toolFail(toolStatus(http.StatusUnauthorized) + ": a valid bearer token is required")
-		if errors.Is(err, queue.ErrRunEnded) {
-			res = toolFail(runOver)
-		} else if !errors.Is(err, queue.ErrTreeRevoked) {
+		if !errors.Is(err, queue.ErrTreeRevoked) {
 			res = toolFail(toolStatus(http.StatusInternalServerError) + ": the call could not be recorded, so it did not leave")
 		}
 		return res
