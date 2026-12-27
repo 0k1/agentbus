@@ -65,6 +65,8 @@ const (
 	OnWithdrawn = "withdrawn"
 	// OnKeyEnded: a timer's key was revoked, or a key above it.
 	OnKeyEnded = "key_ended"
+	// OnRunStopped: a run of an automation it was below was stopped (StopRun).
+	OnRunStopped = "run_stopped"
 )
 
 // What a due fact says.

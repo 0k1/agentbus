@@ -263,12 +263,13 @@ func waitingNotes(tx *sql.Tx, team, session string) (int, error) {
 }
 
 // addSteer, in the write that makes turn job id of session, writes its note
-// when the session has a turn job not yet ended, and says what became of it
+// when the session has a turn job not yet ended that carries the same runs
+// (carries.go), and says what became of it
 // (the Steer* words), or "" for a session with none.
-func addSteer(tx *sql.Tx, team, session, turn, id string, spec Spec, links Links, now int64) (string, error) {
+func addSteer(tx *sql.Tx, team, session, turn, id string, below carried, spec Spec, links Links, now int64) (string, error) {
 	var busy bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM jobs WHERE team = ? AND session = ? AND kind = ? AND ended IS NULL AND id != ?)`,
-		team, session, KindTurn, id).Scan(&busy); err != nil {
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM jobs WHERE team = ? AND session = ? AND kind = ? AND ended IS NULL AND id != ? AND `+runsOf("jobs.id")+` = ?)`,
+		team, session, KindTurn, id, below.key()).Scan(&busy); err != nil {
 		return "", fmt.Errorf("queue: read session: %w", err)
 	}
 	if !busy {
@@ -384,7 +385,7 @@ func pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 	}
 	var out []Note
 	for _, n := range all {
-		ok, err := noteLive(tx, j.Team, n.job)
+		ok, err := noteLive(tx, j, n.job)
 		if err != nil {
 			return nil, err
 		}
@@ -396,8 +397,9 @@ func pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 }
 
 // noteLive says whether a note whose message is job (empty for a note of
-// AgentBus's own) may be offered or claimed: the job's agent's key is live
-// (jobLive), the one rule every turn is held to at its use.
+// AgentBus's own) may be offered to turn job to, or claimed: the job's agent's
+// key is live (jobLive), the one rule every turn is held to at its use, and the
+// two carry the same runs (carries.go).
 // Offering a note and claiming it are its uses (private report, 2026-12-14:
 // a message a revoke could not withdraw, as a working turn held its note,
 // was released at that turn's end and given to the session's next turn).
@@ -405,17 +407,21 @@ func pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 // delivered nor claimed; its job stays queued, behind the running turn in
 // its lane, and ends cancelled, reason revoked, when a runner would take it
 // (revokedJob), which withdraws the note for good (pendingNote).
-func noteLive(tx *sql.Tx, team, job string) (bool, error) {
+func noteLive(tx *sql.Tx, to Job, job string) (bool, error) {
 	if job == "" {
 		return true, nil
 	}
-	switch err := jobLive(tx, team, job); {
+	switch err := jobLive(tx, to.Team, job); {
 	case errors.Is(err, ErrTreeRevoked):
 		return false, nil
 	case err != nil:
 		return false, err
 	}
-	return true, nil
+	var same bool
+	if err := tx.QueryRow(`SELECT `+runsOf("?1")+` = `+runsOf("?2"), job, to.ID).Scan(&same); err != nil {
+		return false, fmt.Errorf("queue: read runs: %w", err)
+	}
+	return same, nil
 }
 
 // readNotesSQL is readNotes's query, through boundNow: a where that reads
@@ -558,7 +564,7 @@ func (q *Queue) ClaimNotes(runnerID, attemptID string, number int, ids []int64) 
 			if !job.Valid {
 				continue
 			}
-			ok, err := noteLive(tx, j.Team, job.String)
+			ok, err := noteLive(tx, j, job.String)
 			if err != nil {
 				return err
 			}
@@ -591,9 +597,20 @@ func settleClaims(tx *sql.Tx, j Job, finished bool, now int64) error {
 		return nil
 	}
 	if finished {
+		// A message whose run was stopped while j read it ends here (StopRun).
+		stopped, err := column(tx, `SELECT m.id FROM notes n CROSS JOIN jobs m ON m.id = n.job WHERE n.team = ? AND n.session = ? AND n.claimed = ?
+			AND n.delivered IS NULL AND m.state = 'queued' AND m.cancel = 1`, j.Team, j.Session, j.Turn)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`UPDATE notes SET claimed = NULL WHERE team = ? AND session = ? AND claimed = ? AND delivered IS NULL`,
 			j.Team, j.Session, j.Turn); err != nil {
 			return fmt.Errorf("queue: release notes: %w", err)
+		}
+		for _, id := range stopped {
+			if err := cancelTx(tx, j.Team, id, now); err != nil {
+				return err
+			}
 		}
 		return nil
 	}

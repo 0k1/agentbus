@@ -82,7 +82,11 @@ func (q *Queue) RegisterRecordOn(team, kind string, action Action, key string, f
 	}
 	o := On{ID: NewID("on_"), Team: team, Event: kind, Maker: Maker{}, Created: nanos(q.now()), Action: action}
 	err = q.tx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`INSERT INTO ons(id, team, event, subject, session, maker, idem_key, created, action, cursor) VALUES(?,?,?,'','','{}',?,?,?,?)
+		below, err := q.runsFor(tx, team, Cause{}) // control's own
+		if err != nil {
+			return err
+		}
+		if _, err := makeWork(tx, o.ID, below, `INSERT INTO ons(id, team, event, subject, session, maker, idem_key, created, action, cursor) VALUES(?,?,?,'','','{}',?,?,?,?)
 			ON CONFLICT(team, idem_key) WHERE idem_key != '' DO NOTHING`, o.ID, team, kind, key, o.Created, string(act), from); err != nil {
 			return fmt.Errorf("queue: register on: %w", err)
 		}

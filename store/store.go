@@ -119,14 +119,19 @@ CREATE TABLE IF NOT EXISTS call_turns (
 	session  TEXT NOT NULL,
 	turn     TEXT NOT NULL
 );
--- The runs of automations that have not ended, by the seq of their start: an
--- index over the events, written in the same step as they are (appendIn), so a
--- start of control reads the open runs and never every run (OpenRuns). The
--- events are the truth: without its mark in meta it is made of them again.
-CREATE TABLE IF NOT EXISTS open_runs (
-	seq INTEGER PRIMARY KEY,
-	run TEXT NOT NULL UNIQUE
+-- The runs of automations with something left to do, by the seq of their start:
+-- those that have not ended, and those that have (ended) whose result has yet to
+-- reach the turn that started them (hears). An index over the events, written in
+-- the same step as they are (appendIn), so control reads what is left and never
+-- every run (OpenRuns, RunsToDeliver). The events are the truth: without its
+-- mark in meta it is made of them again.
+CREATE TABLE IF NOT EXISTS left_runs (
+	seq   INTEGER PRIMARY KEY,
+	run   TEXT NOT NULL UNIQUE,
+	hears INTEGER NOT NULL,
+	ended INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS left_runs_ended ON left_runs(ended, seq);
 -- folder_grants was retired with the file routes (his call, 2026-11-25). A
 -- record made before keeps its table; nothing reads or writes it.
 -- The owner of this record: one row, made once. Every event names it (owner).
@@ -408,15 +413,15 @@ func (s *Store) init() error {
 	}
 	step("plan_readings")
 	var kept int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM meta WHERE key = 'open_runs'`).Scan(&kept); err != nil {
-		return fmt.Errorf("store: index open runs: %w", err)
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM meta WHERE key = 'left_runs'`).Scan(&kept); err != nil {
+		return fmt.Errorf("store: index runs: %w", err)
 	}
 	if kept == 0 {
 		if _, err := tx.Exec(indexRunsSQL); err != nil {
-			return fmt.Errorf("store: index open runs: %w", err)
+			return fmt.Errorf("store: index runs: %w", err)
 		}
 	}
-	step("open_runs")
+	step("left_runs")
 	// The next seq follows the highest the record holds, or the floor a
 	// rewrite kept when it left out the newest events (store/compact.go,
 	// seqFloorKey), so a seq is never handed out twice.
@@ -559,7 +564,7 @@ func (s *Store) appendLocked(e event.Event) (out event.Event, stored bool, err e
 		out, stored, err = s.appendIn(s.w, e)
 	} else {
 		// A call's claim and its event are one transaction, and so are a
-		// run's event and its place in open_runs.
+		// run's event and its place in left_runs.
 		tx, terr := s.w.Begin()
 		if terr != nil {
 			return e, false, fmt.Errorf("store: write %s: %w", e.Kind, terr)

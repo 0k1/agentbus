@@ -175,14 +175,9 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := callerOf(r)
-	to, maker, ok := c.limits.watch(a, w, &body)
+	to, ok := c.limits.watch(a, w, &body)
 	if !ok {
 		return
-	}
-	// An on a key registers is made by that key: what it delivers is made
-	// by it too, and goes with it when it is revoked (queue.Live).
-	if maker.Turn == "" {
-		maker.Key = c.Acts
 	}
 	// The on reads the session it watches and writes into the one it
 	// delivers to: the caller's policy decides registerOn on both.
@@ -201,7 +196,7 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	on, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, body.Event, queue.OnFilter{Session: body.Filter.Session}, to, body.Report, body.IdempotencyKey, maker, a.cfg.Store.Last())
+	on, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, body.Event, queue.OnFilter{Session: body.Filter.Session}, to, body.Report, body.IdempotencyKey, c.maker(), a.cfg.Store.Last())
 	switch {
 	case writeRevoked(w, err):
 		return
@@ -308,7 +303,7 @@ func (a *API) reportBack(session, report, key string, c *caller, asker *event.Or
 // RegisterWatchOn, or in a first turn's job write (firstTurn).
 func (a *API) reportBackOn(session, report, key string, c *caller, asker *event.Origin) queue.WatchOnRequest {
 	return queue.WatchOnRequest{Event: queue.OnTurnCompleted, Filter: queue.OnFilter{Session: session}, To: asker.Session, Report: report,
-		Key: key, Maker: queue.Maker{Session: asker.Session, Turn: asker.Turn}, From: a.cfg.Store.Last()}
+		Key: key, Maker: queue.Maker{Session: asker.Session, Turn: asker.Turn, Runs: c.runs}, From: a.cfg.Store.Last()}
 }
 
 // GET /api/v0/ons: the ons still waiting to react, oldest first, those

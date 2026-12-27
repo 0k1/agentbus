@@ -275,7 +275,7 @@ func (a *API) removeAutomation(w http.ResponseWriter, r *http.Request, name stri
 			if run.Automation.ID != m.ID {
 				continue
 			}
-			if _, err := a.endRun(run.Automation, queue.TurnCanceled, "", "the automation was removed", nil, by); err != nil {
+			if _, err := a.cancelRun(run.Automation, "the automation was removed", by); err != nil {
 				return err
 			}
 			ended = append(ended, run.Automation.Run)

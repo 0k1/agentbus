@@ -8,9 +8,11 @@ package api
 //	automation.run.started, automation.step.ended -> start the step that is
 //	    next, or end the run
 //	turn.ended, of a step's turn                  -> automation.step.ended
-//	automation.run.ended                          -> stop the turns below it that
-//	    still work, if it was stopped; and, apart from that, deliver the result to
-//	    the session whose turn started the run
+//	automation.run.ended                          -> stop what carries the run, if
+//	    it was stopped (queue/carries.go)
+//
+// and delivers the result of each ended run to the session whose turn started it,
+// from the store's index of those that wait (RunsToDeliver).
 //
 // A step is started in three writes, and control may stop between any two:
 //
@@ -79,6 +81,8 @@ type reactor struct {
 	// gone over since: no call of theirs is under way (advance). nil before they
 	// are read.
 	left map[string]bool
+	// tried is the seq of the last result the last round tried to deliver.
+	tried int64
 	// stopAt, when set, says the reactor stops at a point of a step, as
 	// control stopping there would. Only a test sets it.
 	stopAt func(point, step string) bool
@@ -156,61 +160,63 @@ var reactorKinds = []event.Kind{event.AutomationRunStarted, event.AutomationStep
 
 func reactorCursor(k event.Kind) string { return "automations/" + string(k) }
 
-// The two things left to do for a run that has ended, each past a cursor of its
-// own, so neither waits for the other.
-const (
-	cursorStops      = "automations/stops"
-	cursorDeliveries = "automations/deliveries"
-)
+const cursorStops = "automations/stops"
 
-// read handles each event past the cursors. An error is a fault of a store: the
-// cursor stays, and the event is read again.
-func (r *reactor) read() (err error) {
+// read handles each event past the cursors, the stops first, so no step of a run
+// below a stopped one starts. An error is a fault of a store: the cursor stays,
+// and the event is read again.
+func (r *reactor) read() error {
+	err := r.past(cursorStops, event.AutomationRunEnded, r.stopped)
 	for _, kind := range reactorKinds {
-		err = errors.Join(err, r.past(reactorCursor(kind), kind, false, r.on))
+		err = errors.Join(err, r.past(reactorCursor(kind), kind, r.on))
 	}
-	return errors.Join(err,
-		r.past(cursorStops, event.AutomationRunEnded, true, r.stopped),
-		r.past(cursorDeliveries, event.AutomationRunEnded, true, r.delivered))
+	return errors.Join(err, r.deliveries())
 }
 
-// errWaits: what the event asks for cannot be done yet, and is no fault.
-var errWaits = errors.New("api: it waits")
-
-// past does do for each event of kind past cursor, and moves the cursor. An
-// error holds the cursor before that event. each says that the events after it
-// are done all the same, and once more when the cursor gets past it: do is then
-// safe to repeat.
-func (r *reactor) past(cursor string, kind event.Kind, each bool, do func(event.Event) error) error {
+// past does do for each event of kind past cursor, and moves the cursor.
+func (r *reactor) past(cursor string, kind event.Kind, do func(event.Event) error) error {
 	const page = 100
-	at, err := r.a.cfg.Store.Cursor(cursor)
-	if err != nil {
-		return err
-	}
-	held := false
-	for more := true; more && r.ctx.Err() == nil; {
-		evs, rerr := r.a.cfg.Store.WholeEvents(kind, at, page)
-		if rerr != nil {
-			return errors.Join(err, rerr)
+	for r.ctx.Err() == nil {
+		at, err := r.a.cfg.Store.Cursor(cursor)
+		if err != nil {
+			return err
 		}
-		more = len(evs) == page
+		evs, err := r.a.cfg.Store.WholeEvents(kind, at, page)
+		if err != nil {
+			return err
+		}
 		for _, e := range evs {
-			at = e.Seq
-			derr := do(e)
-			if derr == nil && !held {
-				derr = r.a.cfg.Store.Ack(cursor, e.Seq)
+			if err := do(e); err != nil {
+				return err
 			}
-			if derr == nil {
-				continue
-			}
-			held = true
-			if !errors.Is(derr, errWaits) {
-				err = errors.Join(err, derr)
-			}
-			if !each {
+			if err := r.a.cfg.Store.Ack(cursor, e.Seq); err != nil {
 				return err
 			}
 		}
+		if len(evs) < page {
+			break
+		}
+	}
+	return nil
+}
+
+// deliveryBatch is how many results one round tries to deliver.
+const deliveryBatch = 20
+
+// deliveries tries the next results that wait, and starts again from the oldest
+// once it has been through them: one that must wait holds back no other, and
+// none that was delivered is read again.
+func (r *reactor) deliveries() error {
+	evs, err := r.a.cfg.Store.RunsToDeliver(r.tried, deliveryBatch)
+	if err != nil {
+		return err
+	}
+	r.tried = 0
+	if len(evs) == deliveryBatch {
+		r.tried = evs[len(evs)-1].Seq
+	}
+	for _, e := range evs {
+		err = errors.Join(err, r.delivered(e.Automation))
 	}
 	return err
 }
@@ -638,7 +644,8 @@ func (a *API) stepCaller(st *runState, s packages.AutomationStep) (c *caller, wh
 		c.Chain = k.Chain
 		c.limits = agentLimits{a: a, g: c.Grant}
 	}
-	c.step = &stepOf{key: of.KeyID, StepAsk: queue.StepAsk{Step: queue.Step{Automation: of.Name, Run: of.Run, Step: s.ID}, Open: a.runOpen(of.Run)}}
+	c.runs = append([]string{of.Run}, of.Runs...)
+	c.step = &stepOf{key: of.KeyID, StepAsk: queue.StepAsk{Runs: c.runs, Step: queue.Step{Automation: of.Name, Run: of.Run, Step: s.ID}, Open: a.runOpen(of.Run)}}
 	return c, "", nil
 }
 
@@ -666,44 +673,52 @@ func (a *API) serveCall(ctx context.Context, who *caller, c filledCall) (code in
 	return rec.code, strings.TrimSpace(rec.body.String())
 }
 
-// stopped stops the turns below a run that ended stopped. A run that ended any
+// stopped stops what carries a run that ended stopped. A run that ended any
 // other way leaves what its steps asked for at work.
 func (r *reactor) stopped(e event.Event) error {
 	if e.State != queue.TurnCanceled {
 		return nil
 	}
-	err := r.a.cfg.Queue.StopRun(queue.DefaultTeam, e.Automation.Run)
-	if errors.Is(err, queue.ErrClaimed) {
-		return errWaits
+	if _, err := r.a.cancelRun(e.Automation, e.Error, e.By); err != nil {
+		return err
 	}
-	return err
+	return r.a.cfg.Queue.StopRun(queue.DefaultTeam, e.Automation.Run)
 }
 
-// delivered delivers the result of a run that has ended, once: a result refused
-// before stays so.
-func (r *reactor) delivered(e event.Event) error {
-	run := e.Automation.Run
-	st, err := r.a.runState(run)
-	if err != nil || st == nil || st.end == nil {
-		return err
-	}
-	of := st.start.Automation
-	if of.Turn == "" || r.deliver == nil {
+// delivered delivers the result of the ended run of, once, and records that it
+// did: a result refused before stays so. One that must wait for a full queue
+// stays in the store's index of them.
+func (r *reactor) delivered(of *event.Automation) error {
+	if r.deliver == nil {
 		return nil
 	}
-	refused := "evt_ad_" + run
-	if _, told, err := r.a.cfg.Store.EventByID(of.Session, "", refused); err != nil || told {
+	refused := "evt_ad_" + of.Run
+	was, told, err := r.a.cfg.Store.EventByID(of.Session, "", refused)
+	if err != nil {
 		return err
 	}
-	why, err := r.deliver(queue.RunResult{Automation: of.Name, Run: run, Maker: queue.Maker{Session: of.Session, Turn: of.Turn}, Prompt: st.notice()})
-	if errors.Is(err, queue.ErrFull) {
-		return errWaits
+	why := was.Error
+	if !told {
+		st, err := r.a.runState(of.Run)
+		if err != nil {
+			return err
+		}
+		why, err = r.deliver(queue.RunResult{Automation: of.Name, Run: of.Run, Maker: queue.Maker{Session: of.Session, Turn: of.Turn, Runs: of.Runs}, Prompt: st.notice()})
+		if errors.Is(err, queue.ErrFull) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 	}
-	if err != nil || why == "" {
-		return err
+	if why != "" && !told {
+		if _, err := r.a.cfg.Store.AppendOnce(event.Event{ID: refused, Kind: event.DeliveryRefused, Time: r.a.cfg.Now().UTC(), Session: of.Session, Error: why,
+			Origin: &event.Origin{Kind: event.OriginResult, TurnKind: queue.ResultAutomation, Automation: of.Name, Run: of.Run}}); err != nil {
+			return err
+		}
 	}
-	_, err = r.a.cfg.Store.AppendOnce(event.Event{ID: refused, Kind: event.DeliveryRefused, Time: r.a.cfg.Now().UTC(), Session: of.Session, Error: why,
-		Origin: &event.Origin{Kind: event.OriginResult, TurnKind: queue.ResultAutomation, Automation: of.Name, Run: run}})
+	_, err = r.a.cfg.Store.AppendOnce(event.Event{ID: "evt_aw_" + of.Run, Kind: event.AutomationRunDelivered, Time: r.a.cfg.Now().UTC(), Error: why,
+		Automation: &event.Automation{ID: of.ID, Name: of.Name, Run: of.Run}})
 	return err
 }
 

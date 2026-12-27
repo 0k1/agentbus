@@ -70,34 +70,49 @@ func (s *Store) wholeEvents(query string, args ...any) ([]event.Event, error) {
 	return out, nil
 }
 
-// indexed says e starts or ends a run, so it has its place in open_runs.
+// indexed says e changes what is left to do for a run (left_runs).
 func indexed(e event.Event) bool {
-	return e.Automation != nil && (e.Kind == event.AutomationRunStarted || e.Kind == event.AutomationRunEnded)
+	return e.Automation != nil && (e.Kind == event.AutomationRunStarted || e.Kind == event.AutomationRunEnded || e.Kind == event.AutomationRunDelivered)
 }
 
-// indexRun keeps open_runs with e, in e's own write.
+// indexRun keeps left_runs with e, in e's own write.
 func indexRun(x execer, e event.Event) error {
-	query, args := `DELETE FROM open_runs WHERE run = ?`, []any{e.Automation.Run}
-	if e.Kind == event.AutomationRunStarted {
-		query, args = `INSERT INTO open_runs(run, seq) VALUES(?, ?) ON CONFLICT DO NOTHING`, append(args, e.Seq)
+	run := e.Automation.Run
+	var err error
+	switch e.Kind {
+	case event.AutomationRunStarted:
+		_, err = x.Exec(`INSERT INTO left_runs(seq, run, hears, ended) VALUES(?, ?, ?, 0) ON CONFLICT DO NOTHING`, e.Seq, run, e.Automation.Turn != "")
+	case event.AutomationRunEnded:
+		if _, err = x.Exec(`UPDATE left_runs SET ended = 1 WHERE run = ?`, run); err == nil {
+			_, err = x.Exec(`DELETE FROM left_runs WHERE run = ? AND NOT hears`, run)
+		}
+	default:
+		_, err = x.Exec(`DELETE FROM left_runs WHERE run = ?`, run)
 	}
-	if _, err := x.Exec(query, args...); err != nil {
+	if err != nil {
 		return fmt.Errorf("store: index a run: %w", err)
 	}
 	return nil
 }
 
-// indexRunsSQL makes open_runs of the events, and marks it made.
-const indexRunsSQL = `DELETE FROM open_runs;
-	INSERT INTO open_runs(run, seq)
-		SELECT json_extract(data, '$.automation.run'), MIN(seq) FROM events WHERE kind = 'automation.run.started'
-			AND json_extract(data, '$.automation.run') NOT IN
-				(SELECT json_extract(data, '$.automation.run') FROM events WHERE kind = 'automation.run.ended')
-		GROUP BY 1;
-	INSERT INTO meta(key, value) VALUES('open_runs', '1') ON CONFLICT DO NOTHING;`
+// indexRunsSQL makes left_runs of the events, and marks it made.
+const indexRunsSQL = `DELETE FROM left_runs;
+	INSERT INTO left_runs(seq, run, hears, ended)
+		SELECT seq, run, hears, ended FROM (
+			SELECT MIN(seq) AS seq, json_extract(data, '$.automation.run') AS run, COALESCE(json_extract(data, '$.automation.turn'), '') != '' AS hears,
+				json_extract(data, '$.automation.run') IN (SELECT json_extract(data, '$.automation.run') FROM events WHERE kind = 'automation.run.ended') AS ended
+			FROM events WHERE kind = 'automation.run.started' GROUP BY 2)
+		WHERE (hears OR NOT ended) AND run NOT IN (SELECT json_extract(data, '$.automation.run') FROM events WHERE kind = 'automation.run.delivered');
+	INSERT INTO meta(key, value) VALUES('left_runs', '1') ON CONFLICT DO NOTHING;`
 
-const openRunsSQL = `SELECT e.seq, e.data FROM open_runs o CROSS JOIN events e ON e.seq = o.seq ORDER BY o.seq`
+const leftRunsSQL = `SELECT e.seq, e.data FROM left_runs l CROSS JOIN events e ON e.seq = l.seq WHERE l.ended = ? AND l.seq > ? ORDER BY l.seq LIMIT ?`
 
 // OpenRuns are the automation.run.started events of the runs that have not
 // ended, oldest first, however many have.
-func (s *Store) OpenRuns() ([]event.Event, error) { return s.wholeEvents(openRunsSQL) }
+func (s *Store) OpenRuns() ([]event.Event, error) { return s.wholeEvents(leftRunsSQL, 0, 0, -1) }
+
+// RunsToDeliver are up to limit such events, with seq greater than after, of the
+// runs that have ended and whose result has yet to be delivered.
+func (s *Store) RunsToDeliver(after int64, limit int) ([]event.Event, error) {
+	return s.wholeEvents(leftRunsSQL, 1, after, limit)
+}

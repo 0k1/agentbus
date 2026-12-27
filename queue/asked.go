@@ -234,7 +234,7 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 	if err != nil {
 		return "", "", err
 	}
-	d := delivery{key: ResultKey(onID, j.ID, toSession), prompt: ResultPrompt(j, c, reply, ran, name), from: j.Spec,
+	d := delivery{key: ResultKey(onID, j.ID, toSession), on: onID, prompt: ResultPrompt(j, c, reply, ran, name), from: j.Spec,
 		of: ResultOf{Job: j.ID, Kind: j.Kind, Session: resultSession(j), Turn: j.Turn, Agent: agentName(j.Spec), ReplyTo: j.Answering()}}
 	if c := j.Links.Chain; j.Kind == KindExec && c != nil {
 		d.askedBy = c.By
@@ -246,9 +246,9 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 // result is of; from, the spec whose agent it runs on when no turn asked for
 // the delivery, and askedBy, for a command, the turn that asked for it.
 type delivery struct {
-	key, prompt, askedBy string
-	of                   ResultOf
-	from                 Spec
+	key, prompt, askedBy, on string
+	of                       ResultOf
+	from                     Spec
 }
 
 // deliver queues the turn in toSession that carries d, as deliverResult says.
@@ -356,7 +356,7 @@ func (q *Queue) deliver(team, toSession string, maker Maker, d delivery, to func
 		return "", why, nil
 	}
 	// Its maker is the on's, whose key must be live (live.go).
-	links := Links{ResultOf: &d.of, MadeBy: maker.Ref()}
+	links := Links{ResultOf: &d.of, MadeBy: maker.Ref(), From: Cause{Ons: []string{d.on}, Runs: maker.Runs}}
 	// Who pays for a delivered turn is decided here, once, for every on (his
 	// rule, 2026-11-28, replacing "a delivery is free"). A delivery an on of a
 	// turn makes is a turn of the tree of the turn that registered the on, as

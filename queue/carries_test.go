@@ -1,0 +1,360 @@
+package queue
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+// makesWork is SQL that writes a job, an on or what they carry.
+var makesWork = regexp.MustCompile(`(?i)\b(INSERT|REPLACE)\b[^;]*\bINTO\s+(jobs|ons|carries)\b`)
+
+// unruled are the places in f that make work and do not go through the one
+// function that says what it carries:
+//
+//   - SQL that writes a job or an on, handed to anything but makeWork;
+//   - a start of a run in a function that does not ask RunsFor;
+//   - outside the queue, a Maker or a By with no word of its Runs.
+func unruled(f *ast.File, inQueue bool) (bad []ast.Node) {
+	callee := func(c *ast.CallExpr) string {
+		switch f := c.Fun.(type) {
+		case *ast.Ident:
+			return f.Name
+		case *ast.SelectorExpr:
+			return f.Sel.Name
+		}
+		return ""
+	}
+	for _, d := range f.Decls {
+		fn, _ := d.(*ast.FuncDecl)
+		asks, ok := false, map[ast.Node]bool{}
+		ast.Inspect(d, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.CallExpr:
+				asks = asks || callee(n) == "RunsFor"
+				if callee(n) == "makeWork" {
+					for _, a := range n.Args {
+						ok[a] = true
+					}
+				}
+			case *ast.BasicLit:
+				own := inQueue && fn != nil && fn.Name.Name == "makeWork"
+				if n.Kind == token.STRING && makesWork.MatchString(n.Value) && !ok[n] && !own {
+					bad = append(bad, n)
+				}
+			}
+			return true
+		})
+		ast.Inspect(d, func(n ast.Node) bool {
+			lit, is := n.(*ast.CompositeLit)
+			if !is {
+				return true
+			}
+			has := map[string]string{}
+			for _, e := range lit.Elts {
+				if kv, is := e.(*ast.KeyValueExpr); is {
+					k, _ := kv.Key.(*ast.Ident)
+					v, _ := kv.Value.(*ast.SelectorExpr)
+					if k != nil {
+						has[k.Name] = "set"
+						if v != nil {
+							has[k.Name] = v.Sel.Name
+						}
+					}
+				}
+			}
+			if has["Kind"] == "AutomationRunStarted" && !asks {
+				bad = append(bad, n)
+			}
+			if t, is := lit.Type.(*ast.SelectorExpr); is && !inQueue && (t.Sel.Name == "Maker" || t.Sel.Name == "By") && has["Runs"] == "" {
+				if p, is := t.X.(*ast.Ident); is && p.Name == "queue" {
+					bad = append(bad, n)
+				}
+			}
+			return true
+		})
+	}
+	return bad
+}
+
+// Every place that makes work asks the one function what it carries, so a new
+// way to start work cannot forget the runs it is below.
+func TestAllWorkCarriesItsRuns(t *testing.T) {
+	t.Parallel()
+	fset, wrote := token.NewFileSet(), 0
+	err := filepath.WalkDir("..", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if n := d.Name(); n != ".." && (strings.HasPrefix(n, "_") || strings.HasPrefix(n, ".") || n == "testdata" || n == "node_modules") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			if l, is := n.(*ast.BasicLit); is && makesWork.MatchString(l.Value) {
+				wrote++
+			}
+			return true
+		})
+		for _, n := range unruled(f, filepath.Dir(path) == filepath.Join("..", "queue")) {
+			t.Errorf("%s makes work that does not say which runs it is below; see queue/carries.go", fset.Position(n.Pos()))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wrote < 8 {
+		t.Errorf("found %d writes of work, so the test no longer sees them", wrote)
+	}
+}
+
+// The test above sees each way to forget.
+func TestAllWorkCarriesItsRunsSeesEach(t *testing.T) {
+	t.Parallel()
+	for src, want := range map[string]int{
+		"func f() { tx.Exec(`INSERT INTO jobs(id) VALUES(?)`) }":                                             1,
+		"func f() { tx.Exec(`INSERT OR IGNORE INTO ons(id) VALUES(?)`) }":                                    1,
+		"const q = `INSERT INTO ons (id) VALUES(?)`":                                                         1,
+		"func f() { makeWork(tx, id, below, `INSERT INTO jobs(id) VALUES(?)`) }":                             0,
+		"func f() { tx.Exec(`INSERT INTO on_fires(id) VALUES(?)`) }":                                         0,
+		"func f() { put(event.Event{Kind: event.AutomationRunStarted}) }":                                    1,
+		"func f() { runs := q.RunsFor(t, c); put(event.Event{Kind: event.AutomationRunStarted}); _ = runs }": 0,
+		"func f() { g(queue.Maker{Turn: x}) }":                                                               1,
+		"func f() { g(&queue.By{Kind: x}) }":                                                                 1,
+		"func f() { g(&queue.By{Kind: x, Runs: c.runs}) }":                                                   0,
+	} {
+		f, err := parser.ParseFile(token.NewFileSet(), "x.go", "package x\n"+src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(unruled(f, false)); got != want {
+			t.Errorf("%s: %d found, want %d", src, got, want)
+		}
+	}
+	if _, err := makeWork(nil, "job_x", carried{}, ""); !errors.Is(err, errNoCause) {
+		t.Errorf("work with no cause read: %v", err)
+	}
+}
+
+// Work of a run and other work never mix in one turn, whichever came first: a
+// message is a note only for a turn of the same runs.
+func TestAMessageOfAnotherRunIsATurnOfItsOwn(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		turn, message []string
+		note          bool
+	}{
+		{"both the person's", nil, nil, true},
+		{"both one run's", []string{"ar_1"}, []string{"ar_1"}, true},
+		{"a run's to the person's turn", nil, []string{"ar_1"}, false},
+		{"the person's to a run's turn", []string{"ar_1"}, nil, false},
+		{"another run's", []string{"ar_1"}, []string{"ar_2"}, false},
+		{"a run's below it", []string{"ar_1"}, []string{"ar_1", "ar_2"}, false},
+	} {
+		x := newRunRig(t)
+		r := runner(t, x.q, 1)
+		busy := message(t, x.q, "", steerSpec("", "build it"), Links{From: Cause{Runs: c.turn}})
+		at := x.begin(r, busy)
+		m := message(t, x.q, busy.Session, steerSpec("", "and the docs"), Links{From: Cause{Runs: c.message}})
+		if (m.Links.Steer == SteerOffered) != c.note {
+			t.Errorf("%s: steer %q", c.name, m.Links.Steer)
+		}
+		// A turn of the message's runs waits too, so its note is written, and
+		// still never the working turn's.
+		message(t, x.q, busy.Session, steerSpec("", "more"), Links{From: Cause{Runs: c.message}})
+		notes, err := x.q.AttemptNotes(r.ID, at.ID, at.Number, true)
+		if err != nil || (len(notes) > 0) != c.note {
+			t.Errorf("%s: the turn is given %d notes %v", c.name, len(notes), err)
+		}
+		pending, err := x.q.PendingNotes(DefaultTeam, busy.Session)
+		if err != nil || len(pending) == 0 {
+			t.Fatalf("%s: no note is written: %v", c.name, err)
+		}
+		if got := claim(t, x.q, r, at, pending[0].ID); (len(got) > 0) != c.note {
+			t.Errorf("%s: the turn may claim %v", c.name, got)
+		}
+	}
+}
+
+// A turn of a run whose vendor is away goes on in a turn of the run, whatever
+// else its session is asked: another's turn neither ends that continue nor
+// stands in for it, and the stop finds it.
+func TestAContinueKeepsItsRun(t *testing.T) {
+	x := newRunRig(t)
+	r := runner(t, x.q, 1)
+	step := x.step("ar_1", "one")
+	child := x.must(askedBy(step))
+	if _, err := x.q.Cancel(DefaultTeam, step.ID); err != nil {
+		t.Fatal(err)
+	}
+	at := x.begin(r, child)
+	other := message(t, x.q, child.Session, steerSpec("", "the person's"), Links{})
+	if _, err := x.q.End(r.ID, at.ID, at.Number, firstEnd(child, Finish{Status: Failed, Unreached: true, Result: json.RawMessage(`{"error":"away"}`)})); err != nil {
+		t.Fatal(err)
+	}
+	again := func() (out *Job) {
+		all, err := x.q.List(DefaultTeam, Filter{}, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, j := range all {
+			if j.Links.Retry != nil {
+				out = &j
+			}
+		}
+		return out
+	}
+	c := again()
+	if c == nil {
+		t.Fatal("no turn goes on with it")
+	}
+	message(t, x.q, child.Session, steerSpec("", "the person's again"), Links{})
+	if _, err := x.q.Sweep(); err != nil {
+		t.Fatal(err)
+	}
+	x.want("the continue", *c, Queued)
+	if err := x.stop("ar_1"); err != nil {
+		t.Fatal(err)
+	}
+	x.want("the continue, after the stop", *c, Cancelled)
+	x.want("the person's", other, Queued)
+
+	// One that fails as its run is stopped is not gone on with.
+	step = x.step("ar_2", "one")
+	x.stopped["ar_2"] = true
+	if why := func() (why string) {
+		if err := x.q.tx(func(tx *sql.Tx) (err error) {
+			why, err = x.q.continueTurn(tx, get2(t, tx, step.ID), x.c.now())
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return why
+	}(); why != ReasonUnreachable {
+		t.Errorf("a failed turn of a stopped run ends %q", why)
+	}
+}
+
+func get2(t *testing.T, tx *sql.Tx, id string) Job {
+	t.Helper()
+	j, err := jobOf(tx, DefaultTeam, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return j
+}
+
+// The ons of a run go off with it, by whoever's hand they were made: a timer
+// made two levels down, and an on over a session made by a step with a key. They
+// stay in the record, off, with why. An on beside the run, over the same two
+// sessions, is its own and stays.
+func TestAStopEndsItsOns(t *testing.T) {
+	x := newRunRig(t)
+	x.q.ReadReplyWith(func(_, _ string) (string, error) { return "the answer", nil })
+	step := x.step("ar_1", "one")
+	child := x.must(askedBy(step))
+	grandchild := x.must(askedBy(child))
+	from, to := x.must(Links{}), x.must(Links{})
+	timer := func(m Maker) On {
+		o, err := x.q.RegisterTimer(DefaultTeam, Timer{Every: "1h", Key: x.key, Turn: json.RawMessage(`{}`)}, "", "", m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	watch := func(m Maker) On {
+		o, err := x.q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: from.Session}, to.Session, OnReportEvery, "", m, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	keyed := Maker{Key: x.key, Runs: []string{"ar_1"}}
+	ends := map[string]On{"two levels down": timer(Maker{Session: grandchild.Session, Turn: grandchild.Turn}), "a step's timer": timer(keyed), "a step's on": watch(keyed)}
+	stays := map[string]On{"the person's timer": timer(Maker{Key: x.key}), "the person's on": watch(Maker{Key: x.key})}
+	if ends["a step's on"].ID == stays["the person's on"].ID {
+		t.Fatal("the person was handed the run's on")
+	}
+	if again := watch(keyed); again.ID != ends["a step's on"].ID {
+		t.Error("the run has two ons over the same sessions")
+	}
+	if err := x.stop("ar_1"); err != nil {
+		t.Fatal(err)
+	}
+	state := func(o On) (off bool, why string) {
+		if err := x.q.db.QueryRow(`SELECT off IS NOT NULL, COALESCE(off_why, '') FROM ons WHERE id = ?`, o.ID).Scan(&off, &why); err != nil {
+			t.Fatal(err)
+		}
+		return off, why
+	}
+	for what, o := range ends {
+		if off, why := state(o); !off || why != OnRunStopped {
+			t.Errorf("%s: off %v %q", what, off, why)
+		}
+	}
+	for what, o := range stays {
+		if off, _ := state(o); off {
+			t.Errorf("%s went off with the run", what)
+		}
+	}
+	x.c.add(time.Hour)
+	if _, err := x.q.FireTimers(DefaultTeam, x.ask); err != nil {
+		t.Fatal(err)
+	}
+	if len(x.started) != 1 || x.started[0].Links.Fired.On != stays["the person's timer"].ID {
+		t.Errorf("%d turns were started by timers, want the person's alone", len(x.started))
+	}
+	for _, m := range []Maker{keyed, {Turn: grandchild.Turn, Session: grandchild.Session}} {
+		if _, err := x.q.RegisterTimer(DefaultTeam, Timer{Every: "1h", Key: x.key, Turn: json.RawMessage(`{}`)}, "", "", m); !errors.Is(err, ErrRunEnded) {
+			t.Errorf("a timer made after the stop: %v", err)
+		}
+	}
+	// A delivery under way as the on went off is refused, and makes no turn.
+	if _, why, err := x.q.deliverResult(DefaultTeam, ends["a step's on"].ID, to.Session, Maker{Key: x.key}, from, nil, nil, nil, nil); err != nil || !strings.Contains(why, "was stopped") {
+		t.Errorf("a delivery of the run's on: %q %v", why, err)
+	}
+}
+
+// What a step or a turn below it asks of a folder is the run's too: one that
+// waits ends, and one a runner has begun finishes.
+func TestAStopEndsWaitingFolderWork(t *testing.T) {
+	x := newRunRig(t)
+	step := x.step("ar_1", "one")
+	folder := func(by *By) Job {
+		j, _, err := x.q.create(DefaultTeam, KindFolder, "", Spec{Machine: "con_00000000000000aa"}, Links{ApplyBy: by}, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	waits, begun := folder(&By{Turn: step.Turn}), folder(&By{Runs: []string{"ar_1"}})
+	if _, err := x.q.db.Exec(`UPDATE jobs SET state = 'taken' WHERE id = ?`, begun.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.stop("ar_1"); err != nil {
+		t.Fatal(err)
+	}
+	x.want("the one that waits", waits, Cancelled)
+	if j := get(t, x.q, begun.ID); j.State != Taken || j.CancelRequested {
+		t.Errorf("the one begun is %s, told to stop %v", j.State, j.CancelRequested)
+	}
+}

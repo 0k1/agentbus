@@ -157,7 +157,11 @@ func (q *Queue) RegisterTimer(team string, t Timer, session, idem string, maker 
 				return err
 			}
 		}
-		if _, err := tx.Exec(`INSERT INTO ons(id, team, event, subject, session, maker, idem_key, created, timer, due) VALUES(?,?,?,'',?,?,?,?,?,?)`,
+		below, err := q.runsFor(tx, team, maker.cause())
+		if err != nil {
+			return err
+		}
+		if _, err := makeWork(tx, o.ID, below, `INSERT INTO ons(id, team, event, subject, session, maker, idem_key, created, timer, due) VALUES(?,?,?,'',?,?,?,?,?,?)`,
 			o.ID, team, o.Event, session, string(mk), idem, o.Created, string(tm), o.Due); err != nil {
 			return fmt.Errorf("queue: register on: %w", err)
 		}

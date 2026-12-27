@@ -62,6 +62,9 @@ type Maker struct {
 	// Key: the API key that registered it, when no turn did. A delivery it
 	// makes is made by its maker (Links.MadeBy, Ref).
 	Key string `json:"key,omitempty"`
+	// Runs, of a step of a run: the runs the on is below. Kept as what the on
+	// carries (carries.go).
+	Runs []string `json:"-"`
 }
 
 // Ref is who made it, by id: its turn, else its key.
@@ -180,7 +183,11 @@ func (q *Queue) RegisterOn(team, event, subject, session, key string, maker Make
 		// The insert and the dedup are ONE atomic statement: ON CONFLICT on the
 		// key index, not a read-then-insert. A keyless on never conflicts (the
 		// index is partial on idem_key != '') and is always new.
-		res, err := tx.Exec(`INSERT INTO ons(id, team, event, subject, session, maker, idem_key, created) VALUES(?,?,?,?,?,?,?,?)
+		below, err := q.runsFor(tx, team, maker.cause())
+		if err != nil {
+			return err
+		}
+		res, err := makeWork(tx, o.ID, below, `INSERT INTO ons(id, team, event, subject, session, maker, idem_key, created) VALUES(?,?,?,?,?,?,?,?)
 			ON CONFLICT(team, idem_key) WHERE idem_key != '' DO NOTHING`,
 			o.ID, o.Team, o.Event, o.Subject, o.Session, string(mk), key, o.Created)
 		if err != nil {

@@ -4,6 +4,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -103,5 +105,64 @@ func TestXProcAnAutomationRuns(t *testing.T) {
 	}
 	if !told {
 		t.Error("the second turn was not told that it is a step")
+	}
+}
+
+// A stop reaches a turn two levels below a step, at work on a runner that is a
+// process of its own, and the step's own turn beside it: both agents end.
+func TestXProcAStoppedRunEndsTurnsOnARunner(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	deep, held := filepath.Join(dir, "deep"), filepath.Join(dir, "held")
+	x := startServerEnv(t, nil, "claude")
+	for _, name := range []string{"Scout", "Steward", "Helper"} {
+		boxAgent(t, x, name, "")
+	}
+	never := filepath.Join(dir, "never")
+	ask := func(prompt string) string { return `/api/v0/turns {"agent":"Helper","prompt":"` + prompt + `"}` }
+	steps, err := json.Marshal(map[string][]map[string]string{
+		"scan the record": {{"post": ask("level one"), "out": filepath.Join(dir, "one")}},
+		"level one":       {{"post": ask("level two"), "out": filepath.Join(dir, "two")}},
+		"level two":       {{"post": ask("too late"), "out": deep}, {"wait": never}},
+		"hold on":         {{"post": ask("beside"), "out": held}, {"wait": never}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.setAgentEnv("ABTEST_FAKE_STEPS="+string(steps),
+		`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`)
+	x.addRunner("far")
+	file := strings.Replace(scanAndFile, `"for {inputs.repo}: {steps.scan.result}"`, `"hold on"`, 1)
+	if code, raw := x.post("/api/v0/automations", map[string]any{"file": file}); code != 201 {
+		t.Fatalf("add: %d %s", code, raw)
+	}
+	code, raw := x.post("/api/v0/automations/gap_scan/runs", map[string]any{})
+	var st struct{ Run string }
+	if code != 202 || json.Unmarshal(raw, &st) != nil || st.Run == "" {
+		t.Fatalf("run: %d %s", code, raw)
+	}
+	there := func(p string) func() bool { return func() bool { _, err := os.Stat(p); return err == nil } }
+	waitFor(t, "the turn two levels down at work", there(deep))
+	waitFor(t, "the second step's turn at work", there(held))
+	_, two := askedSession(t, filepath.Join(dir, "two"))
+	_, late := askedSession(t, deep)
+	step := x.automationRun(st.Run).Steps[1].Turn
+	for _, turn := range []string{two, step} {
+		if s := x.turnState(turn); s != "working" {
+			t.Fatalf("turn %s is %s before the stop", turn, s)
+		}
+	}
+	if code, raw := x.post("/api/v0/automations/runs/"+st.Run+"/stop", nil); code != 200 {
+		t.Fatalf("stop: %d %s", code, raw)
+	}
+	for _, turn := range []string{two, step, late} {
+		x.waitTurnEnd(turn, "canceled")
+	}
+	ran := map[string]bool{}
+	for _, e := range x.onControl(event.RunEnded) {
+		ran[e.Turn] = true
+	}
+	if !ran[two] || !ran[step] || ran[late] {
+		t.Errorf("runs that ended on the runner: %v, want %s and %s, and not %s", ran, two, step, late)
 	}
 }

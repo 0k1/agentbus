@@ -152,12 +152,13 @@ var eventGuards = map[event.Kind]eventGuard{
 	event.OnSkipped:    byOn,
 	// A run's events hold its steps' results, as GET of the run does: whoever
 	// may read the run reads them.
-	event.AutomationAdded:       byAutomation("getAutomation"),
-	event.AutomationRemoved:     byAutomation("getAutomation"),
-	event.AutomationRunStarted:  byAutomation("getRun"),
-	event.AutomationStepStarted: byAutomation("getRun"),
-	event.AutomationStepEnded:   byAutomation("getRun"),
-	event.AutomationRunEnded:    byAutomation("getRun"),
+	event.AutomationAdded:        byAutomation("getAutomation"),
+	event.AutomationRemoved:      byAutomation("getAutomation"),
+	event.AutomationRunStarted:   byAutomation("getRun"),
+	event.AutomationStepStarted:  byAutomation("getRun"),
+	event.AutomationStepEnded:    byAutomation("getRun"),
+	event.AutomationRunEnded:     byAutomation("getRun"),
+	event.AutomationRunDelivered: byAutomation("getRun"),
 	event.CommandEnded: func(r *eventReader, e *event.Event) bool {
 		return e.Origin != nil && e.Origin.Session != "" && r.c.keepsIn("getCommand", e.Origin.Session)
 	},

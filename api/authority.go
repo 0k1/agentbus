@@ -70,6 +70,20 @@ type caller struct {
 	limits limits
 	// step, for the caller of a step of an automation's run (reactor.go).
 	step *stepOf
+	// runs are the runs of automations what the caller makes is below, but for
+	// those its turn carries (queue/carries.go): of a step, and of a due timer.
+	runs []string
+}
+
+// maker is who c is to an on it registers. One a key registers is made by that
+// key: what it delivers is made by it too, and goes with it when it is revoked
+// (queue.Live).
+func (c *caller) maker() queue.Maker {
+	m := queue.Maker{Session: c.Session, Turn: c.Turn, Runs: c.runs}
+	if m.Turn == "" {
+		m.Key = c.Acts
+	}
+	return m
 }
 
 // callerOf is r's caller. A request the door did not pass holds no grant: it
@@ -87,9 +101,9 @@ func (c *caller) actor() *queue.By {
 	if c.Turn == "" {
 		// The person, through the API key named from control's table
 		// (never from the request).
-		return &queue.By{Kind: event.ByPerson, KeyID: c.KeyID, KeyName: c.KeyName}
+		return &queue.By{Kind: event.ByPerson, KeyID: c.KeyID, KeyName: c.KeyName, Runs: c.runs}
 	}
-	return &queue.By{Kind: event.ByAgent, Session: c.Session, Turn: c.Turn, Agent: c.Agent}
+	return &queue.By{Kind: event.ByAgent, Session: c.Session, Turn: c.Turn, Agent: c.Agent, Runs: c.runs}
 }
 
 // origin is the origin of what c makes (a session, a workspace): the agent's
@@ -249,7 +263,7 @@ type limits interface {
 	ask(a *API, w http.ResponseWriter, body *TurnRequest) (links queue.Links, ok bool)
 	// watch checks a POST /api/v0/ons body, and gives the session the
 	// replies go to and who made the on. ok false has answered.
-	watch(a *API, w http.ResponseWriter, body *OnRequest) (to string, maker queue.Maker, ok bool)
+	watch(a *API, w http.ResponseWriter, body *OnRequest) (to string, ok bool)
 	// machines is the machine reach of the grant, for what is a machine's
 	// rather than a workspace's (its folders, its home): every machine, one
 	// machine (a Direct session's), or only the folders of its own workspace
@@ -268,12 +282,12 @@ type noLimits struct{}
 func (noLimits) ask(*API, http.ResponseWriter, *TurnRequest) (queue.Links, bool) {
 	return queue.Links{}, true
 }
-func (noLimits) watch(_ *API, w http.ResponseWriter, body *OnRequest) (string, queue.Maker, bool) {
+func (noLimits) watch(_ *API, w http.ResponseWriter, body *OnRequest) (string, bool) {
 	if body.Session == "" {
 		writeError(w, http.StatusBadRequest, "session is required: where to deliver the replies")
-		return "", queue.Maker{}, false
+		return "", false
 	}
-	return body.Session, queue.Maker{}, true
+	return body.Session, true
 }
 func (noLimits) machines(*API) (machineReach, error) { return machineReach{every: true}, nil }
 func (noLimits) makes(*API, http.ResponseWriter, *WorkspaceRequest) bool {
@@ -296,7 +310,7 @@ func (l agentLimits) ask(a *API, w http.ResponseWriter, body *TurnRequest) (queu
 // turn there, so the session it goes to is held as any work it sends is
 // (worksInSession). Registering it is free; each turn it delivers is work its
 // turn asked for (queue/asked.go, deliverResult).
-func (l agentLimits) watch(a *API, w http.ResponseWriter, body *OnRequest) (string, queue.Maker, bool) {
+func (l agentLimits) watch(a *API, w http.ResponseWriter, body *OnRequest) (string, bool) {
 	to := body.Session
 	if to == "" {
 		to = l.g.Session
@@ -308,7 +322,7 @@ func (l agentLimits) watch(a *API, w http.ResponseWriter, body *OnRequest) (stri
 	case !in:
 		writeError(w, http.StatusForbidden, turnDeliverRefused)
 	}
-	return to, queue.Maker{Session: l.g.Session, Turn: l.g.Turn}, err == nil && in
+	return to, err == nil && in
 }
 
 // machines: a turn that works in the folder as it is has every machine, as the

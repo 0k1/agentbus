@@ -2,6 +2,7 @@ package queue
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -336,7 +337,7 @@ func TestSteerSender(t *testing.T) {
 		t.Fatalf("notes %+v", got)
 	}
 	want := By{Kind: SenderAgent, Session: coord.Session, Turn: coord.Turn, Agent: "a_coord"}
-	if got[0].From == nil || *got[0].From != want {
+	if got[0].From == nil || !reflect.DeepEqual(*got[0].From, want) {
 		t.Errorf("an agent's message: from %+v, want %+v", got[0].From, want)
 	}
 	if got[1].From == nil || got[1].From.Kind != SenderAgentBus {

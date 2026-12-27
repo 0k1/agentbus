@@ -757,9 +757,14 @@ func (a *API) withLive(r *http.Request, write func() error) error {
 	return a.cfg.Keys.WithLive(queue.DefaultTeam, ref, write)
 }
 
-// writeRevoked writes 401 when err is queue.ErrTreeRevoked and reports whether
-// it did.
+// writeRevoked writes 401 when err is queue.ErrTreeRevoked, and 409 when it is
+// queue.ErrRunEnded: the caller's run was stopped, and it makes nothing more. It
+// reports whether it wrote.
 func writeRevoked(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, queue.ErrRunEnded) {
+		writeError(w, http.StatusConflict, runOver)
+		return true
+	}
 	if !errors.Is(err, queue.ErrTreeRevoked) {
 		return false
 	}
@@ -775,7 +780,7 @@ func writeRevoked(w http.ResponseWriter, err error) bool {
 // finishes, and makes nothing that outlives it.
 func (a *API) writeKeyEnded(w http.ResponseWriter, r *http.Request, err error) bool {
 	if !errors.Is(err, queue.ErrTreeRevoked) && !errors.Is(err, queue.ErrMakerRevoked) {
-		return false
+		return writeRevoked(w, err) // of a stopped run, or not at all
 	}
 	if id := callerOf(r).KeyID; id != "" && a.cfg.Keys != nil && errors.Is(a.cfg.Keys.Live(queue.DefaultTeam, id), queue.ErrTreeRevoked) {
 		return writeRevoked(w, queue.ErrTreeRevoked)

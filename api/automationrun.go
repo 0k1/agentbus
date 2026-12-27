@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -104,6 +105,26 @@ func (a *API) runStopped(run string) (bool, error) {
 func (a *API) endRun(of *event.Automation, state, step, why string, outputs json.RawMessage, by *event.By) (stored bool, err error) {
 	return a.cfg.Store.AppendOnce(event.Event{ID: runEndedID(of.Run), Kind: event.AutomationRunEnded, Time: a.cfg.Now().UTC(), State: state, Error: why, By: by,
 		Automation: &event.Automation{ID: of.ID, Name: of.Name, Run: of.Run, Step: step, Outputs: outputs}})
+}
+
+// cancelRun ends the run of stopped, and with it the open runs below it, by the
+// runs each has carried since it started. One that ended by itself stays so:
+// stopped is false, and nothing is written. No run starts below it after this
+// (queue.RunsFor), in the hold of the queue's lock or once its end is recorded.
+func (a *API) cancelRun(of *event.Automation, why string, by *event.By) (stopped bool, err error) {
+	if _, err := a.endRun(of, queue.TurnCanceled, "", why, nil, by); err != nil {
+		return false, err
+	}
+	if stopped, err = a.runStopped(of.Run); err != nil || !stopped {
+		return false, err
+	}
+	open, err := a.cfg.Store.OpenRuns()
+	for _, e := range open {
+		if err == nil && slices.Contains(e.Automation.Runs, of.Run) {
+			_, err = a.endRun(e.Automation, queue.TurnCanceled, "", "run "+of.Run+", which it was started below, was stopped", nil, by)
+		}
+	}
+	return err == nil, err
 }
 
 // value is the value of a reference in the file of st: an input, or what a step
@@ -239,6 +260,9 @@ func (a *API) runAutomation(w http.ResponseWriter, r *http.Request, name string)
 	err := a.withLive(r, func() error {
 		m, there, err := a.liveAutomation(name)
 		if found = there; err != nil || !there {
+			return err
+		}
+		if of.Runs, err = a.cfg.Queue.RunsFor(queue.DefaultTeam, queue.Cause{Turns: []string{c.Turn}, Runs: c.runs}); err != nil {
 			return err
 		}
 		schema, err := packageInputs(m.file.Inputs)
@@ -387,9 +411,9 @@ func (a *API) runView(st *runState) (RunView, error) {
 }
 
 // POST /api/v0/automations/runs/{id}/stop. The run's end is written under the
-// queue's lock, so no turn below its steps is made after it
-// (queue.refuseStopped); then the turns that work are stopped, here and, should
-// control stop first, by the reactor from the record. A run stopped before is
+// queue's lock, so nothing that carries it is made after it (queue/carries.go);
+// then what does is stopped, here and, should control stop first, by the reactor
+// from the record. A run stopped before is
 // answered as it was then. The answer tells nothing the run holds: that is
 // getRun's to allow.
 func (a *API) stopRun(w http.ResponseWriter, r *http.Request, id string) {
@@ -403,12 +427,8 @@ func (a *API) stopRun(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	stopped := false
-	err = a.withLive(r, func() error {
-		if _, err := a.endRun(evs[0].Automation, queue.TurnCanceled, "", "the run was stopped", nil, jobs.EventBy(callerOf(r).actor())); err != nil {
-			return err
-		}
-		var err error
-		stopped, err = a.runStopped(id)
+	err = a.withLive(r, func() (err error) {
+		stopped, err = a.cancelRun(evs[0].Automation, "the run was stopped", jobs.EventBy(callerOf(r).actor()))
 		return err
 	})
 	if writeRevoked(w, err) {
@@ -419,10 +439,7 @@ func (a *API) stopRun(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	if err == nil {
-		// One whose message a working turn is reading is the reactor's to stop.
-		if err = a.cfg.Queue.StopRun(queue.DefaultTeam, id); errors.Is(err, queue.ErrClaimed) {
-			err = nil
-		}
+		err = a.cfg.Queue.StopRun(queue.DefaultTeam, id)
 	}
 	if err != nil {
 		a.internal(w)
@@ -478,7 +495,7 @@ var automationRoutes = []route{
 	{method: "POST", path: "/api/v0/automations/runs/{id}/stop", op: "stopRun", level: policy.Write, in: inNone, res: policy.Automation, at: atRun,
 		idDoc: "The run's id (ar_ and 16 hex digits).",
 		tag:   "Automations", summary: "Stop a run",
-		doc: "Stop a run: it ends canceled and no later step starts. Every turn below its steps is stopped, at any depth: the steps' own, the ones they asked for, and so on, and none of them can ask for another. An agent whose turn is a step may stop its own run. " +
+		doc: "Stop a run: it ends canceled and no later step starts. Everything made below its steps is stopped with it, at any depth: turns, waiting jobs, timers and other ons (on.removed says run_stopped), and runs, and nothing below it can start more. An apply or another change of a folder that a runner has begun finishes. An agent whose turn is a step may stop its own run. " +
 			"The answer is the run's id and its state; GET /api/v0/automations/runs/{id} reads the rest. A run that was stopped before is answered the same.",
 		replies: []reply{ok(200, StoppedRun{}, "Stopped."), fail(404, "No such run."), fail(409, "The run has ended by itself."), storeFailed},
 		serve:   (*API).stopRun},
@@ -491,7 +508,7 @@ var automationRoutes = []route{
 	{method: "DELETE", path: "/api/v0/automations/{id}", op: "removeAutomation", level: policy.Permissions, in: inNone, res: policy.Automation,
 		idDoc: "The automation's name.",
 		tag:   "Automations", summary: "Remove an automation",
-		doc:     "Remove an automation. Its runs that have not ended end canceled, and every turn below their steps is stopped. Its agents stay, and the record keeps its file and its runs.",
+		doc:     "Remove an automation. Its runs that have not ended end canceled, and everything below their steps is stopped. Its agents stay, and the record keeps its file and its runs.",
 		replies: []reply{{status: 204, doc: "Removed.", empty: true}, fail(404, "No such automation."), storeFailed},
 		serve:   (*API).removeAutomation},
 	{method: "POST", path: "/api/v0/automations/{id}/runs", op: "runAutomation", level: policy.Write, in: inNone, res: policy.Automation,

@@ -137,13 +137,31 @@ func TestAResultBelowAStoppedRunIsRefused(t *testing.T) {
 	}
 }
 
-// A message below a stopped run that a working turn holds just now cannot be
-// taken back: the stop says to ask again, stops the rest, and stops the message
-// once that turn has let it go.
-func TestAStopWaitsForAClaimedMessage(t *testing.T) {
+// begin has a runner take job j, and starts it.
+func (x *runRig) begin(r Runner, j Job) Attempt {
+	x.t.Helper()
+	got, a := take(x.t, x.q, r)
+	if got.ID != j.ID {
+		x.t.Fatalf("took %s, want %s", got.ID, j.ID)
+	}
+	if _, _, err := x.q.Start(r.ID, a.ID, a.Number, lease); err != nil {
+		x.t.Fatal(err)
+	}
+	return a
+}
+
+// A message of a run that a turn of the run is reading as the run is stopped
+// cannot be taken back. Should that turn let it go, it ends there, and never
+// runs: the stop is asked once.
+func TestAStopReachesAClaimedMessage(t *testing.T) {
 	x := newRunRig(t)
-	busy, at, r := running(t, x.q)
 	step := x.step("ar_1", "one")
+	r := runner(t, x.q, 1)
+	busy := message(t, x.q, "", steerSpec("", "build it"), askedBy(step))
+	if _, err := x.q.Cancel(DefaultTeam, step.ID); err != nil { // out of the runner's way
+		t.Fatal(err)
+	}
+	at := x.begin(r, busy)
 	held := message(t, x.q, busy.Session, steerSpec("", "and the docs"), askedBy(step))
 	rest := x.must(askedBy(step))
 	notes, err := x.q.AttemptNotes(r.ID, at.ID, at.Number, true)
@@ -151,16 +169,15 @@ func TestAStopWaitsForAClaimedMessage(t *testing.T) {
 		t.Fatalf("notes %v %v", notes, err)
 	}
 	claim(t, x.q, r, at, notes[0].ID)
-	if err := x.stop("ar_1"); !errors.Is(err, ErrClaimed) {
-		t.Fatalf("stop: %v, want ErrClaimed", err)
+	if err := x.stop("ar_1"); err != nil {
+		t.Fatal(err)
 	}
 	x.want("the held message", held, Queued)
 	x.want("the rest", rest, Cancelled)
-	x.want("the turn that reads it", busy, Running)
-	if _, err := x.q.End(r.ID, at.ID, at.Number, firstEnd(busy, Finish{Status: Finished})); err != nil {
-		t.Fatal(err)
+	if !get(t, x.q, busy.ID).CancelRequested {
+		t.Error("the turn that reads it was not told to stop")
 	}
-	if err := x.stop("ar_1"); err != nil {
+	if _, err := x.q.End(r.ID, at.ID, at.Number, firstEnd(busy, Finish{Status: Cancelled})); err != nil {
 		t.Fatal(err)
 	}
 	x.want("the message let go", held, Cancelled)
@@ -174,9 +191,10 @@ func TestStopReadsUseTheirIndexes(t *testing.T) {
 		args  []any
 		want  string
 	}{
-		{firstOfRunSQL, []any{DefaultTeam, "run/x"}, "jobs_scoped_key (team=? AND idem_scope=?"},
-		{firstStepSQL, []any{DefaultTeam}, "jobs_steps (team=?"},
-		{openTurnsSQL, []any{DefaultTeam, 1}, "jobs_queue (team=? AND state=?"},
+		{openWorkSQL, []any{"ar_x", DefaultTeam}, "SEARCH c USING COVERING INDEX carries_run (run=?)"},
+		{stopOnsSQL, []any{1, OnRunStopped, "ar_x", DefaultTeam}, "carries_run (run=?)"},
+		{turnRunsSQL, []any{"t_x", DefaultTeam}, "jobs_turn (turn=?)"},
+		{onRunsSQL, []any{"on_x", DefaultTeam}, "SEARCH c USING PRIMARY KEY (id=?)"},
 	} {
 		rows, err := q.db.Query("EXPLAIN QUERY PLAN "+c.query, c.args...)
 		if err != nil {

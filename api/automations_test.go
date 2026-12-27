@@ -602,10 +602,10 @@ func TestARunsResultIsDeliveredOnce(t *testing.T) {
 		t.Fatal("a step's reply was delivered to the caller")
 	}
 	x.finish(t, x.theTurn(t, run, "file"), "two issues", "")
-	evs, _ := x.store.WholeEvents(event.AutomationRunEnded, 0, 10)
+	evs, _ := x.store.EventsByID(runStartedID(run))
 	for range 2 {
-		if len(evs) != 1 || x.r.delivered(evs[0]) != nil {
-			t.Fatalf("%d ends", len(evs))
+		if len(evs) != 1 || x.r.delivered(evs[0].Automation) != nil {
+			t.Fatalf("%d starts", len(evs))
 		}
 	}
 	got := delivered()
@@ -1251,4 +1251,267 @@ func (r *reactor) leftAfterRead(t *testing.T, want ...string) bool {
 	}
 	slices.Sort(want)
 	return slices.Equal(slices.Sorted(maps.Keys(r.left)), want)
+}
+
+// step1 is an automation of one call of a step, and a turn after it that keeps
+// the run open.
+func step1(name, path, body string) string {
+	return `package: ` + name + `
+kind: automation
+version: 1
+title: One
+description: One call.
+needs: {agents: [Scout]}
+on: {call: {}}
+steps:
+  - id: call
+    uses: call_api
+    with: {method: POST, path: ` + path + `, body: ` + body + `}
+  - id: wait
+    uses: ask_agent
+    with: {agent: Scout, prompt: "wait"}
+`
+}
+
+// stopRun stops run by the person's hand.
+func (x *autoEnv) stopRun(t *testing.T, run string) {
+	t.Helper()
+	if code, raw := with(t, x.env, token, "POST", "/api/v0/automations/runs/"+run+"/stop", ""); code != http.StatusOK {
+		t.Fatalf("stop: %d %s", code, raw)
+	}
+}
+
+// cutStop is control stopping with the stop of run in the record and nothing it
+// carries stopped, and starting again.
+func (x *autoEnv) cutStop(t *testing.T, run string) {
+	t.Helper()
+	evs, err := x.store.EventsByID(runStartedID(run))
+	if err != nil || len(evs) != 1 {
+		t.Fatal(err)
+	}
+	if _, err := x.api.endRun(evs[0].Automation, queue.TurnCanceled, "", "stopped", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	x.restart(t, nil)
+}
+
+// A step of a run a key started makes an on over a session, whose maker is that
+// key, and a turn two levels below a step makes a timer. Both end with their
+// run, also when control stops in the middle of the stop, and the record says
+// why.
+func TestAStoppedRunsOnsFireNoMore(t *testing.T) {
+	t.Parallel()
+	for _, cut := range []bool{false, true} {
+		x := newAutoEnv(t)
+		x.add(t, gapScan)
+		mine := x.made(t, token, `{"every":"1h","key":"test","turn":{"agent":"Writer","prompt":"mine"}}`)
+		_, watched, _ := postTurnBody(t, x.env, `{"agent":"Writer","prompt":"watched"}`)
+		_, hears, _ := postTurnBody(t, x.env, `{"agent":"Writer","prompt":"hears"}`)
+		x.add(t, step1("watch", "/api/v0/ons", `{event: turn.completed, filter: {session: `+watched.Session+`}, session: `+hears.Session+`}`))
+		timer, watch := x.run(t, token, "gap_scan", `{}`), x.run(t, token, "watch", `{}`)
+		maker := x.asks(t, x.asks(t, x.theTurn(t, timer, "scan").Turn, "Writer").Turn, "Writer")
+		x.made(t, "tok_"+maker.Turn, `{"every":"1h","key":"`+agentKeyID(t, x.env, agentIDOf(t, x.env, "Writer"))+`","turn":{"agent":"Writer","prompt":"look"}}`)
+		x.want(t, watch, "working", "completed", "working")
+		// The person's timer, the two of the runs, and the two by which the asks
+		// below the step report back.
+		if got := x.list(t); len(got) != 5 {
+			t.Fatalf("%d ons before the stop", len(got))
+		}
+		// The timer's turn carries the run it was made in.
+		if n := x.after(t, time.Hour); n != 2 {
+			t.Fatalf("%d timers fired", n)
+		}
+		var due queue.Job
+		for _, j := range x.jobs(t) {
+			if j.Spec.Prompt == "look" {
+				due = j
+			}
+		}
+		for _, run := range []string{timer, watch} {
+			if cut {
+				x.cutStop(t, run)
+			} else {
+				x.stopRun(t, run)
+				x.settle(t)
+			}
+		}
+		if open := x.openTurns(t); slices.Contains(open, due.Turn) {
+			t.Errorf("cut %v: the turn the timer started works on", cut)
+		}
+		if got := x.list(t); len(got) != 1 || got[0].ID != mine.ID {
+			t.Errorf("cut %v: live ons after the stop: %+v", cut, got)
+		}
+		why := 0
+		for _, e := range kindEvents(t, x.env, event.OnRemoved) {
+			if e.On != nil && e.On.Reason == queue.OnRunStopped {
+				why++
+			}
+		}
+		if why != 4 {
+			t.Errorf("cut %v: the record tells of %d ons that ended with their run", cut, why)
+		}
+		x.finish(t, turnJob(t, x.env, watched.Turn), "done", "")
+		if n := x.after(t, time.Hour); n > 1 {
+			t.Errorf("cut %v: %d timers fired after the stop", cut, n)
+		}
+		for _, j := range x.jobs(t) {
+			if j.Links.ResultOf != nil {
+				t.Errorf("cut %v: the run's on delivered %s", cut, j.Turn)
+			}
+		}
+	}
+}
+
+// A turn of a run opens a session, and an API key's turn works there. What the
+// run sends that session is a turn of its own, which the stop ends, and the
+// key's turn is given nothing of it.
+func TestARunsMessageNeverJoinsAnothersTurn(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	x.add(t, gapScan)
+	run := x.run(t, token, "gap_scan", `{}`)
+	scan := x.theTurn(t, run, "scan")
+	opened := x.asks(t, scan.Turn, "Writer")
+	say := func(bearer, prompt string) Started {
+		t.Helper()
+		code, raw := with(t, x.env, bearer, "POST", "/api/v0/turns", `{"session":"`+opened.Session+`","prompt":"`+prompt+`"}`)
+		var st Started
+		if code != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil {
+			t.Fatalf("%s: %d %s", prompt, code, raw)
+		}
+		return st
+	}
+	if _, err := x.q.Cancel(queue.DefaultTeam, opened.ID); err != nil {
+		t.Fatal(err)
+	}
+	keys := say(token, "the key's")
+	sent := say("tok_"+scan.Turn, "the run's")
+	if sent.Steer != "" {
+		t.Errorf("the run's message is %q to the key's turn", sent.Steer)
+	}
+	x.stopRun(t, run)
+	open := x.openTurns(t)
+	if slices.Contains(open, sent.Turn) || !slices.Contains(open, keys.Turn) {
+		t.Errorf("open after the stop: %v, want the key's %s and not the run's %s", open, keys.Turn, sent.Turn)
+	}
+}
+
+// A run started by a turn below a run ends with the upper one, and so does all
+// it made. It starts none after that. Stopped alone, it leaves the upper one.
+func TestARunBelowAStoppedRun(t *testing.T) {
+	t.Parallel()
+	for _, cut := range []bool{false, true} {
+		x := newAutoEnv(t)
+		x.add(t, gapScan)
+		upper := x.run(t, token, "gap_scan", `{}`)
+		scan := x.theTurn(t, upper, "scan")
+		child := x.asks(t, scan.Turn, "Writer")
+		lower, alone := x.run(t, "tok_"+child.Turn, "gap_scan", `{}`), x.run(t, "tok_"+child.Turn, "gap_scan", `{}`)
+		beside := x.run(t, token, "gap_scan", `{}`)
+		below := x.asks(t, x.theTurn(t, lower, "scan").Turn, "Writer")
+
+		x.stopRun(t, alone)
+		x.settle(t)
+		if v := x.view(t, upper); v.State != "working" {
+			t.Fatalf("the upper run is %s after a stop of the lower", v.State)
+		}
+		if cut {
+			x.cutStop(t, upper)
+		} else {
+			x.stopRun(t, upper)
+			x.settle(t)
+		}
+		if v := x.view(t, lower); v.State != "canceled" || !strings.Contains(v.Error, upper) {
+			t.Errorf("cut %v: the lower run is %s: %s", cut, v.State, v.Error)
+		}
+		if v := x.view(t, beside); v.State != "working" {
+			t.Errorf("cut %v: the run beside is %s", cut, v.State)
+		}
+		if got, want := x.openTurns(t), []string{x.theTurn(t, beside, "scan").Turn}; !slices.Equal(got, want) {
+			t.Errorf("cut %v: open %v, want %v alone, not %s", cut, got, want, below.Turn)
+		}
+		if code, raw := with(t, x.env, "tok_"+child.Turn, "POST", "/api/v0/automations/gap_scan/runs", `{}`); code != http.StatusConflict || !strings.Contains(raw, runOver) {
+			t.Errorf("cut %v: a run started after the stop: %d %s", cut, code, raw)
+		}
+	}
+}
+
+// Results that wait for a full queue are tried a batch at a time, all in turn,
+// and each later one is read and delivered once.
+func TestDeliveredResultsAreReadOnce(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	x.add(t, gapScan)
+	own, m := x.folderRef(t, namedDir(t, "own"))
+	caller := x.copyTurn(t, own, m)
+	full, tried := map[string]bool{}, map[string]int{}
+	x.r.deliver = func(r queue.RunResult) (string, error) {
+		tried[r.Run]++
+		if full[r.Run] {
+			return "", queue.ErrFull
+		}
+		return "", nil
+	}
+	var runs []string
+	for i := range 2*deliveryBatch + 5 {
+		run := x.start0(t, "tok_"+caller.Turn)
+		full[run] = i <= deliveryBatch // more than one batch waits
+		runs = append(runs, run)
+	}
+	for _, run := range runs {
+		evs, err := x.store.EventsByID(runStartedID(run))
+		if err != nil || len(evs) != 1 {
+			t.Fatal(err)
+		}
+		if _, err := x.api.endRun(evs[0].Automation, queue.TurnFailed, "", "ended", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	round := func() (n int) {
+		t.Helper()
+		before := 0
+		for _, k := range tried {
+			before += k
+		}
+		if err := x.r.deliveries(); err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range tried {
+			n += k
+		}
+		return n - before
+	}
+	for range 12 {
+		if n := round(); n > deliveryBatch {
+			t.Fatalf("one round tried %d", n)
+		}
+	}
+	for i, run := range runs {
+		if n := tried[run]; full[run] && n < 2 || !full[run] && n != 1 {
+			t.Errorf("run %d, waits %v, was tried %d times", i, full[run], n)
+		}
+	}
+	left, err := x.store.RunsToDeliver(0, 1000)
+	if err != nil || len(left) != deliveryBatch+1 {
+		t.Errorf("%d results wait, want %d: %v", len(left), deliveryBatch+1, err)
+	}
+	clear(full)
+	for range 3 {
+		round()
+	}
+	if left, err = x.store.RunsToDeliver(0, 1000); err != nil || len(left) != 0 {
+		t.Errorf("%d results wait at the end: %v", len(left), err)
+	}
+}
+
+// start0 starts a run of the gap scan as bearer, which the reactor has not
+// heard of.
+func (x *autoEnv) start0(t *testing.T, bearer string) string {
+	t.Helper()
+	code, raw := with(t, x.env, bearer, "POST", "/api/v0/automations/gap_scan/runs", `{}`)
+	var st StartedRun
+	if code != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil {
+		t.Fatalf("run: %d %s", code, raw)
+	}
+	return st.Run
 }

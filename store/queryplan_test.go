@@ -59,7 +59,7 @@ func TestHotReadsUseTheirIndexes(t *testing.T) {
 		{"EventByID", eventByIDSQL, []any{"", "", "x"}, []string{"INDEX events_id (session=? AND turn=? AND <expr>=?)"}, ""},
 		// A run of an automation and each of its steps, read at every event of it.
 		// What a start of control reads of all runs: the open ones.
-		{"OpenRuns", openRunsSQL, nil, []string{"SCAN o", "SEARCH e USING INTEGER PRIMARY KEY (rowid=?)"}, "SCAN o"},
+		{"OpenRuns", leftRunsSQL, []any{0, 0, -1}, []string{"SEARCH l USING COVERING INDEX left_runs_ended (ended=? AND seq>?)", "SEARCH e USING INTEGER PRIMARY KEY (rowid=?)"}, ""},
 		{"EventsByID", eventsByIDsSQL(2), []any{"x", "y"}, []string{"INDEX events_id (session=? AND turn=? AND <expr>=?)"}, ""},
 		{"WorkspaceOutcome", workspaceOutcomeSQL, []any{"ws", "x"}, []string{"INDEX events_workspace"}, ""},
 		{"copyEnds", copyEndsSQL, []any{"s"},

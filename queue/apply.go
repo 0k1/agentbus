@@ -707,6 +707,7 @@ func (q *Queue) dropJobs(team, kind, where string, arg any) error {
 func dropJobsTx(tx *sql.Tx, team, kind, where string, arg any) error {
 	jobs := `SELECT id FROM jobs WHERE team = ? AND kind = '` + kind + `' AND ended IS NOT NULL AND ` + where
 	for _, del := range []string{
+		`DELETE FROM carries WHERE id IN (` + jobs + `)`,
 		`DELETE FROM attempt_events WHERE attempt IN (SELECT id FROM attempts WHERE job IN (` + jobs + `))`,
 		`DELETE FROM attempts WHERE job IN (` + jobs + `)`,
 		`DELETE FROM jobs WHERE id IN (` + jobs + `)`,

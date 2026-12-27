@@ -177,10 +177,7 @@ func (a *API) registerTimer(w http.ResponseWriter, r *http.Request, data []byte)
 		invalid(msg)
 		return
 	}
-	maker := queue.Maker{Session: c.Session, Turn: c.Turn}
-	if c.Turn == "" {
-		maker.Key = c.Acts
-	}
+	maker := c.maker()
 	// Each turn is work in its session, or in one not made yet: the caller's
 	// policy decides registerOn there, as for the other on.
 	if body.Turn.Session != "" {
@@ -483,6 +480,15 @@ func (a *API) startTimer(w http.ResponseWriter, on queue.On, f queue.Firing) {
 	ag, ok := a.checkTimerTurn(w, c, body, false)
 	if !ok {
 		return
+	}
+	switch runs, err := a.cfg.Queue.RunsFor(queue.DefaultTeam, queue.Cause{Ons: []string{f.On}}); {
+	case writeRevoked(w, err):
+		return
+	case err != nil:
+		a.internal(w)
+		return
+	default:
+		c.runs = runs
 	}
 	if l, made := c.limits.(timerLimits); made {
 		l.fired = queue.Fired{On: f.On, Due: f.Due}

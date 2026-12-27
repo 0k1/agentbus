@@ -756,6 +756,10 @@ type Links struct {
 	// by control in the write that makes the job, never by a caller; not
 	// part of the request's identity.
 	Steer string `json:"steer,omitempty"`
+	// From is what caused the work that no field above names: the on that
+	// delivers it and the runs of who asked. It is kept as the runs the job
+	// carries (carries.go), not here.
+	From Cause `json:"-"`
 }
 
 // AskedBy and AskedIn are the turn that asked for the work and its session, ""
@@ -1201,6 +1205,9 @@ type By struct {
 	// person: the API key the person asked with, from control's table.
 	KeyID   string `json:"key_id,omitempty"`
 	KeyName string `json:"key_name,omitempty"`
+	// Runs, of a step of a run: the runs what it asks for is below. Kept as
+	// what the job carries (carries.go).
+	Runs []string `json:"-"`
 }
 
 // ChangesReader reads what a turn job changed, from where it is kept.
@@ -1385,7 +1392,7 @@ func openOn(driver, path string, now func() time.Time, owner ids.OwnerID) (*Queu
 			return nil, fmt.Errorf("queue: migrate sessions to copies: %w", err)
 		}
 	}
-	if _, err := db.Exec(schema + loginsSchema + notesSchema + checkpointAsksSchema + updateAsksSchema + keysSchema + agentsSchema + integrationsSchema); err != nil {
+	if _, err := db.Exec(schema + loginsSchema + notesSchema + carriesSchema + checkpointAsksSchema + updateAsksSchema + keysSchema + agentsSchema + integrationsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("queue: create tables: %w", err)
 	}
@@ -2015,7 +2022,7 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 		links.Fired = &Fired{On: f.On, Due: f.Due}
 	}
 	if s := asked.Step; s != nil {
-		links.Step = &s.Step
+		links.Step, links.From.Runs = &s.Step, s.Runs
 	}
 	hash, err := requestHashOf(kind, spec, hashLinks(links), deliverTo, sent)
 	if err != nil {
@@ -2051,10 +2058,9 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 				return err
 			}
 		}
-		if kind == KindTurn || kind == KindExec {
-			if err := q.refuseStopped(tx, team, links); err != nil {
-				return err
-			}
+		below, err := q.runsFor(tx, team, links.cause())
+		if err != nil {
+			return err
 		}
 		// A job runs on the runner that holds its workspace's copy, so its
 		// affinity is the workspace's, not the session's: an asked session goes to
@@ -2170,7 +2176,7 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 		// Before addSteer: a session with only a waiting continue is idle once
 		// that ends, so the message is a turn, not a note for it (retry.go).
 		if kind == KindTurn && session != "" {
-			if err := supersedeContinues(tx, team, session, turn.(string), now); err != nil {
+			if err := supersedeContinues(tx, team, session, turn.(string), below.key(), now); err != nil {
 				return err
 			}
 		}
@@ -2178,7 +2184,7 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 		// for that turn when it runs on the same agent (notes.go).
 		// A step's turn is a turn of its own: its reply is the step's result.
 		if kind == KindTurn && session != "" && turn != nil && links.Step == nil {
-			if links.Steer, err = addSteer(tx, team, session, turn.(string), job.ID, spec, links, now); err != nil {
+			if links.Steer, err = addSteer(tx, team, session, turn.(string), job.ID, below, spec, links, now); err != nil {
 				return err
 			}
 		}
@@ -2200,7 +2206,7 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 		if notBefore != nil {
 			nb = nanos(*notBefore)
 		}
-		if _, err := tx.Exec(`INSERT INTO jobs(id, team, kind, state, idem_key, idem_scope, request_hash, spec, links, turn, session, created, updated, tree, not_before, owner)
+		if _, err := makeWork(tx, job.ID, below, `INSERT INTO jobs(id, team, kind, state, idem_key, idem_scope, request_hash, spec, links, turn, session, created, updated, tree, not_before, owner)
 			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, job.ID, team, kind, Queued, k, scope, hash, string(sb), string(lb), turn, sess, now, now, tr, nb, string(q.owner)); err != nil {
 			return fmt.Errorf("queue: write job: %w", err)
 		}
@@ -2231,9 +2237,14 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 			if err != nil {
 				return fmt.Errorf("queue: delivery maker: %w", err)
 			}
-			if _, err := tx.Exec(`INSERT INTO ons(id, team, event, subject, session, maker, idem_key, created) VALUES(?,?,?,?,?,?,?,?)
+			below, err := q.runsFor(tx, team, deliver.Maker.cause())
+			if err != nil {
+				return err
+			}
+			on := NewID("on_")
+			if _, err := makeWork(tx, on, below, `INSERT INTO ons(id, team, event, subject, session, maker, idem_key, created) VALUES(?,?,?,?,?,?,?,?)
 				ON CONFLICT(team, idem_key) WHERE idem_key != '' DO NOTHING`,
-				NewID("on_"), team, event, turn, deliver.Session, string(mk), deliveryKey(key), now); err != nil {
+				on, team, event, turn, deliver.Session, string(mk), deliveryKey(key), now); err != nil {
 				return fmt.Errorf("queue: write delivery on: %w", err)
 			}
 		}

@@ -224,14 +224,19 @@ func (q *Queue) registerWatchOnTx(tx *sql.Tx, team string, w WatchOnRequest) (On
 				return err
 			}
 		}
+		below, err := q.runsFor(tx, team, maker.cause())
+		if err != nil {
+			return err
+		}
 		var id, rep string
 		switch err := tx.QueryRow(`SELECT id, COALESCE(report, '') FROM ons WHERE team = ? AND event = ? AND subject = '' AND session = ? AND filter = ? AND off IS NULL
-			ORDER BY created, id LIMIT 1`, team, event, to, string(fl)).Scan(&id, &rep); {
+			AND `+runsOf("ons.id")+` = ? ORDER BY created, id LIMIT 1`, team, event, to, string(fl), below.key()).Scan(&id, &rep); {
 		case err == nil && storedReport(rep) != report:
 			return ErrOtherReport
 		case err == nil:
-			// One live on per watched session and target: a second would
-			// deliver every result twice. A key sent with it is bound to the
+			// One live on per watched session, target and runs: a second would
+			// deliver every result twice. One of a run is not handed to who is
+			// not below it: it would end with the run. A key sent with it is bound to the
 			// on it returns (Codex review t_58b5f94f2ace24d3, P2), so a reuse
 			// with other fields is a conflict and a retry after a removal
 			// returns this on rather than make another.
@@ -250,7 +255,7 @@ func (q *Queue) registerWatchOnTx(tx *sql.Tx, team string, w WatchOnRequest) (On
 		} else if circle {
 			return ErrCycle
 		}
-		if _, err := tx.Exec(`INSERT INTO ons(id, team, event, subject, session, maker, idem_key, created, cursor, filter, report) VALUES(?,?,?,'',?,?,?,?,?,?,?)`,
+		if _, err := makeWork(tx, o.ID, below, `INSERT INTO ons(id, team, event, subject, session, maker, idem_key, created, cursor, filter, report) VALUES(?,?,?,'',?,?,?,?,?,?,?)`,
 			o.ID, team, event, to, string(mk), key, o.Created, from, string(fl), report); err != nil {
 			return fmt.Errorf("queue: register on: %w", err)
 		}

@@ -353,6 +353,9 @@ const (
 	AutomationStepStarted Kind = "automation.step.started"
 	AutomationStepEnded   Kind = "automation.step.ended"
 	AutomationRunEnded    Kind = "automation.run.ended"
+	// AutomationRunDelivered: the end of a run a turn started has been dealt
+	// with: its result is on its way to that turn's session, or never will be.
+	AutomationRunDelivered Kind = "automation.run.delivered"
 
 	// CommandEnded: control's record that a command an agent handed to
 	// AgentBus (POST /api/v0/commands, the run_command tool) ended, whatever
@@ -478,6 +481,7 @@ var Kinds = []KindInfo{
 	{AutomationStepStarted, "A step of a run started, written before its call is made: automation holds the run, the step, the tool, and with, the tool's inputs as filled. No session.", []string{"automation"}},
 	{AutomationStepEnded, "A step of a run ended: automation holds the run and the step; state is completed or failed, and error why it failed (unknown: control stopped while its call was made, and the call cannot be made twice). Of a step that started a turn: automation.turn and automation.session name it, and answer is its last reply. Of any other: answer is the call's answer, and step_fields those of its fields a later step reads. An answer over 32 KiB is cut, and says where to read the whole. No session.", []string{"automation", "state"}},
 	{AutomationRunEnded, "A run ended, once: state is completed, failed or canceled (stopped); automation holds the run and, completed, outputs, or, failed, the step that failed; error says why, and by who stopped it. Its result is delivered once to the session whose turn started it. No session.", []string{"automation", "state"}},
+	{AutomationRunDelivered, "The result of a run that a turn started was handed over, once: a turn that carries it was asked for in the session of that turn, or, with error, it never will be (delivery.refused says so in that session). automation holds the run. No session.", []string{"automation"}},
 	{DeliveryRefused, "An on did not deliver a result to session, and never will: error says why, such as the session's agent was removed. Before 0.7.4 it could be the cost cap, which is gone. origin (kind result) names the work whose result it was: its session and turn. Control writes it once per on and result. Show it as a warning.", []string{"session", "error"}},
 	{CommandEnded, "A command an agent handed to AgentBus through POST /api/v0/commands ended (the route is removed; run_command now runs a turn of the agent shell, whose end is a turn.completed), whatever its outcome: finished, failed (a non-zero exit, its time limit, or its runner lost) or stopped. Control writes it once per command, after the command's job has ended. turn is the command's id (c_...), the key its delivery on watches, and origin the turn that asked for it. command holds the line, exit_code, output (the end of stdout and stderr together, at most 16 KiB), output_bytes (all it wrote), timed_out and duration_ms; state is how it ended and error says why. No session: the asking session gets the result as a later turn.", []string{"turn", "state", "command"}},
 	{ChangesPreviewed, "What applying a workspace's changes to the person's folder would do now, the dry run of POST /api/v0/workspaces/{id}/apply computed on the folder's machine, nothing written: previewed holds the files it would write or remove (with diffs), the conflicts it would refuse, the turn it would apply up to and the turns it would carry. workspace names the workspace it is of (its session field is empty, so it never enters the session namespace). Stored so GET /api/v0/workspaces/{id}/changes serves and pages it from the record, as of this event's time; a new one is stored when a preview runs again (the workspace changed, or a fresh one was asked for). The file list can be cut (truncated) when too many to send; count still counts them all.", []string{"workspace", "previewed"}},
@@ -1410,6 +1414,8 @@ type Automation struct {
 	Session string          `json:"session,omitempty" doc:"On automation.run.started: the session of the turn that started it; the result is delivered there. On automation.step.ended: the session of the step's turn."`
 	Turn    string          `json:"turn,omitempty" doc:"On automation.run.started: the turn that started it, absent for an API key. On automation.step.ended: the turn the step started."`
 
+	Runs []string `json:"below_runs,omitempty" doc:"On automation.run.started: the runs this one is below, as the turn that started it is. To stop one of them stops this one."`
+
 	Step string          `json:"step,omitempty" doc:"The step, by its id in the file. On automation.run.ended: the step that failed."`
 	Tool string          `json:"tool,omitempty" doc:"On automation.step.started: the tool the step uses."`
 	With json.RawMessage `json:"with,omitempty" doc:"On automation.step.started: the tool's inputs, with every reference filled."`
@@ -1531,7 +1537,7 @@ type On struct {
 	Watches string `json:"watches,omitempty" doc:"The session whose turns it watches. Absent for an on over one turn or command."`
 	Subject string `json:"subject,omitempty" doc:"The one turn or command it waits for. Absent for an on over a session."`
 	Report  string `json:"report,omitempty" doc:"When an on over a session delivers: done (once the session has nothing in flight) or every (each turn)."`
-	Reason  string `json:"reason,omitempty" doc:"On on.removed: why it ended, fired, withdrawn or key_ended. On on.skipped: why no turn was started, missed, overlap or refused."`
+	Reason  string `json:"reason,omitempty" doc:"On on.removed: why it ended, fired, withdrawn, key_ended or run_stopped (a run of an automation it was made below was stopped). On on.skipped: why no turn was started, missed, overlap or refused."`
 	// A timer's schedule and due time.
 	Every    string     `json:"every,omitempty" doc:"For a timer: its interval, such as 30m."`
 	Cron     string     `json:"cron,omitempty" doc:"For a timer: its five cron fields, read in timezone."`

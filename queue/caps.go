@@ -573,10 +573,6 @@ func addColumns(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_message ON jobs(team, kind, json_extract(links, '$.message'))`); err != nil {
 		return fmt.Errorf("queue: index jobs by message: %w", err)
 	}
-	// The turns of automations' steps, the oldest first (refuseStopped).
-	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_steps ON jobs(team) WHERE json_extract(links, '$.step') IS NOT NULL`); err != nil {
-		return fmt.Errorf("queue: index jobs of steps: %w", err)
-	}
 	// One job per idempotency key in its caller's scope (idem_scope, Asked):
 	// the same key from two callers is two keys. It replaces jobs_key, one job
 	// per key in the team, and is made after the column exists, as ons_idem.
