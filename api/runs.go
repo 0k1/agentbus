@@ -140,6 +140,9 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	// it was let ask for, and reads, already.
 	who := callerOf(r)
 	k := queue.Asked{Key: body.IdempotencyKey, Scope: turnScope(who), Sent: turnFingerprint(body)}
+	if who.step != nil {
+		k.Step = &who.step.StepAsk
+	}
 	if job, found, err := a.cfg.Queue.TurnOfKey(queue.DefaultTeam, k); err != nil || found {
 		a.answerQueued(w, r, job, false, err)
 		return
@@ -349,6 +352,9 @@ func (a *API) answerQueued(w http.ResponseWriter, r *http.Request, job queue.Job
 		return
 	case errors.Is(err, queue.ErrKeyConflict):
 		writeError(w, http.StatusConflict, "idempotency_key already started a turn with other fields; send a new key for a new turn")
+		return
+	case errors.Is(err, queue.ErrRunEnded):
+		writeError(w, http.StatusConflict, runOver)
 		return
 	case errors.Is(err, queue.ErrSessionClosed):
 		writeError(w, http.StatusConflict, "this session is closed; it takes no more turns")

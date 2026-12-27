@@ -110,7 +110,8 @@ const identitySeedAnySQL = `SELECT data FROM events WHERE turn = ?
 
 func (s *Store) messageCaller(x execer, origin *event.Origin, seen map[string]bool) (*event.Caller, error) {
 	// A timer's turn is asked for with the person's key, as a turn they send is.
-	if origin == nil || origin.Kind == event.OriginOn {
+	// So is a step's, of a run a key started.
+	if origin == nil || origin.Kind == event.OriginOn || origin.Kind == event.OriginAutomation && origin.Turn == "" {
 		return &event.Caller{Kind: event.CallerPerson, ID: ids.CallerID(s.owner)}, nil
 	}
 	key := origin.Session + "/" + origin.Turn

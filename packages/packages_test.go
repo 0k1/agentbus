@@ -120,7 +120,7 @@ func TestOtherKindsRefusedByName(t *testing.T) {
 	// harness is no kind (his decision, 2026-12-17): installing software is
 	// no package's job.
 	_, err := Parse([]byte(strings.Replace(good, "kind: agent", "kind: harness", 1)))
-	if r := refusal(t, err); r.Field != "kind" || r.Why != "must be agent, integration, policy, tool, program" {
+	if r := refusal(t, err); r.Field != "kind" || r.Why != "must be agent, integration, policy, tool, automation, program" {
 		t.Errorf("harness: %v", r)
 	}
 }
@@ -179,7 +179,7 @@ func TestCheckFile(t *testing.T) {
 		{"agents/other.yaml", "package: is test_one, but the file is named other.yaml"},
 		{"programs/test_one.yaml", "kind: is agent, but programs/ holds program packages"},
 		{"agents/test_one.yml", "ends in .yaml"},
-		{"misc/test_one.yaml", "agents/, integrations/, policies/, tools/ or programs/"},
+		{"misc/test_one.yaml", "agents/, integrations/, policies/, tools/, automations/ or programs/"},
 	} {
 		if _, err := CheckFile(c.path, []byte(good)); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want %q", c.path, err, c.want)

@@ -22,7 +22,7 @@ type PackageList struct {
 // PackageFacts is one package as the list sends it: facts only. The whole
 // package is read from GET /api/v0/packages/{kind}/{id}.
 type PackageFacts struct {
-	Kind    string        `json:"kind" doc:"Its kind: agent, integration, policy or tool."`
+	Kind    string        `json:"kind" doc:"Its kind: agent, integration, policy, tool or automation."`
 	Package string        `json:"package" doc:"Its name, unique within its kind."`
 	Title   string        `json:"title" doc:"What a person calls it, such as Founder."`
 	Summary string        `json:"summary" doc:"The first line of its description."`
@@ -48,7 +48,7 @@ type PackageFrom struct {
 
 const (
 	noPackage    = "no such package"
-	badPkgKind   = "kind must be agent, integration, policy, tool or program"
+	badPkgKind   = "kind must be agent, integration, policy, tool, automation or program"
 	badPkgListed = "the query takes kind only"
 )
 
@@ -112,6 +112,8 @@ func (a *API) checkPackage(w http.ResponseWriter, r *http.Request) {
 	live := a.withLive(r, func() error {
 		if p, err = packages.Parse(data); err == nil {
 			if bad := checkToolPackage(a.routes, p); bad != nil {
+				err = bad
+			} else if bad := checkAutomation(a.routes, a.packageToolNamed, p); bad != nil {
 				err = bad
 			}
 		}

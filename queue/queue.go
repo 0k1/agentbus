@@ -721,6 +721,10 @@ type Links struct {
 	// Fired: a timer started this turn (timer.go). Control sets it as the job
 	// is made (createAt).
 	Fired *Fired `json:"fired,omitempty"`
+	// Step: a step of an automation's run asked for this turn (runstep.go).
+	// Control sets it as the job is made (createAt); a turn that continues one
+	// (retry.go) keeps it.
+	Step *Step `json:"step,omitempty"`
 	// Retry: AgentBus made this turn job to continue its session after a
 	// turn whose vendor could not be reached (retry.go).
 	Retry *Retry `json:"retry,omitempty"`
@@ -752,6 +756,22 @@ type Links struct {
 	// by control in the write that makes the job, never by a caller; not
 	// part of the request's identity.
 	Steer string `json:"steer,omitempty"`
+}
+
+// AskedBy and AskedIn are the turn that asked for the work and its session, ""
+// for work no turn asked for.
+func (l Links) AskedBy() string {
+	if l.Chain == nil {
+		return ""
+	}
+	return l.Chain.By
+}
+
+func (l Links) AskedIn() string {
+	if l.Chain == nil {
+		return ""
+	}
+	return l.Chain.BySession
 }
 
 // Because is why an on queued a job: the on, and the record event it fired on,
@@ -1991,6 +2011,9 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 	if f := asked.Fire; f != nil {
 		links.Fired = &Fired{On: f.On, Due: f.Due}
 	}
+	if s := asked.Step; s != nil {
+		links.Step = &s.Step
+	}
 	hash, err := requestHashOf(kind, spec, hashLinks(links), deliverTo, sent)
 	if err != nil {
 		return job, false, err
@@ -2017,6 +2040,11 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 		}
 		if guard != nil {
 			if err := guard(tx); err != nil {
+				return err
+			}
+		}
+		if s := asked.Step; s != nil {
+			if err := s.Open(); err != nil {
 				return err
 			}
 		}
@@ -2140,7 +2168,8 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 		}
 		// A message to a session whose turn has not ended is also a note,
 		// for that turn when it runs on the same agent (notes.go).
-		if kind == KindTurn && session != "" && turn != nil {
+		// A step's turn is a turn of its own: its reply is the step's result.
+		if kind == KindTurn && session != "" && turn != nil && links.Step == nil {
 			if links.Steer, err = addSteer(tx, team, session, turn.(string), job.ID, spec, links, now); err != nil {
 				return err
 			}
@@ -2323,6 +2352,8 @@ type Asked struct {
 	Sent  string
 	// Fire, for a turn a timer starts, is the firing the job's write records.
 	Fire *Firing
+	// Step, for a turn a step of an automation's run asks for (runstep.go).
+	Step *StepAsk
 }
 
 // Scoped is the key in its scope as one string, for an index that holds one

@@ -2245,9 +2245,13 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		req.Origin = &event.Origin{Kind: event.OriginRetry, Session: at.job.Session, Turn: l.Retry.Of}
 	case l.ResultOf != nil:
 		req.Origin = &event.Origin{Kind: event.OriginResult, Session: l.ResultOf.Session, Turn: l.ResultOf.Turn,
-			TurnKind: l.ResultOf.Kind, Agent: l.ResultOf.Agent, ReplyTo: l.ResultOf.ReplyTo}
+			TurnKind: l.ResultOf.Kind, Agent: l.ResultOf.Agent, ReplyTo: l.ResultOf.ReplyTo,
+			Automation: l.ResultOf.Automation, Run: l.ResultOf.Run}
 	case l.Fired != nil:
 		req.Origin = &event.Origin{Kind: event.OriginOn, On: l.Fired.On, Due: &l.Fired.Due}
+	case l.Step != nil:
+		req.Origin = event.StepOrigin(l.Step.Automation, l.Step.Run, l.Step.Step, l.AskedIn(), l.AskedBy())
+		req.AskedApart = sp.Asked
 	case l.Chain != nil && l.Chain.By != "":
 		req.Origin = &event.Origin{Kind: event.OriginAsked, Session: l.Chain.BySession, Turn: l.Chain.By}
 		req.AskedApart = sp.Asked

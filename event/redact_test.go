@@ -26,7 +26,8 @@ var keptFields = map[string][]string{
 	// exact credentials AgentBus handled, which the store hides everywhere.
 	"conversation": {"Text", "ToolInput", "ToolOutput", "Added.Text", "Context", "Output",
 		"Command.Line", "Command.Output", "Command.Stdout", "Command.Stderr", "Commands",
-		"Changes.Files.Diff", "Changes.Files.Content", "Previewed.Files.Diff", "Data", "Title", "OldTitle"},
+		"Changes.Files.Diff", "Changes.Files.Content", "Previewed.Files.Diff", "Data", "Title", "OldTitle",
+		"Automation.File", "Automation.Inputs", "Automation.With", "Automation.Answer", "Automation.Fields", "Automation.Outputs"},
 	// Ids, references, hashes and checkpoints AgentBus or a vendor made.
 	"ids": {"ID", "Session", "ArchivedWith", "Exchange", "Turn", "Run", "Owner", "Approval", "Runner", "Hold", "ResumeID",
 		"From.ID", "From.Turn", "To", "For.ID", "Message", "Origin.ReplyTo", "Added.Message", "Added.From.Session", "Added.From.Turn",
@@ -40,7 +41,7 @@ var keptFields = map[string][]string{
 		"Changes.From", "Changes.To", "Changes.Files.SHA256", "Changes.Files.SHA256Before",
 		"Applied.Turns", "Applied.From", "Applied.To", "Applied.By.Session", "Applied.By.Turn",
 		"Applied.Against.Update", "Applied.Against.Markers", "Applied.Against.Left.Hash", "Applied.Against.Left.Update",
-		"PutAway.On", "PutAway.Event", "Join.ID", "On.ID", "Origin.On", "Origin.MadeIn", "On.Watches", "On.Subject", "Removed.Event", "Discarded.ResetTo", "Discarded.DroppedTurns",
+		"PutAway.On", "PutAway.Event", "Join.ID", "On.ID", "Automation.ID", "Automation.Digest", "Automation.Run", "Automation.KeyID", "Automation.Session", "Automation.Turn", "Origin.Run", "Origin.On", "Origin.MadeIn", "On.Watches", "On.Subject", "Removed.Event", "Discarded.ResetTo", "Discarded.DroppedTurns",
 		"Discarded.By.Session", "Discarded.By.Turn", "Failed.By.Session", "Failed.By.Turn",
 		"Updated.From", "Updated.To", "Updated.FoldedTurns", "Updated.HeadTurn", "Updated.TheirsCheckpoint",
 		"Updated.MergedCheckpoint", "Updated.By.Session", "Updated.By.Turn", "Updated.Left.Hash", "Updated.Left.Update",
@@ -56,7 +57,7 @@ var keptFields = map[string][]string{
 	// Names and paths: of a model, a tool, a harness, a folder, a file, a
 	// setting, a policy entry, a call (method and path, never its query), a
 	// host, and the adapter's unknown shapes (names only, adapter.clean).
-	"names": {"Vendor", "Client", "Model", "On.Every", "On.Cron", "On.Timezone", "ToolsOffered", "ToolName", "Rule", "Rules", "Action", "Resource", "KeyPolicy", "Server", "Tools",
+	"names": {"Automation.Name", "Automation.Trigger", "Automation.Step", "Automation.Tool", "Origin.Automation", "Origin.Step", "Vendor", "Client", "Model", "On.Every", "On.Cron", "On.Timezone", "ToolsOffered", "ToolName", "Rule", "Rules", "Action", "Resource", "KeyPolicy", "Server", "Tools",
 		"ToolsHidden.Name", "History.Model", "Call", "Host", "Setting", "Keys", "File", "Harness", "Folder",
 		"KeyEnv", "Folders.Name", "Folders.Folder", "Refused.Path", "Refused.Process", "Refused.Operation", "Changes.Files.Path", "Applied.Files", "Applied.Conflicts.Path",
 		"Applied.Against.Left.Path", "Snapshot.Left.Path", "Updated.Conflicts", "Updated.Unresolved",

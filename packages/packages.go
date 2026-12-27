@@ -11,8 +11,9 @@
 //
 // One check (Parse, and CheckFile for a file of the registry) serves the API's routes, the loader of the
 // built-ins and the registry's CI (agentbus packages check). It knows the
-// agent, integration, policy and tool kinds: program is refused by name. A
-// tool's route is checked by the API, which has the table (api.CheckTool).
+// agent, integration, policy, tool and automation kinds: program is refused by
+// name. A tool's route, and the tools an automation's steps use, are checked by
+// the API, which has them (api.CheckTool, api.CheckAutomation).
 package packages
 
 import (
@@ -50,14 +51,15 @@ const (
 	KindPolicy      = "policy"
 	KindProgram     = "program"
 	KindTool        = "tool"
+	KindAutomation  = "automation"
 )
 
 // kinds are every kind a package names, in the order lists show them.
-var kinds = []string{KindAgent, KindIntegration, KindPolicy, KindTool, KindProgram}
+var kinds = []string{KindAgent, KindIntegration, KindPolicy, KindTool, KindAutomation, KindProgram}
 
 // Folders maps each folder of the registry repository to the kind of the
 // packages in it: agents/ holds agent packages.
-var Folders = map[string]string{"agents": KindAgent, "integrations": KindIntegration, "policies": KindPolicy, "programs": KindProgram, "tools": KindTool}
+var Folders = map[string]string{"agents": KindAgent, "integrations": KindIntegration, "policies": KindPolicy, "programs": KindProgram, "tools": KindTool, "automations": KindAutomation}
 
 // FolderOf is the registry folder of kind's packages: agent is agents.
 func FolderOf(kind string) string {
@@ -78,30 +80,34 @@ const SourceBuiltin = "builtin"
 
 // Package is one package. Source is set by control, never by its writer.
 type Package struct {
-	Package     string         `json:"package" doc:"The package's name: a lowercase letter, then up to 63 lowercase letters, digits and underscores. Unique within its kind. The file name in the registry repository, such as agents/founder.yaml."`
-	Kind        string         `json:"kind" doc:"What adding it creates: agent (POST /api/v0/agents) or integration (POST /api/v0/integrations); tool (POST /api/v0/tools); policy is a key's or an agent's rules, which nothing reads yet (a later release makes keys from it). program is a kind of a later release, refused by the check today."`
-	Version     int            `json:"version" doc:"A whole number from 1, one up per change of the package."`
-	Title       string         `json:"title" doc:"What a person calls it, such as Founder: 1 to 100 bytes on one line."`
-	Description string         `json:"description" doc:"What the package is for: a first line, then optionally a blank line and more. At most 16 KiB. Lists show the first line."`
-	Inputs      *Inputs        `json:"inputs,omitempty" doc:"What the caller may or must give when adding it, as with on the create call: a JSON Schema object of string properties. For a tool: its arguments, of any JSON type. Absent: it takes none."`
-	Uses        []string       `json:"uses,omitempty" doc:"Other things it expects, each as kind/name, such as program/start_agent. Facts for the person: nothing is added or granted by them."`
-	Needs       *Needs         `json:"needs,omitempty" doc:"For an agent or an integration: what it needs to work. secret (an integration's) and runner each say how a person meets them, and policy (an agent's) is the lines an agent made from the package gets on its key. An unmet need stops no add. Another field is refused."`
-	Spec        map[string]any `json:"spec,omitempty" doc:"Every kind but a tool: the body of its kind's create request. For an agent: name, description (the agent's role), harness, access, model and mode, each a string or $inputs.<name>, which the input's value takes the place of. For an integration: name (the package's own), title, mcp (endpoint, headers, tools: each tool's name with its kind, tool:read, tool:send or tool:delete; repository; auth), http (endpoint, auth, user, paths) and git (endpoint, user), each value as it is: it takes no inputs, so its addresses are the package's. For a policy: allow, forbid and budget, each rule an action (a level, an operation's name or tool:<level>) with optionally on (a resource, Type::name) and except, where on and an except entry may be $inputs.<name>. No other expression, and no field that could hold a secret: key_env too is the caller's to send, and an integration's secret is set in control's store."`
-	Call        *Call          `json:"call,omitempty" doc:"A tool's, in place of spec: the one call on this API it makes, with its caller's own key. The call's own answer is the tool's."`
-	Source      string         `json:"source,omitempty" doc:"Where it comes from, set by control: builtin (from the registry repository, bundled into this build)."`
+	Package     string            `json:"package" doc:"The package's name: a lowercase letter, then up to 63 lowercase letters, digits and underscores. Unique within its kind. The file name in the registry repository, such as agents/founder.yaml."`
+	Kind        string            `json:"kind" doc:"What adding it creates: agent (POST /api/v0/agents) or integration (POST /api/v0/integrations); tool (POST /api/v0/tools); automation (POST /api/v0/automations); policy is a key's or an agent's rules, which nothing reads yet (a later release makes keys from it). program is a kind of a later release, refused by the check today."`
+	Version     int               `json:"version" doc:"A whole number from 1, one up per change of the package."`
+	Title       string            `json:"title" doc:"What a person calls it, such as Founder: 1 to 100 bytes on one line."`
+	Description string            `json:"description" doc:"What the package is for: a first line, then optionally a blank line and more. At most 16 KiB. Lists show the first line."`
+	Inputs      *Inputs           `json:"inputs,omitempty" doc:"What the caller may or must give when adding it, as with on the create call: a JSON Schema object of string properties. For a tool or an automation: its arguments, of any JSON type. Absent: it takes none."`
+	Uses        []string          `json:"uses,omitempty" doc:"Other things it expects, each as kind/name, such as program/start_agent. Facts for the person: nothing is added or granted by them."`
+	Needs       *Needs            `json:"needs,omitempty" doc:"For an agent, an integration or an automation: what it needs to work. secret (an integration's) and runner each say how a person meets them, and policy (an agent's) is the lines an agent made from the package gets on its key. agents and integrations (an automation's) name those its steps use. An unmet need stops no add. Another field is refused."`
+	Spec        map[string]any    `json:"spec,omitempty" doc:"Every kind but a tool and an automation: the body of its kind's create request. For an agent: name, description (the agent's role), harness, access, model and mode, each a string or $inputs.<name>, which the input's value takes the place of. For an integration: name (the package's own), title, mcp (endpoint, headers, tools: each tool's name with its kind, tool:read, tool:send or tool:delete; repository; auth), http (endpoint, auth, user, paths) and git (endpoint, user), each value as it is: it takes no inputs, so its addresses are the package's. For a policy: allow, forbid and budget, each rule an action (a level, an operation's name or tool:<level>) with optionally on (a resource, Type::name) and except, where on and an except entry may be $inputs.<name>. No other expression, and no field that could hold a secret: key_env too is the caller's to send, and an integration's secret is set in control's store."`
+	Call        *Call             `json:"call,omitempty" doc:"A tool's, in place of spec: the one call on this API it makes, with its caller's own key. The call's own answer is the tool's."`
+	On          *AutomationStarts `json:"on,omitempty" doc:"An automation's: what starts it."`
+	Steps       []AutomationStep  `json:"steps,omitempty" doc:"An automation's: 1 to 20 steps, run in the order written, each once the one before it has ended."`
+	Outputs     map[string]any    `json:"outputs,omitempty" doc:"An automation's: its run's result, by name, each a text with references as a step's with has. Absent: result, the last step's result."`
+	Source      string            `json:"source,omitempty" doc:"Where it comes from, set by control: builtin (from the registry repository, bundled into this build)."`
 }
 
 // Inputs is a package's inputs: a JSON Schema object whose properties are
-// strings, or, for a tool, of any type.
+// strings, or, for a tool or an automation, of any type.
 type Inputs struct {
 	Type       string                  `json:"type" doc:"object."`
 	Properties map[string]PackageInput `json:"properties,omitempty" doc:"Each input by name."`
 	Required   []string                `json:"required,omitempty" doc:"The inputs the caller must give, unless they have a default."`
 }
 
-// PackageInput is one input of a package: a string, or any type for a tool.
+// PackageInput is one input of a package: a string, or any type for a tool or
+// an automation.
 type PackageInput struct {
-	Type        string   `json:"type" doc:"string. For a tool also integer, number, boolean, object or array."`
+	Type        string   `json:"type" doc:"string. For a tool or an automation also integer, number, boolean, object or array."`
 	Description string   `json:"description,omitempty" doc:"What the input is, for the person."`
 	Enum        []string `json:"enum,omitempty" doc:"The values it may take. Absent: any string."`
 	Default     any      `json:"default,omitempty" doc:"The value it takes when the caller gives none, of its type."`
@@ -145,7 +151,7 @@ func refuse(field, why string, args ...any) *Refusal {
 
 // header are the fields a package's writer sets, in the order a file has
 // them.
-var header = []string{"package", "kind", "version", "title", "description", "inputs", "uses", "needs", "spec", "call"}
+var header = []string{"package", "kind", "version", "title", "description", "inputs", "uses", "needs", "spec", "call", "on", "steps", "outputs"}
 
 // Parse reads one package from data, YAML or JSON, and checks it (Check).
 func Parse(data []byte) (Package, error) {
@@ -309,7 +315,7 @@ func fromTree(tree any) (Package, error) {
 		if k == "source" {
 			return Package{}, refuse(k, "is set by control, never by the package's writer")
 		}
-		if !contains(header, k) {
+		if _, later := laterFields[k]; !contains(header, k) && !(later && m["kind"] == KindAutomation) {
 			return Package{}, refuse(k, "is not a field of a package (%s)", strings.Join(header, ", "))
 		}
 	}
@@ -325,9 +331,9 @@ func fromTree(tree any) (Package, error) {
 		return Package{}, r
 	}
 	switch p.Kind {
-	case KindAgent, KindIntegration, KindPolicy, KindTool:
+	case KindAgent, KindIntegration, KindPolicy, KindTool, KindAutomation:
 	case KindProgram:
-		return Package{}, refuse("kind", "kind %s is not supported yet; this release adds agent, integration, policy and tool packages only", p.Kind)
+		return Package{}, refuse("kind", "kind %s is not supported yet; this release adds agent, integration, policy, tool and automation packages only", p.Kind)
 	default:
 		return Package{}, refuse("kind", "must be %s", strings.Join(kinds, ", "))
 	}
@@ -363,6 +369,22 @@ func fromTree(tree any) (Package, error) {
 	}
 	if p.Needs, r = needsOf(m, p.Kind); r != nil {
 		return Package{}, r
+	}
+	if p.Kind == KindAutomation {
+		for _, k := range []string{"spec", "call"} {
+			if _, there := m[k]; there {
+				return Package{}, refuse(k, "an automation has on and steps in its place")
+			}
+		}
+		if r := automationOf(&p, m); r != nil {
+			return Package{}, r
+		}
+		return p, nil
+	}
+	for _, k := range []string{"on", "steps", "outputs"} {
+		if _, there := m[k]; there {
+			return Package{}, refuse(k, "only an automation has it")
+		}
 	}
 	if p.Kind == KindTool {
 		if _, there := m["spec"]; there {
@@ -483,7 +505,8 @@ func inputsOf(v any, kind string) (*Inputs, *Refusal) {
 			}
 			var i PackageInput
 			types := []string{"string"}
-			if kind == KindTool {
+			anyType := kind == KindTool || kind == KindAutomation
+			if anyType {
 				types = inputTypes
 			}
 			for _, k := range sortedKeys(pm) {
@@ -514,8 +537,8 @@ func inputsOf(v any, kind string) (*Inputs, *Refusal) {
 					i.Default = pm[k]
 				case "minimum", "maximum":
 					n, ok := pm[k].(int)
-					if !ok || kind != KindTool {
-						return nil, refuse(field+"."+k, "must be a whole number, on a tool's integer or number")
+					if !ok || !anyType {
+						return nil, refuse(field+"."+k, "must be a whole number, on an integer or a number of a tool or an automation")
 					}
 					if k == "minimum" {
 						i.Minimum = &n
@@ -523,7 +546,7 @@ func inputsOf(v any, kind string) (*Inputs, *Refusal) {
 						i.Maximum = &n
 					}
 				default:
-					return nil, refuse(field+"."+k, "is not supported; an input has type, description, enum and default, and a tool's number also minimum and maximum")
+					return nil, refuse(field+"."+k, "is not supported; an input has type, description, enum and default, and a number of a tool or an automation also minimum and maximum")
 				}
 			}
 			if i.Type == "" {
@@ -566,7 +589,8 @@ func inputsOf(v any, kind string) (*Inputs, *Refusal) {
 	return in, nil
 }
 
-// inputTypes are the types a tool's input may have, JSON Schema's.
+// inputTypes are the types a tool's or an automation's input may have, JSON
+// Schema's.
 var inputTypes = []string{"string", "integer", "number", "boolean", "object", "array"}
 
 // isOf says v, as plain reads it, is of the JSON Schema type want.
@@ -587,7 +611,7 @@ func isOf(v any, want string) bool {
 }
 
 // usesShape is a uses entry: kind/name.
-var usesShape = regexp.MustCompile(`^(agent|integration|policy|tool|program)/[a-z][a-z0-9_]{0,63}$`)
+var usesShape = regexp.MustCompile(`^(agent|integration|policy|tool|automation|program)/[a-z][a-z0-9_]{0,63}$`)
 
 func usesOf(v any) ([]string, *Refusal) {
 	if v == nil {
@@ -618,7 +642,7 @@ func CheckFile(name string, data []byte) (Package, error) {
 	folder, file := path.Base(path.Dir(name)), path.Base(name)
 	kind, ok := Folders[folder]
 	if !ok {
-		return Package{}, refuse("", "%s: a package file is in agents/, integrations/, policies/, tools/ or programs/", name)
+		return Package{}, refuse("", "%s: a package file is in agents/, integrations/, policies/, tools/, automations/ or programs/", name)
 	}
 	if !strings.HasSuffix(file, ".yaml") {
 		return Package{}, refuse("", "%s: a package file's name ends in .yaml", name)

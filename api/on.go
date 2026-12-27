@@ -264,6 +264,9 @@ func (a *API) reportToOpener(session, report string, c *caller, opener *event.Or
 // reporting every, is kept as it is and binds no key, so after the asker
 // removes it, its next ask makes this one.
 func (a *API) reportToAsker(session string, c *caller) error {
+	if c.step != nil {
+		return nil // a step's result is its run's, not the session's whose turn started the run
+	}
 	asker := c.origin()
 	if asker == nil || asker.Session == session {
 		return nil

@@ -979,6 +979,9 @@ func (a *API) openSession(w http.ResponseWriter, r *http.Request, body SessionRe
 	// asker is recorded on the session so only the token that opened a session
 	// may start its turn (askChecks), now that asks share one workspace.
 	c := callerOf(r)
+	if c.step != nil {
+		body.Report = ReportNone // what a step starts reports to its run
+	}
 	// A session made from a folder names no workspace: the agent's mode
 	// picks it (agentWorkspace), once the request is known to be new.
 	fromFolder := body.Folder != "" || body.FolderRef != ""

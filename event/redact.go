@@ -173,16 +173,18 @@ func refusedRedacted(files []RefusedFile) []RefusedFile {
 // AgentBus handled (redact.Known), wherever an event is written or sent:
 // every string, but the values of AgentBus's own fields (OwnKeys), so a value
 // remembered by mistake can never change a kind or an id; and keys only in a
-// program's data and a tool's input, where any JSON goes. event/redact_test.go
+// program's data, a tool's input and an automation's values, where any JSON goes. event/redact_test.go
 // places every text field, so a new field must be placed.
-var RecordJSON = &redact.JSONRule{Own: OwnKeys, Free: map[string]bool{"data": true, "tool_input": true}}
+var RecordJSON = &redact.JSONRule{Own: OwnKeys, Free: map[string]bool{"data": true, "tool_input": true,
+	// An automation's file, and the values that go through a run of it.
+	"package_file": true, "inputs": true, "with": true, "step_fields": true, "outputs": true}}
 
 // OwnKeys are the JSON names of the fields whose values AgentBus makes
 // itself: ids, references, hashes, checkpoints and its own fixed words.
 var OwnKeys = map[string]bool{
 	"access": true, "account": true, "action": true, "agent_home": true, "agent_id": true, "applied_to": true, "applied_turn": true,
 	"approval": true, "archive_why": true, "archived_with": true, "change": true, "changed": true, "changeset": true, "checkpoint": true,
-	"command_limit": true, "continuity": true, "diffs_why": true, "dropped_turns": true, "edited": true, "engine": true, "event": true,
+	"command_limit": true, "continuity": true, "diffs_why": true, "digest": true, "dropped_turns": true, "edited": true, "engine": true, "event": true,
 	"exchange": true, "folded_turns": true, "folder_ref": true, "from": true, "head_turn": true,
 	"agent_key_id": true, "hold": true, "id": true, "job_session": true, "job_workspace": true, "kept": true, "key_id": true, "kind": true, "level": true,
 	"machine": true, "made_in": true, "marked_by": true, "markers": true, "message": true, "model_source": true, "merged_checkpoint": true, "missing": true, "mode": true, "new_mode": true, "old_mode": true,

@@ -55,6 +55,9 @@ const (
 	atJob
 	// atWorkspace: {id} is a workspace.
 	atWorkspace
+	// atRun: {id} is a run of an automation. It is of no session: the door
+	// asks about its automation.
+	atRun
 )
 
 // callerKey carries a request's caller from the door to its handler.
@@ -65,6 +68,8 @@ type callerKey struct{}
 type caller struct {
 	run.Grant
 	limits limits
+	// step, for the caller of a step of an automation's run (reactor.go).
+	step *stepOf
 }
 
 // callerOf is r's caller. A request the door did not pass holds no grant: it
@@ -88,8 +93,11 @@ func (c *caller) actor() *queue.By {
 }
 
 // origin is the origin of what c makes (a session, a workspace): the agent's
-// turn that made it, or none for the owner's own.
+// turn that made it, the step of a run that did, or none for the owner's own.
 func (c *caller) origin() *event.Origin {
+	if s := c.step; s != nil {
+		return event.StepOrigin(s.Automation, s.Run, s.StepAsk.Step.Step, c.Session, c.Turn)
+	}
 	if c.Turn == "" {
 		return nil
 	}
@@ -389,7 +397,10 @@ func (a *API) callerFor(g run.Grant) *caller {
 // edits may land there (worksIn). The request it returns carries the caller,
 // for the handler.
 func (a *API) allow(w http.ResponseWriter, r *http.Request, rt *route, id string, g run.Grant) (*http.Request, bool) {
-	c := a.callerFor(g)
+	c, step := r.Context().Value(stepKey{}).(*caller)
+	if !step {
+		c = a.callerFor(g)
+	}
 	// The session query's shape is checked for every grant: the resource
 	// is read from it.
 	if rt.at == atSessionQuery {
@@ -480,6 +491,18 @@ func (a *API) askOf(w http.ResponseWriter, r *http.Request, rt *route, id string
 		}
 		return in(string(j.Spec.Session))
 	case atWorkspace:
+		return ask, true
+	case atRun:
+		name, found, err := a.automationOfRun(id)
+		if err != nil {
+			a.internal(w)
+			return ask, false
+		}
+		// One that is not there is asked as every automation's, and its handler
+		// answers 404.
+		if ask.On = policy.Every(policy.Automation); found {
+			ask.On = policy.Named(policy.Automation, name)
+		}
 		return ask, true
 	case atSessionQuery:
 		if q := r.URL.Query(); q.Has("session") {

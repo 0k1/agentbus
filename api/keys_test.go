@@ -1693,6 +1693,22 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 	spareKey := makeKeyAs(t, e, token, "spare-target")
 	patchKey := makeKeyAs(t, e, token, "patch-target")
 
+	// Automations to run, to remove, and with a run to stop.
+	auto := func(name string) string {
+		b, _ := json.Marshal(NewAutomation{File: strings.Replace(gapScan, "package: gap_scan", "package: "+name, 1)})
+		return string(b)
+	}
+	for _, name := range []string{"seeded_run", "seeded_del"} {
+		if code, raw := with(t, e, token, "POST", "/api/v0/automations", auto(name)); code != http.StatusCreated {
+			t.Fatalf("seed an automation: %d %s", code, raw)
+		}
+	}
+	_, seededRun := with(t, e, token, "POST", "/api/v0/automations/seeded_run/runs", `{}`)
+	var toStop StartedRun
+	if json.Unmarshal([]byte(seededRun), &toStop) != nil || toStop.Run == "" {
+		t.Fatalf("seed a run: %s", seededRun)
+	}
+
 	type routeCase struct {
 		path       string
 		body       string
@@ -1720,6 +1736,10 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		"PUT /api/v0/agents/{id}":                         {path: "/api/v0/agents/" + string(agEdit.ID), body: `{"name":"Edited Agent","harness":"claude","access":"subscription","mode":"copy"}`},
 		"DELETE /api/v0/agents/{id}":                      {path: "/api/v0/agents/" + string(agDel.ID)},
 		"POST /api/v0/tools":                              {path: "/api/v0/tools", body: `{"name":"all_routes_tool","description":"list turns","inputs":{"type":"object","properties":{}},"where":"control","run":{"kind":"api","method":"GET","path":"/api/v0/turns"}}`},
+		"POST /api/v0/automations":                        {path: "/api/v0/automations", body: auto("created_live")},
+		"DELETE /api/v0/automations/{id}":                 {path: "/api/v0/automations/seeded_del"},
+		"POST /api/v0/automations/{id}/runs":              {path: "/api/v0/automations/seeded_run/runs", body: `{}`},
+		"POST /api/v0/automations/runs/{id}/stop":         {path: "/api/v0/automations/runs/" + toStop.Run + "/stop"},
 		"DELETE /api/v0/tools/{id}":                       {path: "/api/v0/tools/seed_del_tool"},
 		"POST /api/v0/integrations":                       {path: "/api/v0/integrations", body: `{"from":{"package":"added"}}`},
 		"DELETE /api/v0/integrations/{id}":                {path: "/api/v0/integrations/seeddel"},

@@ -1,8 +1,10 @@
 package toolreg
 
-// A package's one call (packages, kind tool): an api run whose path and body
-// hold references to the tool's inputs, {inputs.<name>}. Here is the one
-// reading of a reference, for the package check and for the call.
+// References in a package's file: {inputs.<name>} in a tool's one call
+// (packages, kind tool), and in an automation's steps also
+// {steps.<id>.<field>}, what an earlier step ended with. Here is the one
+// reading of a reference, for the package check, for a tool's call and for a
+// step's.
 
 import (
 	"encoding/json"
@@ -10,39 +12,67 @@ import (
 	"strings"
 )
 
-// inputRef is a reference to an input, in a package's call.
-var inputRef = regexp.MustCompile(`\{inputs\.([a-z][a-z0-9_]{0,63})\}`)
+// FileRef is one reference: an input by its Name, or, with Step, the field Name of
+// what that step ended with.
+type FileRef struct{ Step, Name string }
 
-// InputRefs are the inputs s names, in order, and whether s is one reference
+// refShape is a reference in a package's file.
+var refShape = regexp.MustCompile(`\{(?:inputs|steps\.([a-z][a-z0-9_]{0,63}))\.([a-z][a-z0-9_]{0,63})\}`)
+
+func refOf(match string) FileRef {
+	m := refShape.FindStringSubmatch(match)
+	return FileRef{Step: m[1], Name: m[2]}
+}
+
+// FileRefs are the references s holds, in order, and whether s is one reference
 // and nothing else. ok is false when s holds the start of a reference that is
 // none, such as {inputs.Name}, {steps.x} or $inputs.x: sent as text, it would
 // be a mistake nobody sees.
-func InputRefs(s string) (names []string, alone, ok bool) {
-	for _, m := range inputRef.FindAllStringSubmatch(s, -1) {
-		names = append(names, m[1])
-		alone = m[0] == s
+func FileRefs(s string) (refs []FileRef, alone, ok bool) {
+	for _, m := range refShape.FindAllString(s, -1) {
+		refs = append(refs, refOf(m))
+		alone = m == s
 	}
-	rest := inputRef.ReplaceAllString(s, "")
+	rest := refShape.ReplaceAllString(s, "")
 	for _, start := range []string{"{inputs", "{steps", "$inputs"} {
 		if strings.Contains(rest, start) {
 			return nil, false, false
 		}
 	}
-	return names, alone, true
+	return refs, alone, true
 }
 
-// FillInputs is v, a value of a package's call, with its references filled
-// from args in one pass, so a value that holds a reference is never read as
-// one. A reference that stands alone takes its input's value, whatever its
-// type; has is false when that input is absent, and an object or a list then
-// leaves it out. Inside a text an input is written as text, an absent one as
-// nothing.
-func FillInputs(v any, args map[string]any) (filled any, has bool) {
+// InputRefs is FileRefs for a tool's call, which has inputs and no steps: the
+// inputs s names. A reference to a step is none there.
+func InputRefs(s string) (names []string, alone, ok bool) {
+	refs, alone, ok := FileRefs(s)
+	for _, r := range refs {
+		if r.Step != "" {
+			return nil, false, false
+		}
+		names = append(names, r.Name)
+	}
+	return names, alone, ok
+}
+
+// Get is the value of a reference, and whether it has one. field is the name
+// of the object's field the reference stands in, the nearest one, and alone
+// says it is the field's whole value.
+type Get func(field string, r FileRef, alone bool) (v any, has bool)
+
+// Fill is v, a value of a package's file, with its references filled by get in
+// one pass, so a value that holds a reference is never read as one. A
+// reference that stands alone takes its value, whatever its type; has is false
+// when it has none, and an object or a list then leaves it out. Inside a text
+// a value is written as text, an absent one as nothing.
+func Fill(v any, get Get) (filled any, has bool) { return fill("", v, get) }
+
+func fill(field string, v any, get Get) (any, bool) {
 	switch v := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(v))
 		for k, e := range v {
-			if f, has := FillInputs(e, args); has {
+			if f, has := fill(k, e, get); has {
 				out[k] = f
 			}
 		}
@@ -50,21 +80,32 @@ func FillInputs(v any, args map[string]any) (filled any, has bool) {
 	case []any:
 		out := make([]any, 0, len(v))
 		for _, e := range v {
-			if f, has := FillInputs(e, args); has {
+			if f, has := fill(field, e, get); has {
 				out = append(out, f)
 			}
 		}
 		return out, true
 	case string:
-		if names, alone, _ := InputRefs(v); alone {
-			val, has := args[names[0]]
-			return val, has
+		if refs, alone, _ := FileRefs(v); alone {
+			return get(field, refs[0], true)
 		}
-		return inputRef.ReplaceAllStringFunc(v, func(m string) string {
-			return InputText(args[inputRef.FindStringSubmatch(m)[1]])
+		return refShape.ReplaceAllStringFunc(v, func(m string) string {
+			val, has := get(field, refOf(m), false)
+			if !has {
+				return ""
+			}
+			return InputText(val)
 		}), true
 	}
 	return v, true
+}
+
+// FillInputs is Fill with a tool's inputs, args.
+func FillInputs(v any, args map[string]any) (filled any, has bool) {
+	return Fill(v, func(_ string, r FileRef, _ bool) (any, bool) {
+		val, has := args[r.Name]
+		return val, has && r.Step == ""
+	})
 }
 
 // InputText is an input's value as text: a string as it is, nothing for an

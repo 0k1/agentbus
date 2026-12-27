@@ -150,6 +150,14 @@ var eventGuards = map[event.Kind]eventGuard{
 	event.OnRegistered: byOn,
 	event.OnRemoved:    byOn,
 	event.OnSkipped:    byOn,
+	// A run's events hold its steps' results, as GET of the run does: whoever
+	// may read the run reads them.
+	event.AutomationAdded:       byAutomation("getAutomation"),
+	event.AutomationRemoved:     byAutomation("getAutomation"),
+	event.AutomationRunStarted:  byAutomation("getRun"),
+	event.AutomationStepStarted: byAutomation("getRun"),
+	event.AutomationStepEnded:   byAutomation("getRun"),
+	event.AutomationRunEnded:    byAutomation("getRun"),
 	event.CommandEnded: func(r *eventReader, e *event.Event) bool {
 		return e.Origin != nil && e.Origin.Session != "" && r.c.keepsIn("getCommand", e.Origin.Session)
 	},
@@ -258,6 +266,12 @@ func byOn(r *eventReader, e *event.Event) bool {
 	return e.On != nil && r.c.keepsIn("listOns", e.JobSession) && (e.On.Watches == "" || r.c.keepsIn("listOns", e.On.Watches))
 }
 
+func byAutomation(action string) eventGuard {
+	return func(r *eventReader, e *event.Event) bool {
+		return e.Automation != nil && r.may(action, policy.Named(policy.Automation, e.Automation.Name))
+	}
+}
+
 func byWorkspace(action string) eventGuard {
 	return func(r *eventReader, e *event.Event) bool {
 		return e.Workspace != "" && r.workspace(action, e.Workspace)
@@ -338,6 +352,8 @@ func (r *eventReader) object(on string) bool {
 		return r.session(name)
 	case policy.Agent:
 		return r.may("getAgent", on)
+	case policy.Automation:
+		return r.may("getAutomation", on)
 	case policy.Integration:
 		return r.may("getIntegration", "") // as its route asks
 	case policy.KeyType:

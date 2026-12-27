@@ -383,8 +383,12 @@ func turnFingerprint(b TurnRequest) string {
 // keys sends it (TestTurnRetryThroughAnotherKeyFindsTheTurn: from 0.6.17 a
 // retry through another of the person's keys finds its turn, since a 409
 // there ran turns twice). The queue keeps the key as sent and indexes it in
-// its scope (queue.Asked), so every reader is shown the key as sent.
+// its scope (queue.Asked), so every reader is shown the key as sent. A step of a
+// run has the run's scope, which no other caller reaches.
 func turnScope(c *caller) string {
+	if c != nil && c.step != nil {
+		return queue.StepScope(c.step.Run)
+	}
 	if c == nil || c.Turn == "" {
 		return ""
 	}

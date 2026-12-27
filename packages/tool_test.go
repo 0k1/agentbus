@@ -38,7 +38,7 @@ func TestToolPackageRefusals(t *testing.T) {
 		{"two calls", "call:\n  method: POST\n  path: /api/v0/turns/{inputs.turn}/stop\n  body:\n    minutes: \"{inputs.minutes}\"\n    nested: {list: [\"a {inputs.note}\"]}\n",
 			"call:\n  - {method: GET, path: /api/v0/turns}\n  - {method: GET, path: /api/v0/agents}\n", "call", "make a second call a tool of its own"},
 		{"call given twice", "version: 1", "version: 1\ncall: {method: GET, path: /api/v0/turns}", "call", "keep one"},
-		{"steps", "version: 1", "version: 1\nsteps: []", "steps", "is not a field"},
+		{"steps", "version: 1", "version: 1\nsteps: []", "steps", "only an automation has it"},
 		{"spec", "version: 1", "version: 1\nspec: {}", "spec", "call in its place"},
 		{"a field of no call", "  method: POST", "  method: POST\n  query: {a: b}", "call.query", "method, path and optionally body"},
 		{"a method", "method: POST", "method: FETCH", "call.method", "one of GET"},

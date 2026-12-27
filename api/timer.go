@@ -267,11 +267,7 @@ func (a *API) timerKey(c *caller, name string) (id, msg string, err error) {
 	if a.cfg.Keys == nil {
 		return "", timerBadKey, nil
 	}
-	// The key c acts with: a turn's is its agent's, the last of its chain.
-	own := c.Acts
-	if c.Turn != "" && len(c.Chain) > 0 {
-		own = c.Chain[len(c.Chain)-1].Key
-	}
+	own := ownKey(c)
 	all, err := a.cfg.Keys.Keys(queue.DefaultTeam)
 	if err != nil {
 		return "", "", err

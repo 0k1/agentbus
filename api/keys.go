@@ -457,6 +457,12 @@ func (a *API) existsFor(c *caller) policy.Exists {
 			}
 			_, kept := a.cfg.Integrations.Get(name)
 			return kept, true
+		case policy.Automation:
+			if a.cfg.Store == nil || !reads("getAutomation", ask) {
+				return false, false
+			}
+			_, found, err := a.liveAutomation(name)
+			return found, err == nil
 		case policy.KeyType:
 			if a.cfg.Keys == nil || !reads("getKey", ask) {
 				return false, false
@@ -728,6 +734,9 @@ func (a *API) revokeKey(w http.ResponseWriter, r *http.Request, id string) {
 // (queue/live.go).
 func callerRef(r *http.Request) string {
 	c := callerOf(r)
+	if c.step != nil {
+		return c.step.key // the turn that started the run may have ended
+	}
 	if c.Turn != "" {
 		return c.Turn
 	}

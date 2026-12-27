@@ -1,0 +1,593 @@
+package api
+
+// Automations: POST, GET and DELETE /api/v0/automations. An automation is a
+// package of kind automation, a file of steps, each one call of one tool. The
+// record keeps it, whole, as automation.added, and its removal as
+// automation.removed: there is no table beside it. What runs one is the
+// reactor (reactor.go); what a run is, is read in automationrun.go.
+//
+// Here is also what packages cannot know of the file: whether each step's tool
+// is there, which inputs it takes and which route it calls.
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"maps"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/packages"
+	"github.com/staysup/agentbus/policy"
+	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/toolreg"
+)
+
+// NewAutomation is the body of POST /api/v0/automations.
+type NewAutomation struct {
+	File   string       `json:"file,omitempty" doc:"The automation's file, as text: a package of kind automation, in YAML or JSON, at most 64 KiB. This or from."`
+	From   *PackageFrom `json:"from,omitempty" doc:"An automation package control serves (GET /api/v0/packages?kind=automation), in place of file."`
+	DryRun bool         `json:"dry_run,omitempty" doc:"True: check the file and answer its plan. Nothing is stored."`
+}
+
+// AutomationPlan is the answer to a dry run.
+type AutomationPlan struct {
+	Valid        bool       `json:"valid" doc:"The file passes the check: the same call without dry_run adds it."`
+	Field        string     `json:"field,omitempty" doc:"When not valid: the field the refusal is about, such as steps[1].with.agent."`
+	Error        string     `json:"error,omitempty" doc:"When not valid: why, and how to fix it."`
+	Name         string     `json:"name,omitempty" doc:"The name it is added under."`
+	Steps        []string   `json:"steps,omitempty" doc:"Each step in words, in order."`
+	Agents       []PlanNeed `json:"agents,omitempty" doc:"The agents it needs. One that is not there stops no add: the step that asks it fails."`
+	Integrations []PlanNeed `json:"integrations,omitempty" doc:"The integrations it needs."`
+	Key          string     `json:"key,omitempty" doc:"With which key its steps act."`
+}
+
+// PlanNeed is one thing an automation needs.
+type PlanNeed struct {
+	Name string `json:"name"`
+	Met  bool   `json:"met" doc:"It is there now."`
+}
+
+// AutomationFacts is one automation as the list sends it.
+type AutomationFacts struct {
+	Name    string    `json:"name" doc:"Its name, unique."`
+	Version int       `json:"version" doc:"Its file's version."`
+	Title   string    `json:"title"`
+	Summary string    `json:"summary" doc:"The first line of its description."`
+	Added   time.Time `json:"added"`
+}
+
+// AutomationList is the answer to GET /api/v0/automations.
+type AutomationList struct {
+	Automations []AutomationFacts `json:"automations"`
+}
+
+// AutomationView is one automation, whole.
+type AutomationView struct {
+	ID     string           `json:"id" doc:"Its id (am_ and 16 hex digits). One removed and added again has another."`
+	Digest string           `json:"digest" doc:"The SHA-256 of package, in hex: each run names the file it runs by it."`
+	Added  time.Time        `json:"added"`
+	File   packages.Package `json:"package" doc:"Its file, as control reads it."`
+}
+
+const (
+	badAutomation   = "the body must be one JSON object with file, the automation's file as text, or from, a package's name, and optionally dry_run"
+	noAutomation    = "no such automation; GET /api/v0/automations lists them"
+	automationTaken = "an automation of that name is there already; remove it first (DELETE /api/v0/automations/{name}), or give this one another package name"
+	callerKeyWords  = "Its steps act with the key of whoever starts the run: the API key, or the key of the agent whose turn does."
+)
+
+// automation is one automation as the record holds it.
+type automation struct {
+	event.Automation
+	added time.Time
+	file  packages.Package
+}
+
+func automationIn(e event.Event) (automation, error) {
+	m := automation{Automation: *e.Automation, added: e.Time}
+	return m, json.Unmarshal(m.File, &m.file)
+}
+
+// liveAutomations are the automations added and not removed, by name.
+func (a *API) liveAutomations() ([]automation, error) {
+	const all = 1 << 30
+	added, err := a.cfg.Store.WholeEvents(event.AutomationAdded, 0, all)
+	if err != nil || len(added) == 0 {
+		return nil, err
+	}
+	removed, err := a.cfg.Store.WholeEvents(event.AutomationRemoved, 0, all)
+	if err != nil {
+		return nil, err
+	}
+	gone := map[string]bool{}
+	for _, e := range removed {
+		gone[e.Automation.ID] = true
+	}
+	var out []automation
+	for _, e := range added {
+		if gone[e.Automation.ID] {
+			continue
+		}
+		m, err := automationIn(e)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	slices.SortFunc(out, func(x, y automation) int { return strings.Compare(x.Name, y.Name) })
+	return out, nil
+}
+
+func (a *API) liveAutomation(name string) (automation, bool, error) {
+	all, err := a.liveAutomations()
+	if err != nil {
+		return automation{}, false, err
+	}
+	i := slices.IndexFunc(all, func(m automation) bool { return m.Name == name })
+	if i < 0 {
+		return automation{}, false, nil
+	}
+	return all[i], true, nil
+}
+
+// POST /api/v0/automations. The door asks checkAutomation, what a dry run
+// needs; an add is decided here.
+func (a *API) addAutomation(w http.ResponseWriter, r *http.Request) {
+	if a.cfg.Queue == nil {
+		writeError(w, http.StatusNotFound, noTurns)
+		return
+	}
+	var body NewAutomation
+	if !decodeObject(r, &body) || (body.File == "") == (body.From == nil) {
+		writeError(w, http.StatusBadRequest, badAutomation)
+		return
+	}
+	c := callerOf(r)
+	if !body.DryRun && !c.decide(a, w, "addAutomation", policy.Every(policy.Automation)) {
+		return
+	}
+	p, bad := a.automationAsked(body)
+	if body.DryRun {
+		writeJSON(w, http.StatusOK, a.automationPlan(p, bad))
+		return
+	}
+	if bad != nil {
+		writeError(w, http.StatusBadRequest, bad.Error())
+		return
+	}
+	if !c.decide(a, w, "addAutomation", policy.Named(policy.Automation, p.Package)) {
+		return
+	}
+	file, err := json.Marshal(p)
+	if err != nil {
+		a.internal(w)
+		return
+	}
+	sum := sha256.Sum256(file)
+	id := queue.NewID("am_")
+	e := event.Event{ID: automationAddedID(id), Kind: event.AutomationAdded, Time: a.cfg.Now().UTC(), By: jobs.EventBy(c.actor()),
+		Automation: &event.Automation{ID: id, Name: p.Package, Version: p.Version, Digest: hex.EncodeToString(sum[:]), File: file}}
+	taken := false
+	// The queue's one writer is the lock: two adds of one name, an add and a
+	// removal, or a removal and a run's start are never side by side.
+	err = a.withLive(r, func() error {
+		_, there, err := a.liveAutomation(p.Package)
+		if taken = there; err != nil || there {
+			return err
+		}
+		_, err = a.cfg.Store.AppendOnce(e)
+		return err
+	})
+	switch {
+	case writeRevoked(w, err):
+	case err != nil:
+		a.internal(w)
+	case taken:
+		writeError(w, http.StatusConflict, automationTaken)
+	default:
+		writeJSON(w, http.StatusCreated, AutomationView{ID: id, Digest: e.Automation.Digest, Added: e.Time, File: p})
+	}
+}
+
+// automationAsked is the checked package body names.
+func (a *API) automationAsked(body NewAutomation) (packages.Package, *packages.Refusal) {
+	var p packages.Package
+	if body.From != nil {
+		var ok bool
+		if p, ok = a.cfg.Packages.Get(packages.KindAutomation, body.From.Package); !ok {
+			return p, &packages.Refusal{Field: "from.package", Why: "names no automation package; GET /api/v0/packages?kind=automation lists them"}
+		}
+	} else {
+		var err error
+		if p, err = packages.Parse([]byte(body.File)); err != nil {
+			var bad *packages.Refusal
+			if !errors.As(err, &bad) {
+				bad = &packages.Refusal{Why: "the file cannot be read"}
+			}
+			return p, bad
+		}
+		if p.Kind != packages.KindAutomation {
+			return p, &packages.Refusal{Field: "kind", Why: "must be automation; a package of another kind is added at that kind's own route"}
+		}
+	}
+	return p, checkAutomation(a.routes, a.packageToolNamed, p)
+}
+
+// GET /api/v0/automations
+func (a *API) listAutomations(w http.ResponseWriter, r *http.Request) {
+	all, err := a.liveAutomations()
+	if err != nil {
+		a.internal(w)
+		return
+	}
+	c, q := callerOf(r), strings.ToLower(r.URL.Query().Get("q"))
+	out := AutomationList{Automations: []AutomationFacts{}}
+	for _, m := range all {
+		if !c.keeps("listAutomations", policy.Named(policy.Automation, m.Name)) ||
+			!strings.Contains(strings.ToLower(m.Name+"\n"+m.file.Title+"\n"+m.file.Description), q) {
+			continue
+		}
+		out.Automations = append(out.Automations, AutomationFacts{Name: m.Name, Version: m.Version, Title: m.file.Title, Summary: m.file.FirstLine(), Added: m.added})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// GET /api/v0/automations/{id}, by its name.
+func (a *API) getAutomation(w http.ResponseWriter, _ *http.Request, name string) {
+	m, found, err := a.liveAutomation(name)
+	switch {
+	case err != nil:
+		a.internal(w)
+	case !found:
+		writeError(w, http.StatusNotFound, noAutomation)
+	default:
+		writeJSON(w, http.StatusOK, AutomationView{ID: m.ID, Digest: m.Digest, Added: m.added, File: m.file})
+	}
+}
+
+// DELETE /api/v0/automations/{id}. Its runs that have not ended end stopped in
+// the same hold of the lock, and the reactor stops their turns.
+func (a *API) removeAutomation(w http.ResponseWriter, r *http.Request, name string) {
+	found, by := false, jobs.EventBy(callerOf(r).actor())
+	var ended []string
+	err := a.withLive(r, func() error {
+		m, there, err := a.liveAutomation(name)
+		if found = there; err != nil || !there {
+			return err
+		}
+		open, err := a.openRuns()
+		if err != nil {
+			return err
+		}
+		if _, err := a.cfg.Store.AppendOnce(event.Event{ID: "evt_ax_" + m.ID, Kind: event.AutomationRemoved, Time: a.cfg.Now().UTC(), By: by,
+			Automation: &event.Automation{ID: m.ID, Name: m.Name}}); err != nil {
+			return err
+		}
+		for _, run := range open {
+			if run.Automation.ID != m.ID {
+				continue
+			}
+			if _, err := a.endRun(run.Automation, queue.TurnCanceled, "", "the automation was removed", nil, by); err != nil {
+				return err
+			}
+			ended = append(ended, run.Automation.Run)
+		}
+		return nil
+	})
+	switch {
+	case writeRevoked(w, err):
+	case err != nil:
+		a.internal(w)
+	case !found:
+		writeError(w, http.StatusNotFound, noAutomation)
+	default:
+		for _, run := range ended {
+			_ = a.stopStepTurns(run) // the reactor does it again from the record
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// packageToolNamed is the tool package served as name.
+func (a *API) packageToolNamed(name string) (t toolreg.Tool, there bool) {
+	st, there := a.servedByName(name)
+	return st.def, there
+}
+
+// CheckAutomation is the API's check of an automation package for a caller with
+// no service, agentbus packages check: its steps use the tool packages this
+// build carries.
+func CheckAutomation(p packages.Package, carried *packages.Set) *packages.Refusal {
+	routes := routeIndex()
+	return checkAutomation(routes, func(name string) (toolreg.Tool, bool) {
+		tp, ok := carried.Get(packages.KindTool, name)
+		if !ok {
+			return toolreg.Tool{}, false
+		}
+		t, bad := packageTool(routes, tp)
+		return t, bad == nil
+	}, p)
+}
+
+// stepCall is what a step calls, before its references are filled: a tool
+// package's one call, whose values are the step's inputs, or call_api's, whose
+// path and body are the step's own.
+type stepCall struct {
+	run toolreg.Run
+	rt  *route
+	// schema is a tool's inputs; nil for call_api.
+	schema map[string]any
+	// query is call_api's query string, with its references.
+	query string
+}
+
+// turns says the call starts a turn, so the step ends when that turn does.
+func (c stepCall) turns() bool { return c.rt.op == "startTurn" }
+
+// toolNamed is a tool served by its name.
+type toolNamed func(name string) (toolreg.Tool, bool)
+
+// stepCallOf is the call of s, or why it has none, by the step's own field.
+func stepCallOf(routes map[string]*route, tools toolNamed, s packages.AutomationStep) (stepCall, *packages.Refusal) {
+	refuse := func(field, why string) (stepCall, *packages.Refusal) {
+		return stepCall{}, &packages.Refusal{Field: field, Why: why}
+	}
+	if s.Uses != CallAPITool {
+		t, there := tools(s.Uses)
+		switch {
+		case !there:
+			return refuse("uses", "names no tool here; GET /api/v0/tools lists them, and POST /api/v0/tools adds a tool package")
+		case t.Run.Kind == toolreg.RunIntegration:
+			return refuse("uses", s.Uses+" is an integration's tool, and one as a step is not in this release; ask an agent that uses it (ask_agent)")
+		case t.From == nil:
+			return refuse("uses", s.Uses+" is no tool package, one call with its inputs; use one, such as ask_agent, or call_api")
+		}
+		rt, bad := packageRoute(routes, t.Run)
+		if bad != nil {
+			return refuse("uses", bad.Why)
+		}
+		if why := onceOnly(rt); why != "" {
+			return refuse("uses", why)
+		}
+		return stepCall{run: t.Run, rt: rt, schema: t.Inputs}, nil
+	}
+	for _, k := range sortedNames(s.With) {
+		if k != "method" && k != "path" && k != "body" {
+			return refuse("with."+k, "is no input of call_api in a step, which takes method, path and body")
+		}
+	}
+	c := stepCall{run: toolreg.Run{Kind: toolreg.RunAPI}}
+	c.run.Method, _ = s.With["method"].(string)
+	if !slices.Contains(callMethods, c.run.Method) {
+		return refuse("with.method", "must be "+strings.Join(callMethods, ", ")+", written out")
+	}
+	path, _ := s.With["path"].(string)
+	c.run.Path, c.query, _ = strings.Cut(path, "?")
+	if !strings.HasPrefix(path, "/api/v0/") || strings.ContainsAny(path, "#% \t\r\n") {
+		return refuse("with.path", "must be a path of this API, starting /api/v0/, with no #, % or space")
+	}
+	for _, part := range strings.Split(c.run.Path, "/") {
+		if _, alone, _ := toolreg.FileRefs(part); strings.ContainsAny(part, "{}") && !alone {
+			return refuse("with.path", "a reference fills one whole part of the path, and no other brace may stand in it")
+		}
+	}
+	if v, there := s.With["body"]; there {
+		var ok bool
+		if c.run.Fields, ok = v.(map[string]any); !ok {
+			return refuse("with.body", "must be an object of the fields the route takes")
+		}
+		if c.run.Method == http.MethodGet || c.run.Method == http.MethodDelete {
+			return refuse("with.body", "a GET or a DELETE takes none; leave it out")
+		}
+		c.run.Body = true
+	}
+	rt, bad := packageRoute(routes, c.run)
+	if bad != nil {
+		return refuse(strings.Replace(bad.Field, "call.", "with.", 1), bad.Why)
+	}
+	if why := onceOnly(rt); why != "" {
+		return refuse("with.path", why)
+	}
+	c.rt = rt
+	return c, nil
+}
+
+// onceOnly is why a step may not call rt: it makes something new and takes no
+// idempotency_key, so a call sent again after control stopped would make it
+// twice. A stop makes nothing.
+func onceOnly(rt *route) string {
+	named := rt.method + " " + rt.path
+	switch {
+	case rt.op == "runAutomation":
+		return runInStep
+	case rt.method == http.MethodPost && !structFields(rt.body)["idempotency_key"] && !strings.HasSuffix(rt.path, "/stop"):
+		return named + " makes something new and takes no idempotency_key, so a step cannot call it safely twice; use a route that takes one, or ask an agent to do it"
+	}
+	return ""
+}
+
+// checkAutomation checks the steps of p against the tools and the routes. It is
+// nil for a package of another kind.
+func checkAutomation(routes map[string]*route, tools toolNamed, p packages.Package) *packages.Refusal {
+	if p.Kind != packages.KindAutomation {
+		return nil
+	}
+	turns := map[string]bool{} // each step checked, and whether it starts a turn
+	for i, s := range p.Steps {
+		at := "steps[" + strconv.Itoa(i) + "]."
+		in := func(bad *packages.Refusal) *packages.Refusal {
+			return &packages.Refusal{Field: at + bad.Field, Why: bad.Why}
+		}
+		// As JSON holds it, which is what the schema check reads.
+		with := map[string]any{}
+		if b, err := json.Marshal(s.With); err != nil || json.Unmarshal(b, &with) != nil {
+			return in(&packages.Refusal{Field: "with", Why: "cannot be read"})
+		}
+		s.With = with
+		c, bad := stepCallOf(routes, tools, s)
+		if bad == nil && c.schema != nil {
+			bad = checkWith(p, s, c.schema)
+		}
+		if bad == nil {
+			bad = checkStepAgent(p, s, c)
+		}
+		if bad != nil {
+			return in(bad)
+		}
+		if bad := checkTurnRefs(s.With, at+"with", turns); bad != nil {
+			return bad
+		}
+		turns[s.ID] = c.turns()
+	}
+	return checkTurnRefs(p.Outputs, "outputs", turns)
+}
+
+// checkWith checks the inputs s gives its tool against the tool's schema. A
+// value a reference fills is checked by its input's type here, and again when
+// the step starts.
+func checkWith(p packages.Package, s packages.AutomationStep, schema map[string]any) *packages.Refusal {
+	props, _ := schema["properties"].(map[string]any)
+	for _, name := range sortedNames(s.With) {
+		bad := func(why string) *packages.Refusal {
+			return &packages.Refusal{Field: "with." + name, Why: why}
+		}
+		prop, takes := props[name].(map[string]any)
+		if !takes {
+			return bad("is no input of " + s.Uses + ", which takes " + strings.Join(sortedNames(props), ", "))
+		}
+		want, _ := prop["type"].(string)
+		if text, ok := s.With[name].(string); ok {
+			refs, alone, _ := toolreg.FileRefs(text)
+			if alone && refs[0].Step == "" {
+				got := p.Inputs.Properties[refs[0].Name].Type
+				if want != "" && got != want && (got != "integer" || want != "number") {
+					return bad("is a " + want + ", and input " + refs[0].Name + " is a " + got + "; give the input that type")
+				}
+			}
+			if alone {
+				continue
+			}
+			if len(refs) > 0 && want != "" && want != "string" {
+				return bad("is a " + want + ", and a reference inside a text makes a text; let it stand alone")
+			}
+			if len(refs) > 0 {
+				continue
+			}
+		}
+		if _, why := inputValues(map[string]any{"properties": map[string]any{name: prop}}, map[string]any{name: s.With[name]}); why != "" {
+			return bad(why)
+		}
+	}
+	for _, name := range schemaRequired(schema) {
+		if prop, _ := props[name].(map[string]any); s.With[name] == nil && prop["default"] == nil {
+			return &packages.Refusal{Field: "with." + name, Why: "is required by " + s.Uses}
+		}
+	}
+	return nil
+}
+
+// checkStepAgent holds an agent the step names to needs.agents. One an input
+// names is the caller's to choose.
+func checkStepAgent(p packages.Package, s packages.AutomationStep, c stepCall) *packages.Refusal {
+	name, _ := c.run.Fields["agent"].(string)
+	field := "with.body.agent"
+	if c.schema != nil {
+		field = "uses"
+		if refs, alone, _ := toolreg.FileRefs(name); alone {
+			field = "with." + refs[0].Name
+			name, _ = s.With[refs[0].Name].(string)
+		}
+	}
+	if refs, _, _ := toolreg.FileRefs(name); name == "" || len(refs) > 0 {
+		return nil
+	}
+	if p.Needs != nil && slices.ContainsFunc(p.Needs.Agents, func(n string) bool { return strings.EqualFold(n, name) }) {
+		return nil
+	}
+	return &packages.Refusal{Field: field, Why: "asks agent " + strconv.Quote(name) + ", which is not in needs.agents; add it there"}
+}
+
+// stepFields are what a step that started a turn has.
+var stepFields = []string{"result", "turn", "session"}
+
+// checkTurnRefs refuses a reference in v to a field a step that starts a turn
+// never has: a mistake in its name would otherwise show only in a run.
+func checkTurnRefs(v any, field string, turns map[string]bool) (bad *packages.Refusal) {
+	eachRef(v, field, func(field string, r toolreg.FileRef) {
+		if bad == nil && r.Step != "" && turns[r.Step] && !slices.Contains(stepFields, r.Name) {
+			bad = &packages.Refusal{Field: field, Why: "step " + r.Step + " starts a turn, which has " + strings.Join(stepFields, ", ") + ", and no " + r.Name}
+		}
+	})
+	return bad
+}
+
+// eachRef calls do with each reference in v, and the field it stands in.
+func eachRef(v any, field string, do func(field string, r toolreg.FileRef)) {
+	switch v := v.(type) {
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			eachRef(v[k], field+"."+k, do)
+		}
+	case []any:
+		for i, e := range v {
+			eachRef(e, field+"["+strconv.Itoa(i)+"]", do)
+		}
+	case string:
+		refs, _, _ := toolreg.FileRefs(v)
+		for _, r := range refs {
+			do(field, r)
+		}
+	}
+}
+
+// automationPlan is p, or why it is refused, in words.
+func (a *API) automationPlan(p packages.Package, bad *packages.Refusal) AutomationPlan {
+	if bad != nil {
+		return AutomationPlan{Field: bad.Field, Error: bad.Error()}
+	}
+	out := AutomationPlan{Valid: true, Name: p.Package, Key: callerKeyWords}
+	for i, s := range p.Steps {
+		c, _ := stepCallOf(a.routes, a.packageToolNamed, s)
+		var with []string
+		for _, k := range sortedNames(s.With) {
+			with = append(with, k+" "+strconv.Quote(cutRunes(toolreg.InputText(s.With[k]), 80)))
+		}
+		ends := "It ends with the call's answer."
+		if c.turns() {
+			ends = "It ends when the turn it starts ends."
+		}
+		after := "First"
+		if i > 0 {
+			after = "Once " + p.Steps[i-1].ID + " has ended"
+		}
+		out.Steps = append(out.Steps, after+", "+s.ID+" calls "+s.Uses+" ("+c.run.Method+" "+c.run.Path+") with "+strings.Join(with, ", ")+". "+ends)
+	}
+	if p.Needs != nil {
+		for _, n := range p.Needs.Agents {
+			id, why := a.namedAgentID(ids.AgentID(n))
+			_, err := a.resolveAgent(id)
+			out.Agents = append(out.Agents, PlanNeed{Name: n, Met: why == "" && err == nil})
+		}
+		for _, n := range p.Needs.Integrations {
+			_, kept := a.cfg.Integrations.Get(n)
+			out.Integrations = append(out.Integrations, PlanNeed{Name: n, Met: kept})
+		}
+	}
+	return out
+}
+
+// cutRunes is the first n characters of s, with … when more were there.
+func cutRunes(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}

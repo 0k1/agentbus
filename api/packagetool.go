@@ -102,7 +102,7 @@ func routeOf(routes map[string]*route, call toolreg.Run) *route {
 		}
 		same, fits := 0, true
 		for i, w := range want {
-			_, input, _ := toolreg.InputRefs(got[i])
+			_, input, _ := toolreg.FileRefs(got[i])
 			param := strings.HasPrefix(w, "{")
 			switch {
 			case w == got[i]:
@@ -118,12 +118,8 @@ func routeOf(routes map[string]*route, call toolreg.Run) *route {
 	return found
 }
 
-// packageTool is the tool package p makes, checked.
-func packageTool(routes map[string]*route, p packages.Package) (toolreg.Tool, *packages.Refusal) {
-	if bad := checkToolPackage(routes, p); bad != nil {
-		return toolreg.Tool{}, bad
-	}
-	in := p.Inputs
+// packageInputs is a package's inputs as a JSON Schema object, as JSON holds it.
+func packageInputs(in *packages.Inputs) (map[string]any, error) {
 	if in == nil {
 		in = &packages.Inputs{Type: "object"}
 	}
@@ -132,13 +128,22 @@ func packageTool(routes map[string]*route, p packages.Package) (toolreg.Tool, *p
 	if err == nil {
 		err = json.Unmarshal(b, &inputs)
 	}
-	if err != nil {
-		return toolreg.Tool{}, &packages.Refusal{Field: "inputs", Why: "cannot be read as a JSON Schema object"}
-	}
 	if inputs["properties"] == nil {
 		inputs["properties"] = map[string]any{}
 	}
 	inputs["additionalProperties"] = false
+	return inputs, err
+}
+
+// packageTool is the tool package p makes, checked.
+func packageTool(routes map[string]*route, p packages.Package) (toolreg.Tool, *packages.Refusal) {
+	if bad := checkToolPackage(routes, p); bad != nil {
+		return toolreg.Tool{}, bad
+	}
+	inputs, err := packageInputs(p.Inputs)
+	if err != nil {
+		return toolreg.Tool{}, &packages.Refusal{Field: "inputs", Why: "cannot be read as a JSON Schema object"}
+	}
 	t := toolreg.Tool{Name: p.Package, Description: strings.TrimSpace(p.Description), Inputs: inputs, Where: toolreg.WhereControl,
 		Run: runOf(p), From: &toolreg.ToolFrom{Package: p.Package, Version: p.Version}}
 	if why := toolreg.Check(&t); why != "" {
@@ -158,19 +163,11 @@ func packageRequest(g *run.Grant, st servedTool, args map[string]any, callID str
 	if why != "" {
 		return "", "", nil, why
 	}
-	// Each input in the path is one part of it. The router reads the path
-	// decoded, so escaping alone does not keep a / or a .. in its part: the
-	// filled path must still be the path of the tool's own route.
-	parts, plain := strings.Split(st.def.Run.Path, "/"), []string{}
-	for i, part := range parts {
-		if names, alone, _ := toolreg.InputRefs(part); alone {
-			part = toolreg.InputText(vals[names[0]])
-			parts[i] = url.PathEscape(part)
-		}
-		plain = append(plain, part)
-	}
-	if _, _, ok := st.rt.match(strings.Join(plain, "/")); !ok {
-		return "", "", nil, "an input that goes in the path must be one id or name, as the API gives it: letters, digits, _ and -"
+	if target, why = callTarget(st.def.Run, st.rt, func(_ string, r toolreg.FileRef, _ bool) (any, bool) {
+		v, has := vals[r.Name]
+		return v, has
+	}); why != "" {
+		return "", "", nil, why
 	}
 	keyed := structFields(st.rt.body)["idempotency_key"]
 	if st.def.Run.Fields != nil || keyed {
@@ -185,7 +182,27 @@ func packageRequest(g *run.Grant, st servedTool, args map[string]any, callID str
 		}
 		body, _ = json.Marshal(fields)
 	}
-	return st.def.Run.Method, strings.Join(parts, "/"), body, ""
+	return st.def.Run.Method, target, body, ""
+}
+
+// callTarget is the path of call, on rt, with its references filled by get.
+// Each is one part of it. The router reads the path decoded, so escaping alone
+// does not keep a / or a .. in its part: the filled path must still be the path
+// of the call's own route.
+func callTarget(call toolreg.Run, rt *route, get toolreg.Get) (target, why string) {
+	parts, plain := strings.Split(call.Path, "/"), []string{}
+	for i, part := range parts {
+		if refs, alone, _ := toolreg.FileRefs(part); alone {
+			v, _ := get("", refs[0], true)
+			part = toolreg.InputText(v)
+			parts[i] = url.PathEscape(part)
+		}
+		plain = append(plain, part)
+	}
+	if _, _, ok := rt.match(strings.Join(plain, "/")); !ok {
+		return "", "an input that goes in the path must be one id or name, as the API gives it: letters, digits, _ and -"
+	}
+	return strings.Join(parts, "/"), ""
 }
 
 // inputValues are the values of a call's inputs: args, checked against the
