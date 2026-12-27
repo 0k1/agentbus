@@ -152,11 +152,12 @@ func makeWork(tx *sql.Tx, id string, below carried, insert string, args ...any) 
 }
 
 // StopRun stops what carries run: its ons fire no more, its jobs that wait end,
+// one a runner has taken and not started never starts its work (Start says so),
 // and its turns and commands at work are told to stop. The run is stopped in the
 // record first, so nothing that carries it is made after this (runsFor). It is
 // safe to repeat.
 //
-// Other work a runner has begun, such as an apply, finishes: cut off in the
+// Other work a runner has started, such as an apply, finishes: cut off in the
 // middle it could leave the person's folder half written.
 func (q *Queue) StopRun(team, run string) error {
 	q.watchMu.Lock()
@@ -190,7 +191,7 @@ const (
 	stopOnsSQL = `UPDATE ons SET off = ?1, off_why = ?2 WHERE id IN (SELECT id FROM carries WHERE run = ?3) AND team = ?4 AND off IS NULL`
 	// openWorkSQL is the open jobs of a run that a stop reaches, oldest first.
 	openWorkSQL = `SELECT j.id FROM carries c CROSS JOIN jobs j ON j.id = c.id WHERE c.run = ? AND j.team = ?
-		AND (j.state = 'queued' OR j.state IN ('taken', 'running') AND j.kind IN ('turn', 'exec')) ORDER BY j.rowid`
+		AND (j.state IN ('queued', 'taken') OR j.state = 'running' AND j.kind IN ('turn', 'exec')) ORDER BY j.rowid`
 )
 
 // column is the one text column query reads.

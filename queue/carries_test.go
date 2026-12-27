@@ -334,27 +334,57 @@ func TestAStopEndsItsOns(t *testing.T) {
 	}
 }
 
-// What a step or a turn below it asks of a folder is the run's too: one that
-// waits ends, and one a runner has begun finishes.
-func TestAStopEndsWaitingFolderWork(t *testing.T) {
+// What a step or a turn below it asks of a folder is the run's too. One that
+// waits ends. One a runner has taken and not started is told to stop as it
+// starts, before any work, and when its lease runs out it ends and is never
+// queued again. One that has started finishes.
+func TestAStopEndsFolderWorkNotStarted(t *testing.T) {
 	x := newRunRig(t)
 	step := x.step("ar_1", "one")
+	r := capsRunner(t, x.q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	folder := func(by *By) Job {
-		j, _, err := x.q.create(DefaultTeam, KindFolder, "", Spec{Machine: "con_00000000000000aa"}, Links{ApplyBy: by}, "", nil)
+		j, _, err := x.q.create(DefaultTeam, KindFolder, "", Spec{Machine: conA}, Links{ApplyBy: by}, "", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return j
 	}
-	waits, begun := folder(&By{Turn: step.Turn}), folder(&By{Runs: []string{"ar_1"}})
-	if _, err := x.q.db.Exec(`UPDATE jobs SET state = 'taken' WHERE id = ?`, begun.ID); err != nil {
-		t.Fatal(err)
+	taken := func(by *By) (Job, Attempt) {
+		j := folder(by)
+		got, a := takeFolder(t, x.q, r)
+		if got.ID != j.ID {
+			t.Fatalf("took %s, want %s", got.ID, j.ID)
+		}
+		return j, a
 	}
+	start := func(a Attempt) bool {
+		_, cancel, err := x.q.Start(r.ID, a.ID, a.Number, lease)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cancel
+	}
+	started, at := taken(&By{Runs: []string{"ar_1"}})
+	if start(at) {
+		t.Fatal("told to stop before the stop")
+	}
+	late, lateAt := taken(&By{Turn: step.Turn})
+	gone, _ := taken(&By{Turn: step.Turn})
+	waits := folder(&By{Turn: step.Turn})
 	if err := x.stop("ar_1"); err != nil {
 		t.Fatal(err)
 	}
 	x.want("the one that waits", waits, Cancelled)
-	if j := get(t, x.q, begun.ID); j.State != Taken || j.CancelRequested {
-		t.Errorf("the one begun is %s, told to stop %v", j.State, j.CancelRequested)
+	if !start(lateAt) {
+		t.Error("the one taken starts its work after the stop")
 	}
+	if j := get(t, x.q, started.ID); j.State != Running || j.CancelRequested {
+		t.Errorf("the one started is %s, told to stop %v", j.State, j.CancelRequested)
+	}
+	x.c.add(lease + time.Second)
+	if _, err := x.q.Sweep(); err != nil {
+		t.Fatal(err)
+	}
+	x.want("the one whose lease ran out", gone, Cancelled)
+	x.want("the one told to stop as it started", late, Cancelled)
 }
