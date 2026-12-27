@@ -1186,6 +1186,8 @@ type Queue struct {
 	// runStopped reads whether an automation's run was stopped
 	// (ReadRunStoppedWith).
 	runStopped RunStopped
+	// runs starts the runs of automations that start by themselves (starts.go).
+	runs RunHooks
 	// made reads whether AgentBus made a session (ReadMadeWith), for a
 	// turn job's Spec.Made.
 	made MadeReader
@@ -2025,7 +2027,7 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 		links.Fired = &Fired{On: f.On, Due: f.Due}
 	}
 	if s := asked.Step; s != nil {
-		links.Step, links.From.Runs = &s.Step, s.Runs
+		links.Step, links.From.Runs, links.From.Via = &s.Step, s.Runs, s.Via
 	}
 	hash, err := requestHashOf(kind, spec, hashLinks(links), deliverTo, sent)
 	if err != nil {

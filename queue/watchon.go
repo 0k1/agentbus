@@ -120,8 +120,14 @@ var ErrOtherReport = errors.New("queue: a live on over the session reports other
 
 // OnFilter is what an on over a session matches: the session whose turns it
 // watches.
+//
+// Agent and Automation are those of an on that starts an automation (starts.go):
+// the name of the agent whose turns it watches, and the automation whose steps'
+// turns. Session is then "" when neither names one.
 type OnFilter struct {
-	Session string `json:"session,omitempty"`
+	Session    string `json:"session,omitempty"`
+	Agent      string `json:"agent,omitempty"`
+	Automation string `json:"automation,omitempty"`
 }
 
 // WatchEvents are the events an on over a session may name. turn.completed
@@ -230,7 +236,7 @@ func (q *Queue) registerWatchOnTx(tx *sql.Tx, team string, w WatchOnRequest) (On
 		}
 		var id, rep string
 		switch err := tx.QueryRow(`SELECT id, COALESCE(report, '') FROM ons WHERE team = ? AND event = ? AND subject = '' AND session = ? AND filter = ? AND off IS NULL
-			AND `+runsOf("ons.id")+` = ? ORDER BY created, id LIMIT 1`, team, event, to, string(fl), below.key()).Scan(&id, &rep); {
+			AND `+runsOf("ons.id")+` = ? ORDER BY created, id LIMIT 1`, team, event, to, string(fl), below.runsKey()).Scan(&id, &rep); {
 		case err == nil && storedReport(rep) != report:
 			return ErrOtherReport
 		case err == nil:
@@ -266,21 +272,27 @@ func (q *Queue) registerWatchOnTx(tx *sql.Tx, team string, w WatchOnRequest) (On
 		if err := markBefore(tx, team, o.ID, filter.Session); err != nil {
 			return err
 		}
-		// The first on over a session starts the team's shared position
-		// (FireWatchOns) here. A later one finds it set: its events before
-		// that position ended before it was made (marked above), and those
-		// after from it reads. When this is the only live on of its event,
-		// the position moves up to from: the tick read nothing while no on
-		// was live (readWatched), and nothing before from is this on's.
-		if _, err := tx.Exec(`INSERT INTO watch_cursors(team, kind, seq) VALUES(?1,?2,?3)
-			ON CONFLICT(team, kind) DO UPDATE SET seq = excluded.seq
-			WHERE watch_cursors.seq < excluded.seq AND NOT EXISTS (SELECT 1 FROM ons WHERE team = ?1 AND event = ?4 AND id != ?5 AND off IS NULL AND subject = '' AND filter IS NOT NULL)`,
-			team, recordKindOf(event), from, event, o.ID); err != nil {
-			return fmt.Errorf("queue: start the record position: %w", err)
-		}
-		return nil
+		return startReading(tx, team, event, o.ID, from)
 	}()
 	return o, err
+}
+
+// startReading has the team's shared position ready for on id of event, made in
+// tx, which reads what comes after from.
+func startReading(tx *sql.Tx, team, event, id string, from int64) error {
+	// The first on over a session starts the team's shared position
+	// (FireWatchOns) here. A later one finds it set: its events before
+	// that position ended before it was made (marked above), and those
+	// after from it reads. When this is the only live on of its event,
+	// the position moves up to from: the tick read nothing while no on
+	// was live (readWatched), and nothing before from is this on's.
+	if _, err := tx.Exec(`INSERT INTO watch_cursors(team, kind, seq) VALUES(?1,?2,?3)
+			ON CONFLICT(team, kind) DO UPDATE SET seq = excluded.seq
+			WHERE watch_cursors.seq < excluded.seq AND NOT EXISTS (SELECT 1 FROM ons WHERE team = ?1 AND event = ?4 AND id != ?5 AND off IS NULL AND subject = '' AND filter IS NOT NULL)`,
+		team, recordKindOf(event), from, event, id); err != nil {
+		return fmt.Errorf("queue: start the record position: %w", err)
+	}
+	return nil
 }
 
 // RefusedReporter records that on did not deliver work's result to session,
@@ -460,9 +472,9 @@ func (q *Queue) readWatched(team, event, kind string, read RecordReader, to func
 }
 
 // handWatched hands record event e, the end of a turn of session, to each
-// live on of event over session that has not read it.
+// live on of event over session, or over any, that has not read it.
 func (q *Queue) handWatched(team, event, session string, e RecordEvent, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf) (n int, full bool, err error) {
-	ons, err := q.watchOns(`subject = '' AND off IS NULL AND filter IS NOT NULL`, `team = ? AND `+watchedSession+` = ? AND event = ?`, team, session, event)
+	ons, err := q.watchOns(`subject = '' AND off IS NULL AND filter IS NOT NULL`, `team = ? AND (`+watchedSession+` = ? OR `+watchedSession+` IS NULL) AND event = ?`, team, session, event)
 	if err != nil || len(ons) == 0 {
 		return 0, false, err
 	}
@@ -495,6 +507,16 @@ func (q *Queue) handWatched(team, event, session string, e RecordEvent, to func(
 		if read, err := q.onRead(o.id, e.Turn); err != nil {
 			return n, false, err
 		} else if read {
+			continue
+		}
+		if o.automation && !dropped {
+			started, wait, err := q.fireEvent(team, o.id, j)
+			if err != nil || wait {
+				return n, wait, err // read again at the next tick
+			}
+			if started {
+				n++
+			}
 			continue
 		}
 		did, why, held := "", "", ""
@@ -546,7 +568,7 @@ const watchedSession = `json_extract(filter, '$.session')`
 // watchOns reads the ons over a session that pass live (which names the
 // conditions of the index it should use) and where, oldest first.
 func (q *Queue) watchOns(live, where string, args ...any) ([]watchOn, error) {
-	rows, err := q.db.Query(`SELECT id, event, session, maker, filter, COALESCE(cursor, 0), COALESCE(report, '') FROM ons
+	rows, err := q.db.Query(`SELECT id, event, session, maker, filter, COALESCE(cursor, 0), COALESCE(report, ''), COALESCE(json_extract(action, '$.automation'), '') != '' FROM ons
 		WHERE `+where+` AND `+live+` ORDER BY created, id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("queue: list ons: %w", err)
@@ -556,7 +578,7 @@ func (q *Queue) watchOns(live, where string, args ...any) ([]watchOn, error) {
 	for rows.Next() {
 		var l watchOn
 		var mk, fl string
-		if err := rows.Scan(&l.id, &l.event, &l.session, &mk, &fl, &l.cursor, &l.report); err != nil {
+		if err := rows.Scan(&l.id, &l.event, &l.session, &mk, &fl, &l.cursor, &l.report, &l.automation); err != nil {
 			return nil, fmt.Errorf("queue: list ons: %w", err)
 		}
 		l.report = storedReport(l.report)
@@ -587,6 +609,7 @@ type watchOn struct {
 	maker                      Maker
 	filter                     OnFilter
 	cursor                     int64
+	automation                 bool // it starts a run (starts.go)
 }
 
 // onOff says whether on id has been removed.

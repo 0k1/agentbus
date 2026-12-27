@@ -75,13 +75,24 @@ func indexed(e event.Event) bool {
 	return e.Automation != nil && (e.Kind == event.AutomationRunStarted || e.Kind == event.AutomationRunEnded || e.Kind == event.AutomationRunDelivered)
 }
 
+// hears says a session hears how the run of ends: the one its file names, or that
+// of the turn that called it. A run another step, a schedule or an event started
+// has no such caller. hearsSQL is the same of an event's data.
+func hears(of *event.Automation) bool {
+	called := of.Trigger != "step" && of.Trigger != "schedule" && of.Trigger != "event"
+	return of.ReportTo != "" || called && of.Turn != ""
+}
+
+const hearsSQL = `(COALESCE(json_extract(data, '$.automation.report_to'), '') != '' OR COALESCE(json_extract(data, '$.automation.turn'), '') != ''
+				AND COALESCE(json_extract(data, '$.automation.trigger'), '') NOT IN ('step', 'schedule', 'event'))`
+
 // indexRun keeps left_runs and runs_below with e, in e's own write.
 func indexRun(x execer, e event.Event) error {
 	run := e.Automation.Run
 	var err error
 	switch e.Kind {
 	case event.AutomationRunStarted:
-		_, err = x.Exec(`INSERT INTO left_runs(seq, run, hears, ended) VALUES(?, ?, ?, 0) ON CONFLICT DO NOTHING`, e.Seq, run, e.Automation.Turn != "" || e.Automation.ReportTo != "")
+		_, err = x.Exec(`INSERT INTO left_runs(seq, run, hears, ended) VALUES(?, ?, ?, 0) ON CONFLICT DO NOTHING`, e.Seq, run, hears(e.Automation))
 		for _, above := range append([]string{e.Automation.ID}, e.Automation.Runs...) {
 			if err == nil && above != "" {
 				_, err = x.Exec(`INSERT INTO runs_below(above, seq) VALUES(?, ?) ON CONFLICT DO NOTHING`, above, e.Seq)
@@ -114,7 +125,7 @@ const indexRunsMark = "2"
 const indexRunsSQL = `DELETE FROM left_runs; DELETE FROM runs_below;
 	INSERT INTO left_runs(seq, run, hears, ended)
 		SELECT seq, run, hears, ended FROM (
-			SELECT MIN(seq) AS seq, json_extract(data, '$.automation.run') AS run, COALESCE(json_extract(data, '$.automation.turn'), json_extract(data, '$.automation.report_to'), '') != '' AS hears,
+			SELECT MIN(seq) AS seq, json_extract(data, '$.automation.run') AS run, ` + hearsSQL + ` AS hears,
 				json_extract(data, '$.automation.run') IN (SELECT json_extract(data, '$.automation.run') FROM events WHERE kind = 'automation.run.ended') AS ended
 			FROM events WHERE kind = 'automation.run.started' GROUP BY 2)
 		WHERE (hears OR NOT ended) AND run NOT IN (SELECT json_extract(data, '$.automation.run') FROM events WHERE kind = 'automation.run.delivered');

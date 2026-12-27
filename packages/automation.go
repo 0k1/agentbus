@@ -4,12 +4,10 @@ package packages
 // inputs. A step starts once all it needs have ended: those its needs names, or
 // with no needs the step written before it. It reads the automation's inputs
 // ({inputs.<name>}) and what a step it needs, directly or through others, ended
-// with ({steps.<id>.<field>}). This checks all the file says of itself; whether
+// with ({steps.<id>.<field>}), and, when an event started the run, that event
+// ({event.<field>}). This checks all the file says of itself; whether
 // a step's tool is there and takes its inputs is the API's to know
 // (api.CheckAutomation).
-//
-// What a later release brings is refused by its name, so a file written for
-// one never runs here as something less than it says.
 
 import (
 	"regexp"
@@ -24,7 +22,40 @@ const MaxSteps = 20
 
 // AutomationStarts is what starts an automation.
 type AutomationStarts struct {
-	Call *StartsByCall `json:"call,omitempty" doc:"Started by POST /api/v0/automations/{name}/runs. Always {}."`
+	Schedule *StartsOnSchedule `json:"schedule,omitempty" doc:"Started each time it is due, by a timer on made as it is added. A due time control was away for is skipped, and so is one that comes while the run it started before has not ended (on.skipped says so)."`
+	Event    *StartsOnEvent    `json:"event,omitempty" doc:"Started by an event on the record, by an on made as it is added. Skipped while the run it started before has not ended, and for work this automation is itself on the way to."`
+	Call     *StartsByCall     `json:"call,omitempty" doc:"Started by POST /api/v0/automations/{name}/runs, and by a step of another automation. Always {}. Without it, neither starts it."`
+}
+
+// ByItself says something other than a call starts it: a schedule or an event.
+func (s *AutomationStarts) ByItself() bool { return s != nil && (s.Schedule != nil || s.Event != nil) }
+
+// StartsOnSchedule is on.schedule: a timer's schedule (POST /api/v0/ons).
+type StartsOnSchedule struct {
+	Every    string `json:"every,omitempty" doc:"An interval, counted from when the automation is added, such as 30m. This or cron."`
+	Cron     string `json:"cron,omitempty" doc:"Five cron fields, read in timezone."`
+	Timezone string `json:"timezone,omitempty" doc:"Required with cron: an IANA timezone, such as Europe/Belgrade."`
+}
+
+// StartsOnEvent is on.event.
+type StartsOnEvent struct {
+	Event  string      `json:"event" doc:"turn.completed: a turn ended, however it ended."`
+	Filter EventFilter `json:"filter" doc:"Which turns: those that match every field given, and at least one is."`
+}
+
+// TurnCompleted is the one event that starts an automation.
+const TurnCompleted = "turn.completed"
+
+// EventFilter is which turns start an automation.
+type EventFilter struct {
+	Agent   string       `json:"agent,omitempty" doc:"Turns of this saved agent, by its name. It may be {inputs.<name>}, filled as the automation is added."`
+	Session string       `json:"session,omitempty" doc:"Turns of this session, by its id. It may be {inputs.<name>}, filled as the automation is added."`
+	Origin  *EventOrigin `json:"origin,omitempty" doc:"Turns started by this."`
+}
+
+// EventOrigin is on.event.filter.origin.
+type EventOrigin struct {
+	Automation string `json:"automation" doc:"Turns that a step of this automation started, by the automation's name."`
 }
 
 // StartsByCall is on.call. It has no field yet.
@@ -37,6 +68,8 @@ type AutomationStep struct {
 	With map[string]any `json:"with,omitempty" doc:"The tool's inputs. For call_api: method, path and body. {inputs.<name>} is an input's value, and {steps.<id>.result} or {steps.<id>.<field>} what a step it needs ended with, directly or through others. Alone, a reference keeps its value's type; inside a text it is written as text."`
 	// Needs is nil for a step that says nothing, and empty for needs: [].
 	Needs []string `json:"needs,omitzero" doc:"The steps that must have ended completed before it starts, by id. Absent: the step written before it. Empty: none, so it starts at once."`
+	// KeepSession: every run goes on in the session the first run's step opened.
+	KeepSession bool `json:"keep_session,omitempty" doc:"On a step that asks an agent and names no session: every run goes on in the session this step opened in the first, so the agent remembers. The step's turn waits while an earlier one works there, and brings the session back when it is archived, as any turn asked there does. The step fails when the session is gone or takes no more turns. The automation removed and added again starts with a new session."`
 }
 
 // NeedsOf are the ids of the steps that step i of p needs directly.
@@ -58,14 +91,6 @@ func (s AutomationStep) ServiceTool() (integration, tool string, ok bool) {
 		return "", "", false
 	}
 	return m[1], m[2], true
-}
-
-// The words of a refusal of something a later release brings.
-const notYet = "is not in this release; take it out"
-
-// laterSteps are a step's.
-var laterSteps = map[string]string{
-	"keep_session": notYet + ": a later step goes on in an earlier one's session with session: \"{steps.<id>.session}\"",
 }
 
 // automationOf fills p's own fields from m, an automation package, and checks
@@ -119,12 +144,15 @@ func reportToOf(p *Package, m map[string]any) *Refusal {
 		if ref.Step != "" {
 			return refuse("report_to", "reads step %s, and it is needed as the run starts; it %s", ref.Step, how)
 		}
+		if ref.Event {
+			return refuse("report_to", "reads the event, and the key of the automation must be allowed the session as it is added; it %s", how)
+		}
 	}
 	return checkRefs(*p, p.ReportTo, "report_to", nil)
 }
 
 func onOf(p *Package, m map[string]any) *Refusal {
-	const how = "is required: what starts it. Write on: {call: {}}, started by POST /api/v0/automations/{name}/runs"
+	const how = "is required: what starts it. Write one or more of call: {}, started by POST /api/v0/automations/{name}/runs, schedule and event"
 	v, there := m["on"]
 	if !there {
 		return refuse("on", how)
@@ -133,20 +161,116 @@ func onOf(p *Package, m map[string]any) *Refusal {
 	if !ok || len(on) == 0 {
 		return refuse("on", how)
 	}
+	p.On = &AutomationStarts{}
 	for _, k := range sortedKeys(on) {
+		var r *Refusal
 		switch k {
 		case "call":
 			if c, ok := on[k].(map[string]any); !ok || len(c) > 0 {
 				return refuse("on.call", "must be {}")
 			}
-			p.On = &AutomationStarts{Call: &StartsByCall{}}
-		case "schedule", "event":
-			return refuse("on."+k, notYet+", and write on: {call: {}}")
+			p.On.Call = &StartsByCall{}
+		case "schedule":
+			p.On.Schedule, r = scheduleOf(on[k])
+		case "event":
+			p.On.Event, r = eventOf(*p, on[k])
 		default:
-			return refuse("on."+k, "is nothing that starts an automation; write on: {call: {}}")
+			return refuse("on."+k, "is nothing that starts an automation; write call, schedule or event")
+		}
+		if r != nil {
+			return r
 		}
 	}
 	return nil
+}
+
+// texts reads v, an object at field whose fields are texts, each into its place;
+// has is false when v is no object.
+func texts(v any, field string, into map[string]*string) (r *Refusal, has bool) {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	for _, k := range sortedKeys(m) {
+		to := into[k]
+		if to == nil {
+			return refuse(field+"."+k, "is not a field here; it takes %s", strings.Join(sortedKeys(into), ", ")), true
+		}
+		if *to, ok = m[k].(string); !ok || strings.TrimSpace(*to) == "" {
+			return refuse(field+"."+k, "must be a text"), true
+		}
+	}
+	return nil, true
+}
+
+// scheduleOf reads on.schedule. Whether its times can be kept is the queue's to
+// say (queue.CheckSchedule).
+func scheduleOf(v any) (*StartsOnSchedule, *Refusal) {
+	const how = "must be {every: 30m}, or {cron: \"0 7 * * *\", timezone: Europe/Belgrade}"
+	s := &StartsOnSchedule{}
+	r, has := texts(v, "on.schedule", map[string]*string{"every": &s.Every, "cron": &s.Cron, "timezone": &s.Timezone})
+	switch {
+	case r != nil:
+		return nil, r
+	case !has || (s.Every == "") == (s.Cron == ""):
+		return nil, refuse("on.schedule", how)
+	case s.Cron != "" && s.Timezone == "":
+		return nil, refuse("on.schedule.timezone", "is required with cron: an IANA name such as Europe/Belgrade, or UTC")
+	}
+	return s, nil
+}
+
+// eventOf reads on.event of p.
+func eventOf(p Package, v any) (*StartsOnEvent, *Refusal) {
+	const how = "must be {event: turn.completed, filter: {...}}, the filter with one or more of agent, session and origin"
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, refuse("on.event", how)
+	}
+	for _, k := range sortedKeys(m) {
+		if k != "event" && k != "filter" {
+			return nil, refuse("on.event."+k, "is not a field here; it takes event, filter")
+		}
+	}
+	e := &StartsOnEvent{}
+	if e.Event, _ = m["event"].(string); e.Event != TurnCompleted {
+		return nil, refuse("on.event.event", "must be "+TurnCompleted+", the event that starts an automation")
+	}
+	filter, ok := m["filter"].(map[string]any)
+	if !ok || len(filter) == 0 {
+		return nil, refuse("on.event.filter", how)
+	}
+	plain := map[string]any{}
+	for k, v := range filter {
+		if k != "origin" {
+			plain[k] = v
+			continue
+		}
+		e.Filter.Origin = &EventOrigin{}
+		const from = "on.event.filter.origin"
+		if r, has := texts(v, from, map[string]*string{"automation": &e.Filter.Origin.Automation}); r != nil {
+			return nil, r
+		} else if !has || !NameShape.MatchString(e.Filter.Origin.Automation) {
+			return nil, refuse(from, "must be {automation: <name>}, the automation whose steps' turns it follows")
+		}
+	}
+	if r, _ := texts(plain, "on.event.filter", map[string]*string{"agent": &e.Filter.Agent, "session": &e.Filter.Session}); r != nil {
+		return nil, r
+	}
+	named := map[string]string{"agent": e.Filter.Agent, "session": e.Filter.Session}
+	for _, field := range sortedKeys(named) {
+		v := named[field]
+		refs, _, _ := toolreg.FileRefs(v)
+		for _, ref := range refs {
+			if !ref.Input() {
+				return nil, refuse("on.event.filter."+field, "is known as the automation is added, so it reads no step and no event; write it out, or name an input")
+			}
+		}
+		if r := checkRefs(p, v, "on.event.filter."+field, nil); r != nil {
+			return nil, r
+		}
+	}
+	return e, nil
 }
 
 func stepsOf(p *Package, m map[string]any) *Refusal {
@@ -165,11 +289,8 @@ func stepsOf(p *Package, m map[string]any) *Refusal {
 			return refuse(field, "must be an object with id, uses and with")
 		}
 		for _, k := range sortedKeys(sm) {
-			if why := laterSteps[k]; why != "" {
-				return refuse(field+"."+k, "%s", why)
-			}
-			if !contains([]string{"id", "uses", "with", "needs"}, k) {
-				return refuse(field+"."+k, "is not a field of a step; a step has id, uses, with and needs")
+			if !contains([]string{"id", "uses", "with", "needs", "keep_session"}, k) {
+				return refuse(field+"."+k, "is not a field of a step; a step has id, uses, with, needs and keep_session")
 			}
 		}
 		var s AutomationStep
@@ -200,6 +321,11 @@ func stepsOf(p *Package, m map[string]any) *Refusal {
 			var r *Refusal
 			if s.Needs, r = stepNeeds(v, field+".needs"); r != nil {
 				return r
+			}
+		}
+		if v, there := sm["keep_session"]; there {
+			if s.KeepSession, ok = v.(bool); !ok {
+				return refuse(field+".keep_session", "must be true or false")
 			}
 		}
 		p.Steps = append(p.Steps, s)
@@ -309,12 +435,9 @@ func checkRefs(p Package, v any, field string, before map[string]bool) *Refusal 
 			}
 		}
 	case string:
-		if strings.Contains(v, "{event.") {
-			return refuse(field, "a reference to an event "+notYet)
-		}
 		refs, _, ok := toolreg.FileRefs(v)
 		if !ok {
-			return refuse(field, "holds a reference that is none; write {inputs.<name>}, {steps.<id>.result} or {steps.<id>.<field>}")
+			return refuse(field, "holds a reference that is none; write {inputs.<name>}, {steps.<id>.result}, {steps.<id>.<field>} or {event.<field>}")
 		}
 		for _, ref := range refs {
 			if r := checkRef(p, ref, field, before); r != nil {
@@ -325,7 +448,19 @@ func checkRefs(p Package, v any, field string, before map[string]bool) *Refusal 
 	return nil
 }
 
+// EventFields are the fields of {event.<field>}.
+var EventFields = []string{"turn", "session", "agent"}
+
 func checkRef(p Package, ref toolreg.FileRef, field string, before map[string]bool) *Refusal {
+	if ref.Event {
+		switch {
+		case p.On.Event == nil:
+			return refuse(field, "reads the event that started the run, and no event starts this automation; add on.event, or take it out")
+		case !contains(EventFields, ref.Name):
+			return refuse(field, "an event has %s, and no %s", strings.Join(EventFields, ", "), ref.Name)
+		}
+		return nil
+	}
 	if ref.Step == "" {
 		if _, there := p.input(ref.Name); !there {
 			return refuse(field, "names input %s, which is not one of inputs.properties; add it there, or name one that is", ref.Name)

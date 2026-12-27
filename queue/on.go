@@ -10,6 +10,8 @@ package queue
 //	on turn.completed of one turn, or command.ended of one command -> the
 //	   same, once (this file): control's own since 0.6.8, a command's delivery.
 //	on a time that comes -> start a saved turn (timer.go): POST /api/v0/ons.
+//	on a time that comes, or turn.completed of any turn a filter names ->
+//	   start a run of an automation (starts.go): made with the automation.
 //	on <a kind on the record> -> queue a job (recordon.go), such as the
 //	   built-in put-away of a workspace whose work was applied or discarded.
 //
@@ -132,6 +134,15 @@ type On struct {
 	Skipped *Skip  `json:"skipped,omitempty"`
 }
 
+// AsksWith is the key an on asks with when it starts work of its own: a timer's,
+// or that of the automation it starts. "" for any other.
+func (o On) AsksWith() string {
+	if o.Timer != nil && o.Timer.Key != "" {
+		return o.Timer.Key
+	}
+	return o.Action.Key
+}
+
 // onCols are the columns scanOn reads, in its order.
 const onCols = `id, team, event, subject, session, maker, created, COALESCE(action, ''), COALESCE(filter, ''), COALESCE(report, ''),
 	COALESCE(timer, ''), COALESCE(due, 0), COALESCE(skipped, '')`
@@ -156,7 +167,7 @@ func scanOn(row interface{ Scan(...any) error }, more ...any) (On, error) {
 	}
 	// An on over a session stored with no report (made before 0.6.11) reports
 	// every turn, as it did when it was made (storedReport).
-	if filter != "" {
+	if filter != "" && o.Action.Automation == "" {
 		o.Report = storedReport(report)
 	}
 	return o, nil

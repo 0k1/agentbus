@@ -5,5 +5,4 @@
   key of whoever started the run, a run goes on where it was after a restart,
   and its result comes back once to the session whose turn started it. Stopping
   a run stops everything made below its steps, at any depth: turns, waiting jobs,
-  timers and other ons, and runs. A schedule and an event
-  come later.
+  timers and other ons, and runs.

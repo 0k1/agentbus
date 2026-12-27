@@ -73,6 +73,8 @@ type caller struct {
 	// runs are the runs of automations what the caller makes is below, but for
 	// those its turn carries (queue/carries.go): of a step, and of a due timer.
 	runs []string
+	// via are the automations on the way to it, with those runs.
+	via []string
 }
 
 // maker is who c is to an on it registers. One a key registers is made by that
@@ -89,17 +91,20 @@ func (c *caller) maker() queue.Maker {
 // cause is what causes what c makes. This, runCause and timerCause are where a
 // queue.Cause is made (queue/carries.go).
 func (c *caller) cause() queue.Cause {
-	return queue.Cause{Turns: []string{c.Turn}, Runs: c.runs}
+	return queue.Cause{Turns: []string{c.Turn}, Runs: c.runs, Via: c.via}
 }
 
 // runCause is what caused the run of: what its result makes is as far below as
-// the run.
+// the run, and has the run's automation on the way to it.
 func runCause(of *event.Automation) queue.Cause {
-	return queue.Cause{Turns: []string{of.Turn}, Runs: of.Runs}
+	return queue.Cause{Turns: []string{of.Turn}, Runs: of.Runs, Via: append([]string{of.Name}, of.Via...)}
 }
 
-// timerCause is what caused the turn of timer on: whatever the timer is below.
-func timerCause(on string) queue.Cause { return queue.Cause{Ons: []string{on}} }
+// timerCause is what caused the turn or the run firing f starts: whatever its on
+// is below. A turn whose end it is, it only follows.
+func timerCause(f queue.Firing) queue.Cause {
+	return queue.Cause{Ons: []string{f.On}, After: []string{f.Turn}}
+}
 
 // callerOf is r's caller. A request the door did not pass holds no grant: it
 // may do nothing.

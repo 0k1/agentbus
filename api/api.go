@@ -296,6 +296,7 @@ func New(cfg Config) (*API, error) {
 		previews: newSessionGate()}
 	if cfg.Queue != nil {
 		cfg.Queue.ReadRunStoppedWith(a.runStopped)
+		cfg.Queue.StartRunsWith(a.runHooks())
 	}
 	// Validate the default apps against the route table, as createTool does a
 	// custom one: a default app that steps through a route since changed (a

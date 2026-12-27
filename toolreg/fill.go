@@ -2,7 +2,8 @@ package toolreg
 
 // References in a package's file: {inputs.<name>} in a tool's one call
 // (packages, kind tool), and in an automation's steps also
-// {steps.<id>.<field>}, what an earlier step ended with. Here is the one
+// {steps.<id>.<field>}, what an earlier step ended with, and {event.<field>}, of
+// the event that started the run. Here is the one
 // reading of a reference, for the package check, for a tool's call and for a
 // step's.
 
@@ -12,16 +13,22 @@ import (
 	"strings"
 )
 
-// FileRef is one reference: an input by its Name, or, with Step, the field Name of
-// what that step ended with.
-type FileRef struct{ Step, Name string }
+// FileRef is one reference: an input by its Name; with Step, the field Name of
+// what that step ended with; or, with Event, the field Name of the run's event.
+type FileRef struct {
+	Step, Name string
+	Event      bool
+}
+
+// Input says r names an input.
+func (r FileRef) Input() bool { return r.Step == "" && !r.Event }
 
 // refShape is a reference in a package's file.
-var refShape = regexp.MustCompile(`\{(?:inputs|steps\.([a-z][a-z0-9_]{0,63}))\.([a-z][a-z0-9_]{0,63})\}`)
+var refShape = regexp.MustCompile(`\{(?:inputs|(event)|steps\.([a-z][a-z0-9_]{0,63}))\.([a-z][a-z0-9_]{0,63})\}`)
 
 func refOf(match string) FileRef {
 	m := refShape.FindStringSubmatch(match)
-	return FileRef{Step: m[1], Name: m[2]}
+	return FileRef{Event: m[1] != "", Step: m[2], Name: m[3]}
 }
 
 // FileRefs are the references s holds, in order, and whether s is one reference
@@ -34,7 +41,7 @@ func FileRefs(s string) (refs []FileRef, alone, ok bool) {
 		alone = m == s
 	}
 	rest := refShape.ReplaceAllString(s, "")
-	for _, start := range []string{"{inputs", "{steps", "$inputs"} {
+	for _, start := range []string{"{inputs", "{steps", "{event.", "$inputs"} {
 		if strings.Contains(rest, start) {
 			return nil, false, false
 		}
@@ -42,12 +49,12 @@ func FileRefs(s string) (refs []FileRef, alone, ok bool) {
 	return refs, alone, true
 }
 
-// InputRefs is FileRefs for a tool's call, which has inputs and no steps: the
-// inputs s names. A reference to a step is none there.
+// InputRefs is FileRefs for a tool's call, which has inputs and nothing else: the
+// inputs s names. A reference to a step or an event is none there.
 func InputRefs(s string) (names []string, alone, ok bool) {
 	refs, alone, ok := FileRefs(s)
 	for _, r := range refs {
-		if r.Step != "" {
+		if !r.Input() {
 			return nil, false, false
 		}
 		names = append(names, r.Name)
@@ -104,7 +111,7 @@ func fill(field string, v any, get Get) (any, bool) {
 func FillInputs(v any, args map[string]any) (filled any, has bool) {
 	return Fill(v, func(_ string, r FileRef, _ bool) (any, bool) {
 		val, has := args[r.Name]
-		return val, has && r.Step == ""
+		return val, has && r.Input()
 	})
 }
 

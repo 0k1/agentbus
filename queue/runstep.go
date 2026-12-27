@@ -27,7 +27,9 @@ type Step struct {
 type StepAsk struct {
 	Step
 	Open func() error
-	Runs []string // the run and those it is below (carries.go)
+	// Runs are the run and those it is below, and Via the automation and those on
+	// the way to it (carries.go).
+	Runs, Via []string
 }
 
 // ErrRunEnded: the run has ended, so its step starts no turn; or it was stopped,

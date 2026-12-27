@@ -16,7 +16,7 @@ import (
 )
 
 // makesWork is SQL that writes a job, an on or what they carry.
-var makesWork = regexp.MustCompile(`(?i)\b(INSERT|REPLACE)\b[^;]*\bINTO\s+(jobs|ons|carries)\b`)
+var makesWork = regexp.MustCompile(`(?i)\b(INSERT|REPLACE)\b[^;]*\bINTO\s+(jobs|ons|carries|carries_via)\b`)
 
 // causeMakers are the functions that make a Cause outside the queue, all of
 // api/authority.go: a caller's, a run's and a timer's.
@@ -100,10 +100,15 @@ func unruled(f *ast.File, inQueue bool) (bad []ast.Node) {
 						ok[n.Rhs[0]] = id == nil || id.Name != "_"
 						if set == "Runs" {
 							asked = true
+							// Its via is the answer's too.
+							flag(len(n.Lhs) < 2 || field(n.Lhs[1]) != "Via")
 							continue
 						}
 					}
-					flag(set == "Runs" && !inQueue && (len(n.Rhs) != len(n.Lhs) || callee(n.Rhs[i]) != "append"))
+					if set == "Via" && len(n.Rhs) == 1 && callee(n.Rhs[0]) == "RunsFor" {
+						continue
+					}
+					flag((set == "Runs" || set == "Via") && !inQueue && (len(n.Rhs) != len(n.Lhs) || callee(n.Rhs[i]) != "append"))
 					if set == "Kind" && i < len(n.Rhs) && field(n.Rhs[i]) == "AutomationRunStarted" {
 						flag(in != "startsRun" || !asked)
 					}
@@ -121,7 +126,7 @@ func unruled(f *ast.File, inQueue bool) (bad []ast.Node) {
 						}
 					}
 				}
-				flag(field(n.Type) == "Automation" && has["Runs"])
+				flag(field(n.Type) == "Automation" && (has["Runs"] || has["Via"]))
 				switch t := ofQueue(n.Type); t {
 				case "Maker", "By":
 					flag(true)
@@ -181,7 +186,7 @@ func TestAllWorkCarriesItsRuns(t *testing.T) {
 // The test above sees each way to forget.
 func TestAllWorkCarriesItsRunsSeesEach(t *testing.T) {
 	t.Parallel()
-	const start = "func startsRun() { of.Runs, err = q.RunsFor(t, c); e.Kind = event.AutomationRunStarted }"
+	const start = "func startsRun() { of.Runs, of.Via, err = q.RunsFor(t, c); e.Kind = event.AutomationRunStarted }"
 	for src, want := range map[string]int{
 		"func f() { tx.Exec(`INSERT INTO jobs(id) VALUES(?)`) }":                 1,
 		"func f() { tx.Exec(`INSERT OR IGNORE INTO ons(id) VALUES(?)`) }":        1,
@@ -190,29 +195,34 @@ func TestAllWorkCarriesItsRunsSeesEach(t *testing.T) {
 		"func f() { tx.Exec(`INSERT INTO on_fires(id) VALUES(?)`) }":             0,
 		// The three the last review found: a Maker made empty and filled later, one
 		// whose Runs are nil, and an answer of RunsFor that is dropped.
-		"func f() { m := queue.Maker{}; m.Turn = x }":  1,
-		"func f() { var m queue.Maker; m.Turn = x }":   1,
-		"func f() { m := new(queue.Maker) }":           1,
-		"func f() { g(queue.Maker{Turn: x}) }":         1,
-		"func f() { g(&queue.By{Kind: x}) }":           1,
-		"func f() { of.Runs = nil }":                   1,
-		"func f() { of := event.Automation{Runs: n} }": 1,
-		"func f() { _, err = q.RunsFor(t, c) }":        1,
-		"func f() { q.RunsFor(t, c) }":                 1,
-		"func f() { runs, err := q.RunsFor(t, c) }":    0,
+		"func f() { m := queue.Maker{}; m.Turn = x }":                                                 1,
+		"func f() { var m queue.Maker; m.Turn = x }":                                                  1,
+		"func f() { m := new(queue.Maker) }":                                                          1,
+		"func f() { g(queue.Maker{Turn: x}) }":                                                        1,
+		"func f() { g(&queue.By{Kind: x}) }":                                                          1,
+		"func f() { of.Runs = nil }":                                                                  1,
+		"func f() { of.Via = nil }":                                                                   1,
+		"func f() { of := event.Automation{Via: n} }":                                                 1,
+		"func f() { tx.Exec(`INSERT INTO carries_via(id) VALUES(?)`) }":                               1,
+		"func startsRun() { of.Runs, _, err = q.RunsFor(t, c); e.Kind = event.AutomationRunStarted }": 1,
+		"func f() { g(queue.MakerOf(queue.Cause{Via: v}, s, t, k)) }":                                 1,
+		"func f() { of := event.Automation{Runs: n} }":                                                1,
+		"func f() { _, _, err = q.RunsFor(t, c) }":                                                    1,
+		"func f() { q.RunsFor(t, c) }":                                                                1,
+		"func f() { runs, via, err := q.RunsFor(t, c) }":                                              0,
 		start: 0,
-		"func f() { of.Runs, err = q.RunsFor(t, c); e.Kind = event.AutomationRunStarted }":       1,
-		"func startsRun() { e.Kind = event.AutomationRunStarted }":                               1,
-		"func startsRun() { runs, err := q.RunsFor(t, c); e.Kind = event.AutomationRunStarted }": 1,
-		"func f() { put(event.Event{Kind: event.AutomationRunStarted}) }":                        1,
-		"func f() { g(queue.MakerOf(c.cause(), s, t, k)) }":                                      0,
-		"func f() { g(queue.MakerOf(queue.Cause{}, s, t, k)) }":                                  1,
-		"func f() { g(queue.MakerOf(queue.Cause{Runs: r}, s, t, k)) }":                           1,
-		"func f() { var c queue.Cause; g(queue.MakerOf(c, s, t, k)) }":                           1,
-		"func cause() queue.Cause { return queue.Cause{Runs: r} }":                               0,
-		"func cause() queue.Cause { return queue.Cause{} }":                                      1,
-		"func f() { g(queue.RunResult{Run: r}) }":                                                1,
-		"func f() { g(queue.RunResult{Run: r, Maker: queue.MakerOf(runCause(of), s, t, k)}) }":   0,
+		"func f() { of.Runs, of.Via, err = q.RunsFor(t, c); e.Kind = event.AutomationRunStarted }":    1,
+		"func startsRun() { e.Kind = event.AutomationRunStarted }":                                    1,
+		"func startsRun() { runs, via, err := q.RunsFor(t, c); e.Kind = event.AutomationRunStarted }": 1,
+		"func f() { put(event.Event{Kind: event.AutomationRunStarted}) }":                             1,
+		"func f() { g(queue.MakerOf(c.cause(), s, t, k)) }":                                           0,
+		"func f() { g(queue.MakerOf(queue.Cause{}, s, t, k)) }":                                       1,
+		"func f() { g(queue.MakerOf(queue.Cause{Runs: r}, s, t, k)) }":                                1,
+		"func f() { var c queue.Cause; g(queue.MakerOf(c, s, t, k)) }":                                1,
+		"func cause() queue.Cause { return queue.Cause{Runs: r} }":                                    0,
+		"func cause() queue.Cause { return queue.Cause{} }":                                           1,
+		"func f() { g(queue.RunResult{Run: r}) }":                                                     1,
+		"func f() { g(queue.RunResult{Run: r, Maker: queue.MakerOf(runCause(of), s, t, k)}) }":        0,
 	} {
 		f, err := parser.ParseFile(token.NewFileSet(), "x.go", "package x\n"+src, 0)
 		if err != nil {
@@ -459,4 +469,49 @@ func TestAStopEndsFolderWorkNotStarted(t *testing.T) {
 	}
 	x.want("the one whose lease ran out", gone, Cancelled)
 	x.want("the one told to stop as it started", late, Cancelled)
+}
+
+// Work has the via of what caused it, however that did, and of the turn whose
+// result it hears, whose runs it has not: so a stop of a run leaves what only
+// follows it, and an automation on the way to work is still seen there.
+func TestWorkCarriesItsVia(t *testing.T) {
+	x := newRunRig(t)
+	ask := &StepAsk{Step: Step{Automation: "a", Run: "ar_1", Step: "one"}, Open: func() error { return nil }, Runs: []string{"ar_1"}, Via: []string{"a", "z"}}
+	step, _, err := x.q.CreateAskedTurn(DefaultTeam, Asked{Key: "ar_1.one", Scope: StepScope("ar_1"), Sent: "one", Step: ask}, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, Links{KeyID: x.key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := x.must(askedBy(step))
+	timer, err := x.q.RegisterTimer(DefaultTeam, Timer{Every: "1h", Key: x.key, Turn: json.RawMessage(`{}`)}, "", "", Maker{Session: child.Session, Turn: child.Turn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.c.add(time.Hour)
+	if x.tick() != 1 {
+		t.Fatal("the timer did not fire")
+	}
+	hears := x.must(Links{ResultOf: &ResultOf{Turn: child.Turn, Kind: KindTurn}, MadeBy: x.key})
+	beyond := x.must(askedBy(hears))
+	for what, c := range map[string]struct {
+		cause Cause
+		runs  string
+	}{
+		"the step":                  {Cause{Turns: []string{step.Turn}}, "ar_1"},
+		"what it asks for":          {Cause{Turns: []string{child.Turn}}, "ar_1"},
+		"a timer below it":          {Cause{Ons: []string{timer.ID}}, "ar_1"},
+		"that timer's turn":         {Cause{Turns: []string{x.started[0].Turn}}, "ar_1"},
+		"who hears its result":      {Cause{Turns: []string{hears.Turn}}, ""},
+		"what that one asks for":    {Cause{Turns: []string{beyond.Turn}}, ""},
+		"what its end alone starts": {Cause{After: []string{child.Turn}}, ""},
+	} {
+		runs, via, err := x.q.RunsFor(DefaultTeam, c.cause)
+		if err != nil || strings.Join(runs, " ") != c.runs || strings.Join(via, " ") != "a z" {
+			t.Errorf("%s: runs %v, via %v, %v", what, runs, via, err)
+		}
+	}
+	if err := x.stop("ar_1"); err != nil {
+		t.Fatal(err)
+	}
+	x.want("the step", step, Cancelled)
+	x.want("who hears its result", hears, Queued)
 }

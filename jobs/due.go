@@ -145,13 +145,17 @@ func dueEvent(d queue.Due) event.Event {
 		// Its id is fixed by the timer and the due time.
 		e.ID, e.Kind, e.Time, e.By = "evt_os_"+o.ID+"_"+strconv.FormatInt(k.Due.UnixNano(), 10), event.OnSkipped, k.At.UTC(), nil
 		e.On.Reason, e.On.Due, e.Error = k.Reason, &k.Due, k.Error
+		if k.Turn != "" { // of an on over an event: fixed by the turn
+			e.ID, e.On.Due, e.On.Turn = "evt_os_"+o.ID+"_"+k.Turn, nil, k.Turn
+		}
 	}
 	return e
 }
 
 // onOf is o as the record names it: never a timer's prompt.
 func onOf(o queue.On) *event.On {
-	on := &event.On{ID: o.ID, Event: o.Event, Watches: o.Filter.Session, Subject: o.Subject, Report: o.Report}
+	on := &event.On{ID: o.ID, Event: o.Event, Watches: o.Filter.Session, Subject: o.Subject, Report: o.Report,
+		Automation: o.Action.Name, WatchesAgent: o.Filter.Agent, WatchesAutomation: o.Filter.Automation}
 	if t := o.Timer; t != nil {
 		on.Every, on.Cron, on.Timezone = t.Every, t.Cron, t.Timezone
 	}

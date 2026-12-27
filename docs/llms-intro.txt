@@ -99,6 +99,16 @@ call_api POST /api/v0/sessions
 {"agent":"<the reviewer's id>","folder_ref":"<the same folder's ref>","reviews":"T","idempotency_key":"<new>"}
 ```
 
+## Automations
+
+An automation is a file of steps, each one call of one tool, that AgentBus runs. A call, a schedule or an
+event starts it. Find one with `GET /api/v0/automations?q=<text>`, which lists those your key may run, and
+read its inputs and steps at `/api/v0/automations/{name}`. Run it with `POST /api/v0/automations/{name}/runs`,
+or the tool `run_automation` where it is added: the answer names the run at once.
+
+Inside a turn: the result comes back to your session as a later turn. When your turn is a step of a run,
+you may stop that run (`POST /api/v0/automations/runs/{id}/stop`) if there is nothing to do.
+
 ## Notices
 
 What AgentBus itself adds to a turn has one first line, then a blank line, then the text:

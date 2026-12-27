@@ -23,7 +23,10 @@ package queue
 // started between, are only counted on the row, so a timer that is refused
 // every hour writes one event.
 //
-// A timer ends when it is removed, or with its key (endTimersTx).
+// A timer ends when it is removed, or with its key (endKeyOnsTx).
+//
+// The timer of an automation's schedule starts a run in place of a turn
+// (starts.go). All else here holds for it too.
 
 import (
 	"database/sql"
@@ -47,10 +50,10 @@ type Timer struct {
 	Every    string `json:"every,omitempty"`
 	Cron     string `json:"cron,omitempty"`
 	Timezone string `json:"timezone,omitempty"`
-	// Key is the key that asks for each turn.
-	Key string `json:"key"`
-	// Turn is the saved turn request, the API's to read.
-	Turn json.RawMessage `json:"turn"`
+	// Key is the key that asks for each turn, and Turn the saved turn request,
+	// the API's to read. An automation's schedule has neither (On.Action).
+	Key  string          `json:"key,omitempty"`
+	Turn json.RawMessage `json:"turn,omitempty"`
 }
 
 func (t Timer) next(from, after time.Time) (time.Time, error) {
@@ -84,12 +87,17 @@ const (
 	SkipMissed  = "missed"
 	SkipOverlap = "overlap"
 	SkipRefused = "refused"
+	// SkipCircle: the automation is on the way to the turn whose end would have
+	// started it (carries.go).
+	SkipCircle = "circle"
 )
 
-// Skip is a timer's latest skipped due time: when it was due, why, and how many
-// were skipped for that cause in a row.
+// Skip is the latest firing a timer, or an on that starts an automation,
+// skipped: when it was due, or the turn whose end it was, why, and how many were
+// skipped for that cause in a row.
 type Skip struct {
-	Due    time.Time `json:"due"`
+	Due    time.Time `json:"due,omitzero"`
+	Turn   string    `json:"turn,omitempty"`
 	Reason string    `json:"reason"`
 	Error  string    `json:"error,omitempty"`
 	Times  int       `json:"times"`
@@ -97,10 +105,20 @@ type Skip struct {
 }
 
 // Firing is one due time of a timer, as the write that makes its turn takes it
-// (Asked.Fire). next is the due time after it.
+// (Asked.Fire), with next, the due time after it; or, of an on over an event that
+// starts an automation, the turn that ended.
 type Firing struct {
 	On        string
 	Due, next time.Time
+	Turn      string
+}
+
+// of is what of the on fired: its key in on_fires.
+func (f Firing) of() string {
+	if f.Turn != "" {
+		return f.Turn
+	}
+	return f.Due.UTC().Format(time.RFC3339Nano)
 }
 
 // Fired is Links.Fired: the timer that started a turn, and when it was due.
@@ -109,9 +127,11 @@ type Fired struct {
 	Due time.Time `json:"due"`
 }
 
-// Key is the idempotency key of the turn f starts. It holds a "/", which no key
-// a caller sends may hold.
-func (f Firing) Key() string { return "on/" + f.On + "/" + f.Due.UTC().Format(time.RFC3339Nano) }
+// Key is the idempotency key of the turn or the run f starts. It holds a "/",
+// which no key a caller sends may hold.
+func (f Firing) Key() string { return fireKey(f.On, f.of()) }
+
+func fireKey(on, of string) string { return "on/" + on + "/" + of }
 
 // timerLate is how late a due time is still kept: past it, it was missed. The
 // shortest schedule is a minute, so no due time comes while one is kept.
@@ -223,19 +243,37 @@ func (q *Queue) fireTimer(team string, o On, now time.Time, start StartTimer) (b
 	if err != nil {
 		return false, err
 	}
-	s := Skip{Due: due, Times: 1, At: now}
-	if now.Sub(due) >= timerLate {
+	s, f := Skip{Due: due}, Firing{On: o.ID, Due: due, next: next}
+	missed := now.Sub(due) >= timerLate
+	if o.Action.Automation != "" {
+		if q.runs.Start == nil {
+			return false, nil
+		}
+		if s, err = q.fireAutomation(team, o, f, missed); err != nil || s.Reason == "" {
+			return err == nil, err
+		}
+	} else if missed {
 		s.Reason = SkipMissed
 	} else if busy, err := q.timerBusy(team, o.ID); err != nil {
 		return false, err
 	} else if busy {
 		s.Reason = SkipOverlap
 	} else {
-		if s.Error, err = start(o, Firing{On: o.ID, Due: due, next: next}); err != nil || s.Error == "" {
+		if s.Error, err = start(o, f); err != nil || s.Error == "" {
 			return err == nil, err
 		}
 		s.Reason = SkipRefused
 	}
+	return false, q.skip(o, s, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE ons SET due = ? WHERE id = ? AND due = ?`, nanos(next), o.ID, o.Due)
+		return err
+	})
+}
+
+// skip keeps on o's row that it skipped s, and marks it due for the record. moved
+// moves the on past it, in the same write.
+func (q *Queue) skip(o On, s Skip, moved func(*sql.Tx) error) error {
+	s.Times, s.At = 1, q.now()
 	again := o.Skipped != nil && o.Skipped.Reason == s.Reason && o.Skipped.Error == s.Error
 	if again {
 		s.Times += o.Skipped.Times
@@ -248,13 +286,24 @@ func (q *Queue) fireTimer(team string, o On, now time.Time, start StartTimer) (b
 	}
 	b, err := json.Marshal(s)
 	if err != nil {
-		return false, fmt.Errorf("queue: skip a timer: %w", err)
+		return fmt.Errorf("queue: skip a firing: %w", err)
 	}
-	if _, err := q.db.Exec(`UPDATE ons SET due = ?, skipped = ?, skip_due = `+mark+` WHERE id = ? AND due = ? AND off IS NULL`, nanos(next), string(b), o.ID, o.Due); err != nil {
-		return false, fmt.Errorf("queue: skip a timer: %w", err)
+	err = q.tx(func(tx *sql.Tx) error {
+		// Only the due time it read: one moved since was dealt with.
+		res, err := tx.Exec(`UPDATE ons SET skipped = ?, skip_due = `+mark+` WHERE id = ? AND COALESCE(due, 0) = ? AND off IS NULL`, string(b), o.ID, o.Due)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		return moved(tx)
+	})
+	if err != nil {
+		return fmt.Errorf("queue: skip a firing: %w", err)
 	}
 	q.tell()
-	return false, nil
+	return nil
 }
 
 // timerBusy says the turn timer on started last has not ended, or a turn goes on
@@ -277,30 +326,22 @@ func (q *Queue) timerBusy(team, on string) (bool, error) {
 // errNotFired: the timer was removed, or that due time is over. No turn is made.
 var errNotFired = errors.New("queue: the timer is not due")
 
-// fireTx records that f started job, and moves its timer's due time, in the
-// write that makes job.
+// fireTx records that f started job, a job or a run, and moves its timer's due
+// time, in the write that makes it.
 func (q *Queue) fireTx(tx *sql.Tx, f Firing, job string) error {
-	res, err := tx.Exec(`UPDATE ons SET due = ?, skipped = NULL WHERE id = ? AND due = ? AND off IS NULL`, nanos(f.next), f.On, nanos(f.Due))
+	move, args := `UPDATE ons SET due = ?, skipped = NULL WHERE id = ? AND due = ? AND off IS NULL`, []any{nanos(f.next), f.On, nanos(f.Due)}
+	if f.Turn != "" {
+		move, args = `UPDATE ons SET skipped = NULL WHERE id = ? AND off IS NULL`, []any{f.On}
+	}
+	res, err := tx.Exec(move, args...)
 	if err != nil {
-		return fmt.Errorf("queue: move a timer: %w", err)
+		return fmt.Errorf("queue: move an on: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
 		return errNotFired
 	}
-	if _, err := tx.Exec(`INSERT INTO on_fires(on_id, key, job, created) VALUES(?,?,?,?)`, f.On, f.Due.UTC().Format(time.RFC3339Nano), job, nanos(q.now())); err != nil {
+	if _, err := tx.Exec(`INSERT INTO on_fires(on_id, key, job, created) VALUES(?,?,?,?)`, f.On, f.of(), job, nanos(q.now())); err != nil {
 		return fmt.Errorf("queue: write on fire: %w", err)
-	}
-	return nil
-}
-
-// endTimersTx ends the timers that ask with key, or with a key made below it,
-// in the write that revokes key.
-func endTimersTx(tx *sql.Tx, team, key string, now time.Time) error {
-	if _, err := tx.Exec(`WITH RECURSIVE below(id) AS (
-			SELECT ?1 UNION SELECT k.id FROM below b CROSS JOIN api_keys k ON k.team = ?2 AND k.made_by = b.id)
-		UPDATE ons SET off = ?3, off_why = ?4 WHERE team = ?2 AND due IS NOT NULL AND off IS NULL
-			AND json_extract(timer, '$.key') IN (SELECT id FROM below)`, key, team, nanos(now), OnKeyEnded); err != nil {
-		return fmt.Errorf("queue: end a key's timers: %w", err)
 	}
 	return nil
 }

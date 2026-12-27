@@ -52,12 +52,20 @@ type OnFilter struct {
 	Session string `json:"session" doc:"The session whose turns it watches. A turn token may name any its key lets it, its own too."`
 }
 
+// OnWatches is which turns an on watches.
+type OnWatches struct {
+	Session    string `json:"session,omitempty" doc:"Those of this session."`
+	Agent      string `json:"agent,omitempty" doc:"Those of this agent, by name."`
+	Automation string `json:"automation,omitempty" doc:"Those a step of this automation started."`
+}
+
 // OnView is a registered on, as the API shows it. The queue's job id stays out.
 type OnView struct {
-	ID     string    `json:"id" doc:"The on's id (on_...), to remove it with DELETE /api/v0/ons/{id}."`
-	Event  string    `json:"event" doc:"The event it reacts to: turn.completed, timer for a timer, or command.ended for a command an agent handed to AgentBus through POST /api/v0/commands before that route was removed."`
-	Filter *OnFilter `json:"filter,omitempty" doc:"For an on over a session: the session whose turns it watches. It stays until it is removed."`
-	Turn   string    `json:"turn,omitempty" doc:"For an on over one turn or command, which control registers itself (a command's delivery, or an on made before 0.6.8): the turn it watches, or for command.ended the command (c_...). It goes once it fires."`
+	ID         string     `json:"id" doc:"The on's id (on_...), to remove it with DELETE /api/v0/ons/{id}."`
+	Event      string     `json:"event" doc:"The event it reacts to: turn.completed, timer for a timer, or command.ended for a command an agent handed to AgentBus through POST /api/v0/commands before that route was removed."`
+	Filter     *OnWatches `json:"filter,omitempty" doc:"For an on over a session: the session whose turns it watches. For one that starts an automation by an event: which turns. It stays until it is removed."`
+	Automation string     `json:"automation,omitempty" doc:"The automation it starts a run of, for one made with an automation that a schedule or an event starts."`
+	Turn       string     `json:"turn,omitempty" doc:"For an on over one turn or command, which control registers itself (a command's delivery, or an on made before 0.6.8): the turn it watches, or for command.ended the command (c_...). It goes once it fires."`
 	// Session is where the on delivers, for both shapes.
 	Session string `json:"session" doc:"The session its action delivers to. For a timer: the session its turns run in, empty when each opens a new one."`
 	Report  string `json:"report,omitempty" doc:"For an on over a session, when it delivers: done (once the watched session's work is done, its latest turn's reply) or every (each turn's reply)."`
@@ -65,10 +73,10 @@ type OnView struct {
 	Every    string     `json:"every,omitempty" doc:"For a timer: its interval."`
 	Cron     string     `json:"cron,omitempty" doc:"For a timer: its cron fields."`
 	Timezone string     `json:"timezone,omitempty" doc:"For a timer with cron: its timezone."`
-	Key      string     `json:"key,omitempty" doc:"For a timer: the id of the key that asks for each turn."`
+	Key      string     `json:"key,omitempty" doc:"For a timer, and for one that starts an automation: the id of the key that asks for each turn or run."`
 	Starts   *OnTurn    `json:"starts,omitempty" doc:"For a timer: the turn it starts, as turn was sent."`
 	Due      *time.Time `json:"due,omitempty" doc:"For a timer: when it is next due, in UTC."`
-	Skipped  *OnSkip    `json:"skipped,omitempty" doc:"For a timer: the last due time it skipped, and why. Absent once it has started a turn since."`
+	Skipped  *OnSkip    `json:"skipped,omitempty" doc:"For a timer, and for one that starts an automation: the last start it skipped, and why. Absent once it has started one since."`
 	// By is who registered it, as the queue's Maker names it.
 	By *OnMaker `json:"by,omitempty" doc:"The turn whose token registered the on, and that turn's session. Absent for an on an API key registered."`
 }
@@ -86,19 +94,22 @@ type OnList struct {
 
 // onView is on as the API shows it.
 func onView(on queue.On) OnView {
-	v := OnView{ID: on.ID, Event: on.Event, Turn: on.Subject, Session: on.Session, Report: on.Report}
-	if on.Filter.Session != "" {
-		v.Filter = &OnFilter{Session: on.Filter.Session}
+	v := OnView{ID: on.ID, Event: on.Event, Turn: on.Subject, Session: on.Session, Report: on.Report, Automation: on.Action.Name, Key: on.AsksWith()}
+	if f := on.Filter; f != (queue.OnFilter{}) {
+		v.Filter = &OnWatches{Session: f.Session, Agent: f.Agent, Automation: f.Automation}
+	}
+	if s := on.Skipped; s != nil {
+		v.Skipped = &OnSkip{Turn: s.Turn, Reason: s.Reason, Error: s.Error, Times: s.Times}
+		if !s.Due.IsZero() {
+			v.Skipped.Due = &s.Due
+		}
 	}
 	if t := on.Timer; t != nil {
 		due := time.Unix(0, on.Due).UTC()
-		v.Every, v.Cron, v.Timezone, v.Key, v.Due = t.Every, t.Cron, t.Timezone, t.Key, &due
+		v.Every, v.Cron, v.Timezone, v.Due = t.Every, t.Cron, t.Timezone, &due
 		var turn OnTurn
 		if json.Unmarshal(t.Turn, &turn) == nil {
 			v.Starts = &turn
-		}
-		if s := on.Skipped; s != nil {
-			v.Skipped = &OnSkip{Due: s.Due, Reason: s.Reason, Error: s.Error, Times: s.Times}
 		}
 	}
 	if on.Maker.Turn != "" {

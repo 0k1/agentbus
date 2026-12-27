@@ -54,12 +54,14 @@ func (t OnTurn) request() TurnRequest {
 		Folder: t.Folder, FolderRef: t.FolderRef, On: t.On}
 }
 
-// OnSkip is a timer's latest skipped due time, as the API shows it.
+// OnSkip is the latest start a timer, or an on that starts an automation, skipped,
+// as the API shows it.
 type OnSkip struct {
-	Due    time.Time `json:"due" doc:"The due time that was skipped, in UTC."`
-	Reason string    `json:"reason" doc:"missed: control was away, or could not start the turn, for a minute or more after it. overlap: the turn the timer started before had not ended. refused: the turn could not be asked for."`
-	Error  string    `json:"error,omitempty" doc:"For refused: why, as POST /api/v0/turns would have answered."`
-	Times  int       `json:"times" doc:"How many times in a row a due time was skipped for this reason. Being away past several due times (missed) counts once."`
+	Due    *time.Time `json:"due,omitempty" doc:"The due time that was skipped, in UTC. Absent for an on over an event."`
+	Turn   string     `json:"turn,omitempty" doc:"For an on over an event: the turn whose end started nothing."`
+	Reason string     `json:"reason" doc:"missed: control was away, or could not start the turn, for a minute or more after it. overlap: the turn or the run it started before had not ended. refused: the turn or the run could not be asked for. circle: the automation is on the way to the turn that ended, so it does not start for it."`
+	Error  string     `json:"error,omitempty" doc:"For refused: why, as POST /api/v0/turns, or for a run POST /api/v0/automations/{id}/runs, would have answered."`
+	Times  int        `json:"times" doc:"How many times in a row a due time was skipped for this reason. Being away past several due times (missed) counts once."`
 }
 
 // Refusals of a timer. Fixed wording.
@@ -453,17 +455,13 @@ var errTimerFault = errors.New("api: a timer's turn could not be asked for now")
 func (a *API) StartTimer(on queue.On, f queue.Firing) (refused string, err error) {
 	w := &answer{header: http.Header{}}
 	a.startTimer(w, on, f)
-	switch {
-	case w.status == http.StatusAccepted:
+	switch w.status {
+	case http.StatusAccepted:
 		return "", nil
-	case w.status == 0, w.status >= 500, w.status == http.StatusTooManyRequests:
+	case http.StatusTooManyRequests:
 		return "", errTimerFault
 	}
-	var why Error
-	if json.Unmarshal(w.body.Bytes(), &why) != nil || why.Error == "" {
-		return "", errTimerFault
-	}
-	return why.Error, nil
+	return w.refusal()
 }
 
 func (a *API) startTimer(w http.ResponseWriter, on queue.On, f queue.Firing) {
@@ -481,14 +479,14 @@ func (a *API) startTimer(w http.ResponseWriter, on queue.On, f queue.Firing) {
 	if !ok {
 		return
 	}
-	switch runs, err := a.cfg.Queue.RunsFor(queue.DefaultTeam, timerCause(f.On)); {
+	switch runs, via, err := a.cfg.Queue.RunsFor(queue.DefaultTeam, timerCause(f)); {
 	case writeRevoked(w, err):
 		return
 	case err != nil:
 		a.internal(w)
 		return
 	default:
-		c.runs = runs
+		c.runs, c.via = runs, via
 	}
 	if l, made := c.limits.(timerLimits); made {
 		l.fired = queue.Fired{On: f.On, Due: f.Due}

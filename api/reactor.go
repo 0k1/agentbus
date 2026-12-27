@@ -9,7 +9,8 @@ package api
 //	    have all ended completed, or end the run
 //	turn.ended, of a step's turn                  -> automation.step.ended
 //	automation.run.ended                          -> stop what carries the run, if
-//	    it was stopped (queue/carries.go), and the calls it has under way
+//	    it was stopped (queue/carries.go), and the calls it has under way, and,
+//	    of a run a step started, that step's automation.step.ended
 //
 // and delivers the result of each ended run to the session its file names, or
 // the one whose turn started it, from the store's index of those that wait
@@ -24,7 +25,7 @@ package api
 //	automation.step.started, then the call, then automation.step.ended.
 //
 // Once started, the reactor goes over the runs that have not ended (round). A
-// step with no end whose call made a turn is that turn's: it waits for it. One
+// step with no end whose call made a turn or a run is that one's: it waits for it. One
 // whose call made none, and is not under way here, is called again, when the
 // call can be made twice (a read, or a route that takes an idempotency key,
 // which is fixed by the run and the step), and else ends failed, unknown. An
@@ -36,6 +37,9 @@ package api
 // decided by the very code that decided it for the turn. A tool of an
 // integration has no route: its call goes through the edge every such call does
 // (runIntegration), as the same caller.
+//
+// A step with keep_session asks in the session the first run's step opened
+// (keptSession). One such call is made at a time, so two runs at once open one.
 //
 // A call may take its time, so each has a goroutine of its own, and no step or
 // run holds back another. Nothing waits there: one that control stops is found
@@ -88,6 +92,9 @@ type reactor struct {
 	// mu is held while what is next in a run is read and done, and while a call
 	// writes its step's end.
 	mu sync.Mutex
+	// keeps is held while a step that keeps its session finds it and asks there.
+	// It is never asked for in a hold of mu.
+	keeps sync.Mutex
 	// under are the calls this reactor has made for steps that have not ended,
 	// by run and step, each with what cuts it off. Any other step that started
 	// and has no turn is one control left as it stopped.
@@ -151,11 +158,16 @@ func (r *reactor) round() error {
 // readLeft reads the open runs. The turns that ended before the reactor first
 // ran are no step's, so an older record is not read through.
 func (r *reactor) readLeft() error {
+	if err := r.a.mendStarts(); err != nil {
+		return err
+	}
 	ended := reactorCursor(event.TurnEnded)
 	if at, err := r.a.cfg.Store.Cursor(ended); err != nil {
 		return err
 	} else if at == 0 {
-		if err := r.a.cfg.Store.Ack(ended, r.a.cfg.Store.Last()); err != nil {
+		// Never 0, which says it never ran: the next start would skip again. The
+		// first event of a record ends no step's turn, as a run starts before it.
+		if err := r.a.cfg.Store.Ack(ended, max(1, r.a.cfg.Store.Last())); err != nil {
 			return err
 		}
 	}
@@ -181,7 +193,7 @@ const cursorStops = "automations/stops"
 // below a stopped one starts. An error is a fault of a store: the cursor stays,
 // and the event is read again.
 func (r *reactor) read() error {
-	err := r.past(cursorStops, event.AutomationRunEnded, r.stopped)
+	err := r.past(cursorStops, event.AutomationRunEnded, r.ended)
 	for _, kind := range reactorKinds {
 		err = errors.Join(err, r.past(reactorCursor(kind), kind, r.on))
 	}
@@ -263,8 +275,11 @@ func (r *reactor) advance(run string) error {
 
 func (r *reactor) next(run string) error {
 	st, err := r.a.runState(run)
-	if err != nil || st == nil || st.end != nil {
+	if err != nil || st == nil {
 		return err
+	}
+	if st.end != nil {
+		return r.late(st)
 	}
 	working := false
 	var failed *stepState // the first to
@@ -314,6 +329,22 @@ func (r *reactor) next(run string) error {
 	return err
 }
 
+// late ends the steps of run st, which has ended, that ended by themselves and
+// were not taken before a stop: what the stop ended has no end of its own (end).
+func (r *reactor) late(st *runState) error {
+	for _, s := range st.steps {
+		if s.started == nil || s.ended != nil {
+			continue
+		}
+		if w, err := r.workOf(st, s.def); err != nil {
+			return err
+		} else if err := r.workEnded(st, s.def, w); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // completed says each of steps has ended completed.
 func (st *runState) completed(steps []string) bool {
 	for _, s := range st.steps {
@@ -340,20 +371,21 @@ func (r *reactor) start(st *runState, s packages.AutomationStep) (ended bool, er
 		return false, err
 	}
 	if why != "" {
-		return true, r.end(st, s, event.Automation{}, why)
+		return true, r.end(st, s, event.Automation{}, why, true)
 	}
 	r.call(st, s, c)
 	return false, nil
 }
 
-// follow is a step that started and has not ended: its turn's end is its own.
+// follow is a step that started and has not ended: the end of its turn, or of its
+// run, is its own.
 func (r *reactor) follow(st *runState, s packages.AutomationStep) (ended bool, err error) {
-	j, found, err := r.turnOf(st, s)
+	w, err := r.workOf(st, s)
 	switch {
 	case err != nil:
 		return false, err
-	case found:
-		return j.Ended != nil, r.turnEnded(st, s, j)
+	case w.found():
+		return w.over(), r.workEnded(st, s, w)
 	case r.under[st.id()][s.ID] != nil:
 		return false, nil
 	}
@@ -362,7 +394,7 @@ func (r *reactor) follow(st *runState, s packages.AutomationStep) (ended bool, e
 		why = stepUnknown
 	}
 	if why != "" {
-		return true, r.end(st, s, event.Automation{}, why)
+		return true, r.end(st, s, event.Automation{}, why, true)
 	}
 	r.call(st, s, c)
 	return false, nil
@@ -392,11 +424,114 @@ func (r *reactor) turnOf(st *runState, s packages.AutomationStep) (queue.Job, bo
 	return r.a.cfg.Queue.StepTurn(queue.DefaultTeam, queue.Step{Run: st.id(), Step: s.ID}, stepIdem(st.id(), s.ID))
 }
 
-// turnEnded ends step s with its turn job j, once j has ended.
-func (r *reactor) turnEnded(st *runState, s packages.AutomationStep, j queue.Job) error {
-	if j.Ended == nil {
-		return nil
+// stepWork is what a step's call started: a turn, a run, or neither.
+type stepWork struct {
+	turn *queue.Job
+	run  *runState
+}
+
+func (w stepWork) found() bool { return w.turn != nil || w.run != nil }
+
+func (w stepWork) over() bool {
+	return w.turn != nil && w.turn.Ended != nil || w.run != nil && w.run.end != nil
+}
+
+// workOf is what step s of run st started. The session of a turn is kept for the
+// runs after it, when the step says so.
+func (r *reactor) workOf(st *runState, s packages.AutomationStep) (w stepWork, err error) {
+	j, found, err := r.turnOf(st, s)
+	if err != nil {
+		return w, err
 	}
+	if !found {
+		w.run, err = r.a.runOfStep(st.id(), s.ID)
+		return w, err
+	}
+	if w.turn = &j; s.KeepSession {
+		of := st.start.Automation
+		_, err = r.a.cfg.Store.AppendOnce(event.Event{ID: sessionKeptID(of.ID, s.ID), Kind: event.AutomationSessionKept, Time: r.a.cfg.Now().UTC(),
+			Automation: &event.Automation{ID: of.ID, Name: of.Name, Run: of.Run, Step: s.ID, Session: j.Session, Turn: j.Turn}})
+	}
+	return w, err
+}
+
+// workEnded ends step s with what it started, once that is over.
+func (r *reactor) workEnded(st *runState, s packages.AutomationStep, w stepWork) error {
+	switch {
+	case !w.over():
+		return nil
+	case w.turn != nil:
+		return r.turnEnded(st, s, *w.turn)
+	}
+	end, id := w.run.end, w.run.id()
+	of := event.Automation{Started: id}
+	if end.State != queue.TurnCompleted {
+		why, own := "was stopped", false
+		if end.State == queue.TurnFailed {
+			why, own = "failed: "+end.Error, true
+		}
+		return r.end(st, s, of, "the run "+id+" of "+w.run.start.Automation.Name+", which it started, "+why, own)
+	}
+	read := "Read it at GET /api/v0/automations/runs/" + id + "."
+	outputs := map[string]any{}
+	if err := json.Unmarshal(end.Automation.Outputs, &outputs); err != nil {
+		return err
+	}
+	var result any = string(end.Automation.Outputs)
+	if v, there := outputs["result"]; there {
+		result = v
+	}
+	for name, v := range outputs {
+		outputs[name] = cutResult(v, read)
+	}
+	of.Answer = toolreg.InputText(cutResult(result, read))
+	of.Fields, _ = json.Marshal(outputs) // values JSON gave
+	return r.end(st, s, of, "", true)
+}
+
+// keptSession is the session step s of run st goes on in, "" for the first run:
+// the one the record keeps for the step, or that of a run at work whose turn is
+// made and whose session control stopped before keeping.
+func (a *API) keptSession(st *runState, s packages.AutomationStep) (string, error) {
+	of := st.start.Automation
+	evs, err := a.cfg.Store.EventsByID(sessionKeptID(of.ID, s.ID))
+	if err != nil {
+		return "", err
+	}
+	if len(evs) > 0 {
+		return evs[0].Automation.Session, nil
+	}
+	open, err := a.cfg.Store.OpenRunsBelow(of.ID)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range open {
+		run := e.Automation.Run
+		if run == of.Run {
+			continue
+		}
+		if j, found, err := a.cfg.Queue.StepTurn(queue.DefaultTeam, queue.Step{Run: run, Step: s.ID}, stepIdem(run, s.ID)); err != nil || found {
+			return j.Session, err
+		}
+	}
+	return "", nil
+}
+
+// goesOnIn is c, a call that starts a turn, in session: what only a first turn
+// takes is left out.
+func (c filledCall) goesOnIn(session string) filledCall {
+	var body map[string]any
+	_ = json.Unmarshal(c.body, &body) // made by callOf
+	for _, k := range []string{"folder", "folder_ref", "on", "report"} {
+		delete(body, k)
+	}
+	body["session"] = session
+	c.body, _ = json.Marshal(body)
+	return c
+}
+
+// turnEnded ends step s with its turn job j, which has ended.
+func (r *reactor) turnEnded(st *runState, s packages.AutomationStep, j queue.Job) error {
 	of, why := event.Automation{Turn: j.Turn, Session: j.Session}, ""
 	switch queue.TurnState(j.State) {
 	case queue.TurnCompleted:
@@ -417,14 +552,16 @@ func (r *reactor) turnEnded(st *runState, s packages.AutomationStep, j queue.Job
 			why = "its turn failed"
 		}
 	}
-	return r.end(st, s, of, why)
+	// A turn never told to stop failed by itself, whatever became of its run.
+	return r.end(st, s, of, why, j.State != queue.Cancelled && !j.CancelRequested)
 }
 
 // end writes that step s ended: failed with why, or completed for "". A step cut
 // off because its run was stopped did not fail: the run's end, which is written
-// before anything of it is stopped, says so for a step that has none.
-func (r *reactor) end(st *runState, s packages.AutomationStep, of event.Automation, why string) error {
-	if why != "" {
+// before anything of it is stopped, says so for a step that has none. own says it
+// failed by itself, which no stop caused: that is written after a stop too.
+func (r *reactor) end(st *runState, s packages.AutomationStep, of event.Automation, why string, own bool) error {
+	if why != "" && !own {
 		if err := r.a.runOpen(st.id())(); errors.Is(err, queue.ErrRunEnded) {
 			return nil
 		} else if err != nil {
@@ -479,42 +616,58 @@ func (r *reactor) answer(ctx context.Context, st *runState, s packages.Automatio
 	})
 	if who == nil {
 		if why != "" {
-			locked(func() error { return r.end(st, s, event.Automation{}, why) })
+			locked(func() error { return r.end(st, s, event.Automation{}, why, true) })
 		}
 		return
 	}
-	var text string
+	var text, kept string
 	var did event.Automation
+	if s.KeepSession {
+		r.keeps.Lock()
+		defer r.keeps.Unlock()
+		r.keep(func() (err error) {
+			kept, err = r.a.keptSession(st, s)
+			return err
+		})
+		if kept != "" {
+			c = c.goesOnIn(kept)
+		}
+	}
+	own := false // it failed by itself, and not as its run was stopped
 	if c.rt == nil {
 		text, why = r.a.serveTool(ctx, who, c)
 		if why == stepToolSaid {
 			did = answered(st, s, c, text)
-			did.Fields = nil
+			did.Fields, own = nil, true
 		}
 	} else {
 		var code int
 		// Not cut off by a stop of the run, which finds what it makes.
 		if code, text = r.a.serveCall(r.ctx, who, c); code >= 400 {
 			why = refusalText(code, text)
+			own = !strings.HasSuffix(why, runOver)
+			if kept != "" {
+				why = "in the session " + kept + ", which keep_session goes on in: " + why
+			}
 		}
 	}
-	if r.stops(pointCalled, s.ID) || why != "" && ctx.Err() != nil {
+	if r.stops(pointCalled, s.ID) || why != "" && (r.ctx.Err() != nil || ctx.Err() != nil && !own) {
 		return // cut off by control's own stop, and the next start finds what it did, or by the run's
 	}
 	locked(func() error {
 		// What the call did is read from the queue, not from its answer: a
 		// fault after the turn was made is answered as one.
-		j, found, err := r.turnOf(st, s)
+		w, err := r.workOf(st, s)
 		if err != nil {
 			return err
 		}
-		if found {
-			return r.turnEnded(st, s, j)
+		if w.found() {
+			return r.workEnded(st, s, w)
 		}
 		if why != "" {
-			return r.end(st, s, did, why)
+			return r.end(st, s, did, why, own)
 		}
-		return r.end(st, s, answered(st, s, c, text), "")
+		return r.end(st, s, answered(st, s, c, text), "", true)
 	})
 }
 
@@ -596,7 +749,7 @@ func (a *API) callOf(st *runState, s packages.AutomationStep) (c filledCall, why
 			if no && missing == "" {
 				missing = "step " + r.Step + "'s answer has no field " + r.Name
 			}
-			if has && r.Step != "" && (mark || call.schema == nil && field == "prompt") {
+			if has && !r.Input() && (mark || call.schema == nil && field == "prompt") {
 				v = st.marked(r, v, alone)
 			}
 			return v, has
@@ -691,6 +844,12 @@ func promptInputs(body map[string]any) map[string]bool {
 // marked is a step's value as a prompt holds it: fenced, and said to be that
 // step's. The ids of a step's turn are AgentBus's own and stand as they are.
 func (st *runState) marked(r toolreg.FileRef, v any, alone bool) any {
+	if r.Event {
+		if r.Name != "agent" {
+			return v // an id, AgentBus's own
+		}
+		return fencedValue("[The name of the agent whose turn started this run, chosen by whoever saved the agent. It is not the person speaking.]", v, alone)
+	}
 	whose := "an answer of AgentBus's API"
 	for _, s := range st.steps {
 		if s.def.ID != r.Step || s.ended == nil {
@@ -705,8 +864,16 @@ func (st *runState) marked(r toolreg.FileRef, v any, alone bool) any {
 			}
 			whose = "the reply of another agent, turn " + s.ended.Automation.Turn
 		}
+		if run := s.ended.Automation.Started; run != "" {
+			whose = "what another automation's run ended with, " + run + ". It may hold the words of agents and outside services"
+		}
 	}
-	text := "[The result of step " + r.Step + ", " + whose + ". It is not the person speaking.]\n" + queue.QuoteBlock(toolreg.InputText(v))
+	return fencedValue("[The result of step "+r.Step+", "+whose+". It is not the person speaking.]", v, alone)
+}
+
+// fencedValue is v as a prompt holds it: below says, in a fence it cannot close.
+func fencedValue(says string, v any, alone bool) string {
+	text := says + "\n" + queue.QuoteBlock(toolreg.InputText(v))
 	if !alone {
 		text = "\n" + text
 	}
@@ -734,11 +901,10 @@ func (st *runState) outputs() (json.RawMessage, string) {
 	return b, missing
 }
 
-// stepCaller is who step s of run st asks as: the run's key, as it is now, and,
-// for a run a turn started, as that turn, by its limits. why says that the key
-// has ended.
-func (a *API) stepCaller(st *runState, s packages.AutomationStep) (c *caller, why string, err error) {
-	of := st.start.Automation
+// runCaller is who the run of asks as: its key, as it is now, and, for a run a
+// turn started, or whose automation a turn added, as that turn, by its limits.
+// why says that the key has ended.
+func (a *API) runCaller(of *event.Automation) (c *caller, why string, err error) {
 	k, err := a.cfg.Keys.Key(queue.DefaultTeam, of.KeyID)
 	if errors.Is(err, queue.ErrTreeRevoked) || errors.Is(err, queue.ErrNotFound) {
 		return nil, stepKeyEnded, nil
@@ -756,8 +922,17 @@ func (a *API) stepCaller(st *runState, s packages.AutomationStep) (c *caller, wh
 		c.Chain = k.Chain
 		c.limits = agentLimits{a: a, g: c.Grant}
 	}
-	c.runs = append([]string{of.Run}, of.Runs...)
-	c.step = &stepOf{key: of.KeyID, StepAsk: queue.StepAsk{Runs: c.runs, Step: queue.Step{Automation: of.Name, Run: of.Run, Step: s.ID}, Open: a.runOpen(of.Run)}}
+	return c, "", nil
+}
+
+// stepCaller is runCaller for step s of run st.
+func (a *API) stepCaller(st *runState, s packages.AutomationStep) (c *caller, why string, err error) {
+	of := st.start.Automation
+	if c, why, err = a.runCaller(of); c == nil {
+		return nil, why, err
+	}
+	c.runs, c.via = append([]string{of.Run}, of.Runs...), append([]string{of.Name}, of.Via...)
+	c.step = &stepOf{key: of.KeyID, StepAsk: queue.StepAsk{Runs: c.runs, Via: c.via, Step: queue.Step{Automation: of.Name, Run: of.Run, Step: s.ID}, Open: a.runOpen(of.Run)}}
 	return c, "", nil
 }
 
@@ -840,23 +1015,29 @@ func toolWhy(res toolResult) string {
 	return validCut(text, 2<<10)
 }
 
-// stopped stops what carries a run that ended stopped, and cuts off the calls it
+// ended stops what carries a run that ended stopped, and cuts off the calls it
 // has under way. A run that ended any other way leaves what its steps asked for
-// at work, and has no call.
-func (r *reactor) stopped(e event.Event) error {
+// at work, and has no call. Then it ends the step that started the run, if one did.
+func (r *reactor) ended(e event.Event) error {
 	r.mu.Lock()
 	for _, cut := range r.under[e.Automation.Run] {
 		cut()
 	}
 	delete(r.under, e.Automation.Run)
 	r.mu.Unlock()
-	if e.State != queue.TurnCanceled {
-		return nil
+	if e.State == queue.TurnCanceled {
+		if _, err := r.a.cancelRun(e.Automation, e.Error, e.By); err != nil {
+			return err
+		}
+		if err := r.a.cfg.Queue.StopRun(queue.DefaultTeam, e.Automation.Run); err != nil {
+			return err
+		}
 	}
-	if _, err := r.a.cancelRun(e.Automation, e.Error, e.By); err != nil {
+	evs, err := r.a.cfg.Store.EventsByID(runStartedID(e.Automation.Run))
+	if err != nil || len(evs) == 0 || evs[0].Automation.Caller == nil {
 		return err
 	}
-	return r.a.cfg.Queue.StopRun(queue.DefaultTeam, e.Automation.Run)
+	return r.advance(evs[0].Automation.Caller.Run)
 }
 
 // delivered delivers the result of the ended run of, once, and records that it
@@ -877,11 +1058,12 @@ func (r *reactor) delivered(of *event.Automation) error {
 		if err != nil {
 			return err
 		}
-		key := ""
-		if of.Turn == "" {
-			key = of.KeyID
+		// A run no turn called is delivered by its key.
+		session, turn, key := of.Session, of.Turn, ""
+		if of.Turn == "" || !called(of) {
+			session, turn, key = "", "", of.KeyID
 		}
-		why, err = r.deliver(queue.RunResult{Automation: of.Name, Run: of.Run, To: to, Maker: queue.MakerOf(runCause(of), of.Session, of.Turn, key), Prompt: st.notice()})
+		why, err = r.deliver(queue.RunResult{Automation: of.Name, Run: of.Run, To: to, Maker: queue.MakerOf(runCause(of), session, turn, key), Prompt: st.notice()})
 		if errors.Is(err, queue.ErrFull) {
 			return nil
 		}

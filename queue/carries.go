@@ -20,6 +20,14 @@ package queue
 // person's message to a turn of a run too: it would end with the run, unheard,
 // and the step's result would be the person's as well as the file's.
 //
+// Beside its runs, work carries via: the names of the automations on the way to
+// it, by the same function, in the same write. An automation starts neither by an
+// event nor as a step for work that has it in via (ErrCircle), so no two follow
+// each other round. via goes further than the runs do: work that follows a turn
+// without being below it, such as a turn that hears its result and a run its end
+// starts, has the turn's via and none of its runs (Cause.After). So a stop of a
+// run never reaches what only follows it, and the circle is still seen.
+//
 // Control's own work on its machines (a put-away, an archive's removal) is
 // caused by no turn and carries none, so a stop never keeps a copy from being
 // put away.
@@ -41,23 +49,33 @@ CREATE TABLE IF NOT EXISTS carries (
 	PRIMARY KEY (id, run)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS carries_run ON carries(run);
+CREATE TABLE IF NOT EXISTS carries_via (
+	id         TEXT NOT NULL,
+	automation TEXT NOT NULL,
+	PRIMARY KEY (id, automation)
+) WITHOUT ROWID;
 `
 
 // Cause is what caused new work: turns, ons, and the runs a step of one is asked
-// in. A turn that is none ("", or an API key's id) adds nothing.
-type Cause struct{ Turns, Ons, Runs []string }
+// in, with their via. After are turns it only follows: it takes their via and
+// none of their runs. A turn that is none ("", or an API key's id) adds nothing.
+type Cause struct{ Turns, Ons, Runs, Via, After []string }
 
 func (m Maker) cause() Cause { return m.from.and(Cause{Turns: []string{m.Turn}}) }
 
 // and is c and d.
 func (c Cause) and(d Cause) Cause {
-	return Cause{Turns: slices.Concat(c.Turns, d.Turns), Ons: slices.Concat(c.Ons, d.Ons), Runs: slices.Concat(c.Runs, d.Runs)}
+	return Cause{Turns: slices.Concat(c.Turns, d.Turns), Ons: slices.Concat(c.Ons, d.Ons), Runs: slices.Concat(c.Runs, d.Runs),
+		Via: slices.Concat(c.Via, d.Via), After: slices.Concat(c.After, d.After)}
 }
 
 // cause is all that caused work with links l. The turn whose result it hears
-// (ResultOf) is none of it: a session that only watches a run's is not below it.
+// (ResultOf) it only follows: a session that watches a run's is not below it.
 func (l Links) cause() Cause {
-	c := Cause{Turns: append([]string{l.AskedBy(), l.MadeBy}, l.From.Turns...), Ons: slices.Clone(l.From.Ons), Runs: slices.Clone(l.From.Runs)}
+	c := Cause{Turns: []string{l.AskedBy(), l.MadeBy}}.and(l.From)
+	if l.ResultOf != nil {
+		c.After = append(c.After, l.ResultOf.Turn)
+	}
 	if l.Step != nil {
 		c.Runs = append(c.Runs, l.Step.Run)
 	}
@@ -76,14 +94,24 @@ func (l Links) cause() Cause {
 	return c
 }
 
-// carried is the runs new work is below, as only runsFor gives them.
+// carried is what new work carries, as only runsFor gives it: the runs it is
+// below, and its via.
 type carried struct {
-	runs []string // in order, each once
-	read bool
+	runs, via []string // in order, each once
+	read      bool
 }
 
-// key is the runs as one word, as runsOf reads them.
-func (c carried) key() string { return strings.Join(c.runs, " ") }
+// runsKey is the runs as one word, as runsOf reads them.
+func (c carried) runsKey() string { return strings.Join(c.runs, " ") }
+
+// key is the runs and the via as one word, as carriesOf reads them.
+func (c carried) key() string { return c.runsKey() + "|" + strings.Join(c.via, " ") }
+
+// carriesOf is all the work whose id is the SQL id carries, as one word: two
+// jobs that differ in it never mix in one turn.
+func carriesOf(id string) string {
+	return `(` + runsOf(id) + ` || '|' || COALESCE((SELECT group_concat(automation, ' ' ORDER BY automation) FROM carries_via WHERE id = ` + id + `), ''))`
+}
 
 // runsOf is the runs of the work whose id is the SQL id, as one word.
 func runsOf(id string) string {
@@ -95,21 +123,28 @@ func runsOf(id string) string {
 // stopped under the same lock, so of the two one is always first: the work is
 // refused, or StopRun finds it.
 func (q *Queue) runsFor(db reader, team string, c Cause) (carried, error) {
-	runs := slices.Clone(c.Runs)
-	for query, refs := range map[string][]string{turnRunsSQL: c.Turns, onRunsSQL: c.Ons} {
-		for _, ref := range refs {
+	runs, via := slices.Clone(c.Runs), slices.Clone(c.Via)
+	for _, by := range []struct {
+		query string
+		refs  []string
+		after bool
+	}{{turnRunsSQL, c.Turns, false}, {onRunsSQL, c.Ons, false}, {turnRunsSQL, c.After, true}} {
+		for _, ref := range by.refs {
 			if ref == "" {
 				continue
 			}
-			more, err := column(db, query, ref, team)
+			moreRuns, moreVia, err := carriedOf(db, by.query, ref, team)
 			if err != nil {
 				return carried{}, err
 			}
-			runs = append(runs, more...)
+			if via = append(via, moreVia...); !by.after {
+				runs = append(runs, moreRuns...)
+			}
 		}
 	}
 	slices.Sort(runs)
-	runs = slices.Compact(runs)
+	slices.Sort(via)
+	runs, via = slices.Compact(runs), slices.Compact(via)
 	for _, run := range runs {
 		if q.runStopped == nil {
 			break
@@ -120,19 +155,50 @@ func (q *Queue) runsFor(db reader, team string, c Cause) (carried, error) {
 			return carried{}, ErrRunEnded
 		}
 	}
-	return carried{runs: runs, read: true}, nil
+	return carried{runs: runs, via: via, read: true}, nil
 }
 
+// What a turn's job and an on carry: each run (0) and each automation (1).
 const (
-	turnRunsSQL = `SELECT c.run FROM jobs j CROSS JOIN carries c ON c.id = j.id WHERE j.turn = ? AND j.team = ?`
-	onRunsSQL   = `SELECT c.run FROM ons o CROSS JOIN carries c ON c.id = o.id WHERE o.id = ? AND o.team = ?`
+	turnRunsSQL = `SELECT 0, c.run FROM jobs j CROSS JOIN carries c ON c.id = j.id WHERE j.turn = ?1 AND j.team = ?2
+		UNION ALL SELECT 1, v.automation FROM jobs j CROSS JOIN carries_via v ON v.id = j.id WHERE j.turn = ?1 AND j.team = ?2`
+	onRunsSQL = `SELECT 0, c.run FROM ons o CROSS JOIN carries c ON c.id = o.id WHERE o.id = ?1 AND o.team = ?2
+		UNION ALL SELECT 1, v.automation FROM ons o CROSS JOIN carries_via v ON v.id = o.id WHERE o.id = ?1 AND o.team = ?2`
 )
+
+// carriedOf reads one of them.
+func carriedOf(db reader, query string, args ...any) (runs, via []string, err error) {
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		return nil, nil, fmt.Errorf("queue: read work: %w", err)
+	}
+	for rows.Next() {
+		var automation bool
+		var s string
+		if err := rows.Scan(&automation, &s); err != nil {
+			rows.Close()
+			return nil, nil, fmt.Errorf("queue: read work: %w", err)
+		}
+		if automation {
+			via = append(via, s)
+		} else {
+			runs = append(runs, s)
+		}
+	}
+	if err := closeRows(rows); err != nil {
+		return nil, nil, fmt.Errorf("queue: read work: %w", err)
+	}
+	return runs, via, nil
+}
+
+// ErrCircle: the automation is on the way to the work it would start for.
+var ErrCircle = errors.New("queue: the automation is on the way to this work")
 
 // RunsFor is runsFor for a run about to start, which control's record keeps, and
 // for a caller a due timer asks as. It may be asked inside WithLive.
-func (q *Queue) RunsFor(team string, c Cause) ([]string, error) {
+func (q *Queue) RunsFor(team string, c Cause) (runs, via []string, err error) {
 	below, err := q.runsFor(q.rd, team, c)
-	return below.runs, err
+	return below.runs, below.via, err
 }
 
 // errNoCause: work is made and nobody read what it is below. A fault of the code.
@@ -153,6 +219,11 @@ func makeWork(tx *sql.Tx, id string, below carried, insert string, args ...any) 
 	}
 	for _, run := range below.runs {
 		if _, err := tx.Exec(`INSERT INTO carries(id, run) VALUES(?, ?)`, id, run); err != nil {
+			return nil, err
+		}
+	}
+	for _, automation := range below.via {
+		if _, err := tx.Exec(`INSERT INTO carries_via(id, automation) VALUES(?, ?)`, id, automation); err != nil {
 			return nil, err
 		}
 	}

@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/staysup/agentbus/clock"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/integration"
@@ -34,22 +35,24 @@ import (
 
 // NewAutomation is the body of POST /api/v0/automations.
 type NewAutomation struct {
-	File   string       `json:"file,omitempty" doc:"The automation's file, as text: a package of kind automation, in YAML or JSON, at most 64 KiB. This or from."`
-	From   *PackageFrom `json:"from,omitempty" doc:"An automation package control serves (GET /api/v0/packages?kind=automation), in place of file."`
-	DryRun bool         `json:"dry_run,omitempty" doc:"True: check the file and answer its plan. Nothing is stored."`
+	File   string         `json:"file,omitempty" doc:"The automation's file, as text: a package of kind automation, in YAML or JSON, at most 64 KiB. This or from."`
+	From   *PackageFrom   `json:"from,omitempty" doc:"An automation package control serves (GET /api/v0/packages?kind=automation), in place of file."`
+	With   map[string]any `json:"with,omitempty" doc:"Values of its inputs, by name, for every run whose call gives none. Required for each required input when a schedule or an event starts it. Each is kept in the record: send no secret."`
+	DryRun bool           `json:"dry_run,omitempty" doc:"True: check the file and answer its plan. Nothing is stored."`
 }
 
 // AutomationPlan is the answer to a dry run.
 type AutomationPlan struct {
-	Valid        bool       `json:"valid" doc:"The file passes the check: the same call without dry_run adds it."`
-	Field        string     `json:"field,omitempty" doc:"When not valid: the field the refusal is about, such as steps[1].with.agent."`
-	Error        string     `json:"error,omitempty" doc:"When not valid: why, and how to fix it."`
-	Name         string     `json:"name,omitempty" doc:"The name it is added under."`
-	Steps        []string   `json:"steps,omitempty" doc:"Each step in words, as the file lists them: once which steps have ended it starts, and what it calls."`
-	Agents       []PlanNeed `json:"agents,omitempty" doc:"The agents it needs. One that is not there stops no add: the step that asks it fails."`
-	Integrations []PlanNeed `json:"integrations,omitempty" doc:"The integrations it needs. One that is not there stops no add: a step that uses its tool fails."`
-	Key          string     `json:"key,omitempty" doc:"With which key its steps act."`
-	ReportTo     string     `json:"report_to,omitempty" doc:"The session a run's result goes to, as the file writes it. Absent: that of the turn that starts the run."`
+	Valid        bool         `json:"valid" doc:"The file passes the check: the same call without dry_run adds it."`
+	Field        string       `json:"field,omitempty" doc:"When not valid: the field the refusal is about, such as steps[1].with.agent."`
+	Error        string       `json:"error,omitempty" doc:"When not valid: why, and how to fix it."`
+	Name         string       `json:"name,omitempty" doc:"The name it is added under."`
+	Steps        []string     `json:"steps,omitempty" doc:"Each step in words, as the file lists them: once which steps have ended it starts, and what it calls."`
+	Agents       []PlanNeed   `json:"agents,omitempty" doc:"The agents it needs. One that is not there stops no add: the step that asks it fails."`
+	Integrations []PlanNeed   `json:"integrations,omitempty" doc:"The integrations it needs. One that is not there stops no add: a step that uses its tool fails."`
+	Key          string       `json:"key,omitempty" doc:"With which key its steps act."`
+	Lines        *policy.Spec `json:"lines,omitempty" doc:"When a schedule or an event starts it: the lines of the key made for it as it is added. Shown also when not valid because your key does not hold one."`
+	ReportTo     string       `json:"report_to,omitempty" doc:"The session a run's result goes to, as the file writes it. Absent: that of the turn that starts the run."`
 }
 
 // PlanNeed is one thing an automation needs.
@@ -60,11 +63,12 @@ type PlanNeed struct {
 
 // AutomationFacts is one automation as the list sends it.
 type AutomationFacts struct {
-	Name    string    `json:"name" doc:"Its name, unique."`
-	Version int       `json:"version" doc:"Its file's version."`
-	Title   string    `json:"title"`
-	Summary string    `json:"summary" doc:"The first line of its description."`
-	Added   time.Time `json:"added"`
+	Name    string                     `json:"name" doc:"Its name, unique."`
+	Version int                        `json:"version" doc:"Its file's version."`
+	Title   string                     `json:"title"`
+	Summary string                     `json:"summary" doc:"The first line of its description."`
+	On      *packages.AutomationStarts `json:"on" doc:"What starts it. You run it only with call."`
+	Added   time.Time                  `json:"added"`
 }
 
 // AutomationList is the answer to GET /api/v0/automations.
@@ -78,13 +82,16 @@ type AutomationView struct {
 	Digest string           `json:"digest" doc:"The SHA-256 of package, in hex: each run names the file it runs by it."`
 	Added  time.Time        `json:"added"`
 	File   packages.Package `json:"package" doc:"Its file, as control reads it."`
+	With   json.RawMessage  `json:"with,omitempty" doc:"The inputs given as it was added."`
+	Key    string           `json:"key,omitempty" doc:"When a schedule or an event starts it: the id of its own key, which those runs ask with. GET /api/v0/keys/{id} shows its lines."`
 }
 
 const (
-	badAutomation   = "the body must be one JSON object with file, the automation's file as text, or from, a package's name, and optionally dry_run"
+	badAutomation   = "the body must be one JSON object with file, the automation's file as text, or from, a package's name, and optionally with, an object of its inputs, and dry_run"
 	noAutomation    = "no such automation; GET /api/v0/automations lists them"
 	automationTaken = "an automation of that name is there already; remove it first (DELETE /api/v0/automations/{name}), or give this one another package name"
 	callerKeyWords  = "Its steps act with the key of whoever starts the run: the API key, or the key of the agent whose turn does."
+	ownKeyWords     = "A run its schedule or its event starts acts with a key of its own, made below yours as it is added, with these lines."
 )
 
 // automation is one automation as the record holds it.
@@ -158,16 +165,28 @@ func (a *API) addAutomation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, bad := a.automationAsked(c, body)
+	var vals map[string]any
+	if bad == nil {
+		vals, bad = withOf(p, body.With)
+	}
 	if body.DryRun {
-		writeJSON(w, http.StatusOK, a.automationPlan(c, p, bad))
+		writeJSON(w, http.StatusOK, a.automationPlan(c, p, vals, bad))
 		return
 	}
 	if bad != nil {
 		writeError(w, http.StatusBadRequest, bad.Error())
 		return
 	}
-	if !c.decide(a, w, "addAutomation", policy.Named(policy.Automation, p.Package)) {
+	add := policy.Ask{Action: "addAutomation", On: policy.Named(policy.Automation, p.Package)}
+	if !c.decideAsk(a, w, add) {
 		return
+	}
+	var own ownStart
+	if p.On.ByItself() {
+		var ok bool
+		if own, ok = a.ownStartOf(w, c, p, vals); !ok {
+			return
+		}
 	}
 	file, err := json.Marshal(p)
 	if err != nil {
@@ -178,27 +197,57 @@ func (a *API) addAutomation(w http.ResponseWriter, r *http.Request) {
 	id := queue.NewID("am_")
 	e := event.Event{ID: automationAddedID(id), Kind: event.AutomationAdded, Time: a.cfg.Now().UTC(), By: jobs.EventBy(c.actor()),
 		Automation: &event.Automation{ID: id, Name: p.Package, Version: p.Version, Digest: hex.EncodeToString(sum[:]), File: file}}
-	taken := false
+	if len(body.With) > 0 {
+		if e.Automation.With, err = json.Marshal(body.With); err != nil {
+			a.internal(w)
+			return
+		}
+		if len(e.Automation.With) > maxRunInputs {
+			writeError(w, http.StatusBadRequest, "with: "+runTooBig)
+			return
+		}
+	}
 	// The queue's one writer is the lock: two adds of one name, an add and a
 	// removal, or a removal and a run's start are never side by side.
-	err = a.withLive(r, func() error {
-		_, there, err := a.liveAutomation(p.Package)
-		if taken = there; err != nil || there {
+	record := func(key string) error {
+		if _, there, err := a.liveAutomation(p.Package); err != nil {
 			return err
+		} else if there {
+			return errAutomationTaken
 		}
-		_, err = a.cfg.Store.AppendOnce(e)
+		e.Automation.KeyID = key
+		_, err := a.cfg.Store.AppendOnce(e)
 		return err
-	})
+	}
+	if p.On.ByItself() {
+		by, _ := json.Marshal(e.By)
+		n := queue.NewAutomation{ID: id, Name: p.Package, Ref: c.ref(), Maker: c.maker(), By: by, Spec: own.spec, Event: own.filter, From: a.cfg.Store.Last()}
+		if s := p.On.Schedule; s != nil {
+			n.Timer = &queue.Timer{Every: s.Every, Cron: s.Cron, Timezone: s.Timezone}
+		}
+		if err = a.cfg.Queue.AddAutomation(queue.DefaultTeam, n, record); err == nil {
+			_ = a.recordKeys() // what cannot be written now is still due
+		}
+	} else {
+		err = a.withLive(r, func() error { return record("") })
+	}
+	var gap *policy.Gap
 	switch {
-	case writeRevoked(w, err):
+	case errors.As(err, &gap):
+		a.refuse(w, c, add, policy.Decision{Rule: gap.Error()})
+	case errors.Is(err, errAutomationTaken):
+		writeError(w, http.StatusConflict, automationTaken)
+	case errors.Is(err, queue.ErrTooManyKeys):
+		writeError(w, http.StatusConflict, "there are too many keys, and this automation needs one of its own: revoke one first")
+	case a.writeKeyEnded(w, r, err):
 	case err != nil:
 		a.internal(w)
-	case taken:
-		writeError(w, http.StatusConflict, automationTaken)
 	default:
-		writeJSON(w, http.StatusCreated, AutomationView{ID: id, Digest: e.Automation.Digest, Added: e.Time, File: p})
+		writeJSON(w, http.StatusCreated, AutomationView{ID: id, Digest: e.Automation.Digest, Added: e.Time, File: p, With: e.Automation.With, Key: e.Automation.KeyID})
 	}
 }
+
+var errAutomationTaken = errors.New("api: an automation of that name is there")
 
 // automationAsked is the checked package body names, as far as c may know what
 // it is checked against.
@@ -235,11 +284,12 @@ func (a *API) listAutomations(w http.ResponseWriter, r *http.Request) {
 	c, q := callerOf(r), strings.ToLower(r.URL.Query().Get("q"))
 	out := AutomationList{Automations: []AutomationFacts{}}
 	for _, m := range all {
-		if !c.keeps("listAutomations", policy.Named(policy.Automation, m.Name)) ||
+		on := policy.Named(policy.Automation, m.Name)
+		if !c.keeps("listAutomations", on) || !c.keeps("runAutomation", on) ||
 			!strings.Contains(strings.ToLower(m.Name+"\n"+m.file.Title+"\n"+m.file.Description), q) {
 			continue
 		}
-		out.Automations = append(out.Automations, AutomationFacts{Name: m.Name, Version: m.Version, Title: m.file.Title, Summary: m.file.FirstLine(), Added: m.added})
+		out.Automations = append(out.Automations, AutomationFacts{Name: m.Name, Version: m.Version, Title: m.file.Title, Summary: m.file.FirstLine(), On: m.file.On, Added: m.added})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -253,26 +303,45 @@ func (a *API) getAutomation(w http.ResponseWriter, _ *http.Request, name string)
 	case !found:
 		writeError(w, http.StatusNotFound, noAutomation)
 	default:
-		writeJSON(w, http.StatusOK, AutomationView{ID: m.ID, Digest: m.Digest, Added: m.added, File: m.file})
+		writeJSON(w, http.StatusOK, AutomationView{ID: m.ID, Digest: m.Digest, Added: m.added, File: m.file, With: m.With, Key: m.KeyID})
 	}
 }
 
-// DELETE /api/v0/automations/{id}. Its runs that have not ended end stopped in
+// automationRemoved is the event of m's removal.
+func (a *API) automationRemoved(m automation, why string, by *event.By) event.Event {
+	return event.Event{ID: automationRemovedID(m.ID), Kind: event.AutomationRemoved, Time: a.cfg.Now().UTC(), By: by, Error: why,
+		Automation: &event.Automation{ID: m.ID, Name: m.Name}}
+}
+
+// DELETE /api/v0/automations/{id}. Its ons and its key end, and its runs that have not ended end stopped in
 // the same hold of the lock, and the reactor stops their turns.
 func (a *API) removeAutomation(w http.ResponseWriter, r *http.Request, name string) {
 	found, by := false, jobs.EventBy(callerOf(r).actor())
 	var ended []string
-	err := a.withLive(r, func() error {
-		m, there, err := a.liveAutomation(name)
-		if found = there; err != nil || !there {
+	m, there, err := a.liveAutomation(name)
+	if err != nil {
+		a.internal(w)
+		return
+	}
+	if !there {
+		writeError(w, http.StatusNotFound, noAutomation)
+		return
+	}
+	actor, _ := json.Marshal(by)
+	err = a.cfg.Queue.EndAutomation(queue.DefaultTeam, m.ID, m.KeyID, callerRef(r), actor, func() error {
+		// Removed since it was read, and perhaps another added under its name.
+		now, there, err := a.liveAutomation(name)
+		if found = there && now.ID == m.ID; err != nil {
 			return err
+		}
+		if !found {
+			return errNoAutomation
 		}
 		open, err := a.cfg.Store.OpenRunsBelow(m.ID)
 		if err != nil {
 			return err
 		}
-		if _, err := a.cfg.Store.AppendOnce(event.Event{ID: "evt_ax_" + m.ID, Kind: event.AutomationRemoved, Time: a.cfg.Now().UTC(), By: by,
-			Automation: &event.Automation{ID: m.ID, Name: m.Name}}); err != nil {
+		if _, err := a.cfg.Store.AppendOnce(a.automationRemoved(m, "", by)); err != nil {
 			return err
 		}
 		for _, run := range open {
@@ -285,17 +354,23 @@ func (a *API) removeAutomation(w http.ResponseWriter, r *http.Request, name stri
 	})
 	switch {
 	case writeRevoked(w, err):
+	case errors.Is(err, errNoAutomation):
+		writeError(w, http.StatusNotFound, noAutomation)
 	case err != nil:
 		a.internal(w)
-	case !found:
-		writeError(w, http.StatusNotFound, noAutomation)
 	default:
+		if m.KeyID != "" {
+			a.keyUse.forget(m.KeyID)
+			_ = a.recordKeys() // what cannot be written now is still due
+		}
 		for _, run := range ended {
 			_ = a.cfg.Queue.StopRun(queue.DefaultTeam, run) // the reactor does it again from the record
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
+
+var errNoAutomation = errors.New("api: no such automation")
 
 // stepTools are the tools of this service, as a check that answers c reads them.
 func (a *API) stepTools(c *caller) stepTools {
@@ -346,6 +421,8 @@ type stepCall struct {
 	schema map[string]any
 	// query is call_api's query string, with its references.
 	query string
+	// kind is an integration's tool's (tool:read), "" when it is not known.
+	kind string
 }
 
 // turns says the call starts a turn, so the step ends when that turn does.
@@ -385,7 +462,7 @@ func (t stepTools) serviceCall(name, tool string) (stepCall, *packages.Refusal) 
 			if tools = append(tools, x.Name); x.Name != tool {
 				continue
 			}
-			if x.Inputs != nil {
+			if c.kind = x.Kind; x.Inputs != nil {
 				c.schema = serviceInputs(x.Inputs)
 			}
 			return c, nil
@@ -459,9 +536,6 @@ func stepCallOf(routes map[string]*route, tools stepTools, s packages.Automation
 		if bad != nil {
 			return refuse("uses", bad.Why)
 		}
-		if rt.op == "runAutomation" {
-			return refuse("uses", runInStep)
-		}
 		return stepCall{run: t.Run, rt: rt, schema: t.Inputs}, nil
 	}
 	for _, k := range sortedNames(s.With) {
@@ -498,9 +572,6 @@ func stepCallOf(routes map[string]*route, tools stepTools, s packages.Automation
 	if bad != nil {
 		return refuse(strings.Replace(bad.Field, "call.", "with.", 1), bad.Why)
 	}
-	if rt.op == "runAutomation" {
-		return refuse("with.path", runInStep)
-	}
 	c.rt = rt
 	return c, nil
 }
@@ -510,6 +581,11 @@ func stepCallOf(routes map[string]*route, tools stepTools, s packages.Automation
 func checkAutomation(routes map[string]*route, tools stepTools, p packages.Package) *packages.Refusal {
 	if p.Kind != packages.KindAutomation {
 		return nil
+	}
+	if s := p.On.Schedule; s != nil {
+		if err := queue.CheckSchedule(s.Every, s.Cron, s.Timezone, clock.Now()); err != nil {
+			return &packages.Refusal{Field: "on.schedule", Why: err.Error()}
+		}
 	}
 	turns := map[string]bool{} // each step checked, and whether it starts a turn
 	for i, s := range p.Steps {
@@ -530,6 +606,12 @@ func checkAutomation(routes map[string]*route, tools stepTools, p packages.Packa
 		if bad == nil {
 			bad = checkStepAgent(p, s, c)
 		}
+		if bad == nil && p.On.ByItself() {
+			bad = checkFixed(s, c)
+		}
+		if bad == nil && s.KeepSession {
+			bad = checkKeeps(s, c)
+		}
 		if bad != nil {
 			return in(bad)
 		}
@@ -542,6 +624,18 @@ func checkAutomation(routes map[string]*route, tools stepTools, p packages.Packa
 		}
 	}
 	return checkTurnRefs(p.Outputs, "outputs", turns)
+}
+
+// checkKeeps refuses keep_session on a step that asks no agent, or names a
+// session itself.
+func checkKeeps(s packages.AutomationStep, c stepCall) *packages.Refusal {
+	if !c.turns() {
+		return &packages.Refusal{Field: "keep_session", Why: "goes on a step that asks an agent, and " + s.Uses + " starts no turn"}
+	}
+	if text, fixed := c.given(s, c.run.Fields["session"]); text != "" || !fixed {
+		return &packages.Refusal{Field: "keep_session", Why: "keeps the session the step opened first, and this step names one itself; take one of the two out"}
+	}
+	return nil
 }
 
 // checkWith checks the inputs s gives its tool against the tool's schema. A
@@ -561,7 +655,10 @@ func checkWith(p packages.Package, s packages.AutomationStep, schema map[string]
 		if text, ok := s.With[name].(string); ok {
 			refs, alone, _ := toolreg.FileRefs(text)
 			if alone && refs[0].Step == "" {
-				got := p.Inputs.Properties[refs[0].Name].Type
+				got := "string" // an event's fields are
+				if refs[0].Input() {
+					got = p.Inputs.Properties[refs[0].Name].Type
+				}
 				if want != "" && got != want && (got != "integer" || want != "number") {
 					return bad("is a " + want + ", and input " + refs[0].Name + " is a " + got + "; give the input that type")
 				}
@@ -644,11 +741,34 @@ func eachRef(v any, field string, do func(field string, r toolreg.FileRef)) {
 
 // automationPlan is p, or why it is refused, in words. Whether what it needs is
 // there it says only as who may read that: a dry run is no way to ask.
-func (a *API) automationPlan(who *caller, p packages.Package, bad *packages.Refusal) AutomationPlan {
+func (a *API) automationPlan(who *caller, p packages.Package, vals map[string]any, bad *packages.Refusal) AutomationPlan {
 	if bad != nil {
 		return AutomationPlan{Field: bad.Field, Error: bad.Error()}
 	}
 	out := AutomationPlan{Valid: true, Name: p.Package, Key: callerKeyWords, ReportTo: p.ReportTo}
+	if p.On.ByItself() {
+		if out.Key = ownKeyWords; p.On.Call != nil {
+			out.Key += " " + callerKeyWords
+		}
+		// As the add would decide it, but for what only the add writes.
+		w := &answer{header: http.Header{}}
+		own, ok := a.ownStartOf(w, who, p, vals)
+		out.Lines = &own.spec
+		if !ok {
+			why, err := w.refusal()
+			if err != nil {
+				why = "it could not be checked now; ask again"
+			}
+			field, _, named := strings.Cut(why, ": ")
+			if !named || strings.Contains(field, " ") {
+				field = ""
+			}
+			return AutomationPlan{Field: field, Error: why}
+		}
+		if gap := policy.Covered(who.Chain, own.spec); gap != nil {
+			out.Valid, out.Field, out.Error = false, "lines."+gap.Field, "your key does not hold a line its own key needs: "+gap.Error()
+		}
+	}
 	for i, s := range p.Steps {
 		c, _ := stepCallOf(a.routes, a.stepTools(who), s)
 		var with []string
@@ -658,6 +778,11 @@ func (a *API) automationPlan(who *caller, p packages.Package, bad *packages.Refu
 		ends := "It ends with the call's answer."
 		if c.turns() {
 			ends = "It ends when the turn it starts ends."
+			if s.KeepSession {
+				ends += " Every run goes on in the session the first opened."
+			}
+		} else if c.rt != nil && c.rt.op == "runAutomation" {
+			ends = "It ends when the run it starts ends."
 		}
 		after := "At once"
 		switch needs := p.NeedsOf(i); {

@@ -661,7 +661,7 @@ func CheckFile(name string, data []byte) (Package, error) {
 	return p, nil
 }
 
-func sortedKeys(m map[string]any) []string {
+func sortedKeys[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
 		out = append(out, k)

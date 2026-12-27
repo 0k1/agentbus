@@ -198,7 +198,7 @@ func TestLoadFixtureRegistry(t *testing.T) {
 	for _, p := range s.List("") {
 		names = append(names, p.Package+":"+p.Source)
 	}
-	if got := strings.Join(names, " "); got != "test_lead:builtin test_plain:builtin github:builtin" {
+	if got := strings.Join(names, " "); got != "test_lead:builtin test_plain:builtin github:builtin run_automation:builtin" {
 		t.Fatalf("loaded %s", got)
 	}
 	if len(s.List(KindProgram)) != 0 || len(s.List(KindAgent)) != 2 || len(s.List(KindIntegration)) != 1 || len(s.List(KindPolicy)) != 0 {

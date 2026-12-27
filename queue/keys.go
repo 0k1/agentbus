@@ -636,8 +636,8 @@ func (q *Queue) MadeBelow(team, id string) (keys []Key, ons []On, err error) {
 	}
 	for _, on := range live {
 		by := on.Maker.Ref()
-		if on.Timer != nil {
-			by = on.Timer.Key // a timer ends with the key it asks with
+		if key := on.AsksWith(); key != "" {
+			by = key // it ends with the key it asks with
 		}
 		if !Listed(on.Event) || by == "" {
 			continue
@@ -748,7 +748,7 @@ func revokeTx(tx *sql.Tx, team, id string, actor json.RawMessage, now time.Time)
 	if _, err := tx.Exec(`UPDATE api_keys SET revoked = ?, revoked_actor = ?, revoked_due = `+nextDue+` WHERE id = ?`, nanos(now), string(actor), id); err != nil {
 		return k, fmt.Errorf("queue: revoke key: %w", err)
 	}
-	return k, endTimersTx(tx, team, id, now)
+	return k, endKeyOnsTx(tx, team, id, now)
 }
 
 // KeyUsed notes that key id was used at now, to the minute.
