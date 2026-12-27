@@ -1179,6 +1179,9 @@ type Queue struct {
 	// watchMu: one check of the ons over a session at a time, and no on
 	// made or removed during one (FireWatchOns, RegisterWatchOn, RemoveOn).
 	watchMu sync.Mutex
+	// runStopped reads whether an automation's run was stopped
+	// (ReadRunStoppedWith).
+	runStopped RunStopped
 	// made reads whether AgentBus made a session (ReadMadeWith), for a
 	// turn job's Spec.Made.
 	made MadeReader
@@ -2045,6 +2048,11 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, session
 		}
 		if s := asked.Step; s != nil {
 			if err := s.Open(); err != nil {
+				return err
+			}
+		}
+		if kind == KindTurn || kind == KindExec {
+			if err := q.refuseStopped(tx, team, links); err != nil {
 				return err
 			}
 		}

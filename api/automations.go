@@ -52,7 +52,7 @@ type AutomationPlan struct {
 // PlanNeed is one thing an automation needs.
 type PlanNeed struct {
 	Name string `json:"name"`
-	Met  bool   `json:"met" doc:"It is there now."`
+	Met  *bool  `json:"met,omitempty" doc:"Whether it is there now. Absent when your key may not read it (getAgent, getIntegration)."`
 }
 
 // AutomationFacts is one automation as the list sends it.
@@ -156,7 +156,7 @@ func (a *API) addAutomation(w http.ResponseWriter, r *http.Request) {
 	}
 	p, bad := a.automationAsked(body)
 	if body.DryRun {
-		writeJSON(w, http.StatusOK, a.automationPlan(p, bad))
+		writeJSON(w, http.StatusOK, a.automationPlan(c, p, bad))
 		return
 	}
 	if bad != nil {
@@ -263,7 +263,7 @@ func (a *API) removeAutomation(w http.ResponseWriter, r *http.Request, name stri
 		if found = there; err != nil || !there {
 			return err
 		}
-		open, err := a.openRuns()
+		open, err := a.cfg.Store.OpenRuns()
 		if err != nil {
 			return err
 		}
@@ -290,7 +290,7 @@ func (a *API) removeAutomation(w http.ResponseWriter, r *http.Request, name stri
 		writeError(w, http.StatusNotFound, noAutomation)
 	default:
 		for _, run := range ended {
-			_ = a.stopStepTurns(run) // the reactor does it again from the record
+			_ = a.cfg.Queue.StopRun(queue.DefaultTeam, run) // the reactor does it again from the record
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
@@ -354,8 +354,8 @@ func stepCallOf(routes map[string]*route, tools toolNamed, s packages.Automation
 		if bad != nil {
 			return refuse("uses", bad.Why)
 		}
-		if why := onceOnly(rt); why != "" {
-			return refuse("uses", why)
+		if rt.op == "runAutomation" {
+			return refuse("uses", runInStep)
 		}
 		return stepCall{run: t.Run, rt: rt, schema: t.Inputs}, nil
 	}
@@ -393,25 +393,11 @@ func stepCallOf(routes map[string]*route, tools toolNamed, s packages.Automation
 	if bad != nil {
 		return refuse(strings.Replace(bad.Field, "call.", "with.", 1), bad.Why)
 	}
-	if why := onceOnly(rt); why != "" {
-		return refuse("with.path", why)
+	if rt.op == "runAutomation" {
+		return refuse("with.path", runInStep)
 	}
 	c.rt = rt
 	return c, nil
-}
-
-// onceOnly is why a step may not call rt: it makes something new and takes no
-// idempotency_key, so a call sent again after control stopped would make it
-// twice. A stop makes nothing.
-func onceOnly(rt *route) string {
-	named := rt.method + " " + rt.path
-	switch {
-	case rt.op == "runAutomation":
-		return runInStep
-	case rt.method == http.MethodPost && !structFields(rt.body)["idempotency_key"] && !strings.HasSuffix(rt.path, "/stop"):
-		return named + " makes something new and takes no idempotency_key, so a step cannot call it safely twice; use a route that takes one, or ask an agent to do it"
-	}
-	return ""
 }
 
 // checkAutomation checks the steps of p against the tools and the routes. It is
@@ -548,8 +534,9 @@ func eachRef(v any, field string, do func(field string, r toolreg.FileRef)) {
 	}
 }
 
-// automationPlan is p, or why it is refused, in words.
-func (a *API) automationPlan(p packages.Package, bad *packages.Refusal) AutomationPlan {
+// automationPlan is p, or why it is refused, in words. Whether what it needs is
+// there it says only as who may read that: a dry run is no way to ask.
+func (a *API) automationPlan(who *caller, p packages.Package, bad *packages.Refusal) AutomationPlan {
 	if bad != nil {
 		return AutomationPlan{Field: bad.Field, Error: bad.Error()}
 	}
@@ -572,13 +559,22 @@ func (a *API) automationPlan(p packages.Package, bad *packages.Refusal) Automati
 	}
 	if p.Needs != nil {
 		for _, n := range p.Needs.Agents {
-			id, why := a.namedAgentID(ids.AgentID(n))
-			_, err := a.resolveAgent(id)
-			out.Agents = append(out.Agents, PlanNeed{Name: n, Met: why == "" && err == nil})
+			need := PlanNeed{Name: n}
+			if who.Decide(policy.Ask{Action: "getAgent", On: policy.Named(policy.Agent, n)}).Allow {
+				id, why := a.namedAgentID(ids.AgentID(n))
+				_, err := a.resolveAgent(id)
+				met := why == "" && err == nil
+				need.Met = &met
+			}
+			out.Agents = append(out.Agents, need)
 		}
 		for _, n := range p.Needs.Integrations {
-			_, kept := a.cfg.Integrations.Get(n)
-			out.Integrations = append(out.Integrations, PlanNeed{Name: n, Met: kept})
+			need := PlanNeed{Name: n}
+			if who.Decide(policy.Ask{Action: "getIntegration"}).Allow { // as its route asks
+				_, met := a.cfg.Integrations.Get(n)
+				need.Met = &met
+			}
+			out.Integrations = append(out.Integrations, need)
 		}
 	}
 	return out

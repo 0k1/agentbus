@@ -69,3 +69,35 @@ func (s *Store) wholeEvents(query string, args ...any) ([]event.Event, error) {
 	}
 	return out, nil
 }
+
+// indexed says e starts or ends a run, so it has its place in open_runs.
+func indexed(e event.Event) bool {
+	return e.Automation != nil && (e.Kind == event.AutomationRunStarted || e.Kind == event.AutomationRunEnded)
+}
+
+// indexRun keeps open_runs with e, in e's own write.
+func indexRun(x execer, e event.Event) error {
+	query, args := `DELETE FROM open_runs WHERE run = ?`, []any{e.Automation.Run}
+	if e.Kind == event.AutomationRunStarted {
+		query, args = `INSERT INTO open_runs(run, seq) VALUES(?, ?) ON CONFLICT DO NOTHING`, append(args, e.Seq)
+	}
+	if _, err := x.Exec(query, args...); err != nil {
+		return fmt.Errorf("store: index a run: %w", err)
+	}
+	return nil
+}
+
+// indexRunsSQL makes open_runs of the events, and marks it made.
+const indexRunsSQL = `DELETE FROM open_runs;
+	INSERT INTO open_runs(run, seq)
+		SELECT json_extract(data, '$.automation.run'), MIN(seq) FROM events WHERE kind = 'automation.run.started'
+			AND json_extract(data, '$.automation.run') NOT IN
+				(SELECT json_extract(data, '$.automation.run') FROM events WHERE kind = 'automation.run.ended')
+		GROUP BY 1;
+	INSERT INTO meta(key, value) VALUES('open_runs', '1') ON CONFLICT DO NOTHING;`
+
+const openRunsSQL = `SELECT e.seq, e.data FROM open_runs o CROSS JOIN events e ON e.seq = o.seq ORDER BY o.seq`
+
+// OpenRuns are the automation.run.started events of the runs that have not
+// ended, oldest first, however many have.
+func (s *Store) OpenRuns() ([]event.Event, error) { return s.wholeEvents(openRunsSQL) }

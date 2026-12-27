@@ -8,14 +8,15 @@ package api
 //	automation.run.started, automation.step.ended -> start the step that is
 //	    next, or end the run
 //	turn.ended, of a step's turn                  -> automation.step.ended
-//	automation.run.ended                          -> stop the turn that still
-//	    works, and deliver the result to the session whose turn started the run
+//	automation.run.ended                          -> stop the turns below it that
+//	    still work, if it was stopped; and, apart from that, deliver the result to
+//	    the session whose turn started the run
 //
 // A step is started in three writes, and control may stop between any two:
 //
 //	automation.step.started, then the call, then automation.step.ended.
 //
-// As it starts, the reactor goes over the runs that have not ended (resume). A
+// Once started, the reactor goes over the runs that have not ended (round). A
 // step with no end whose call made a turn is that turn's: it waits for it. One
 // whose call made none is called again, when the call can be made twice (a
 // read, or a route that takes an idempotency key, which is fixed by the run
@@ -28,7 +29,7 @@ package api
 //
 // A call may take its time, so each has a goroutine of its own, and no run
 // holds back another. Nothing waits there: one that control stops is found
-// again by resume.
+// again so.
 
 import (
 	"bytes"
@@ -36,6 +37,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -73,10 +75,10 @@ type reactor struct {
 	ctx     context.Context
 	deliver DeliverRun
 	calls   sync.WaitGroup
-	// left are the open runs resume has yet to go over; nil before it has read
-	// them. A fault stops it there, and the next try goes on from there: a run
-	// gone over twice could have its call made while the first is under way.
-	left []event.Event
+	// left are the runs control left open as it stopped, and that have not been
+	// gone over since: no call of theirs is under way (advance). nil before they
+	// are read.
+	left map[string]bool
 	// stopAt, when set, says the reactor stops at a point of a step, as
 	// control stopping there would. Only a test sets it.
 	stopAt func(point, step string) bool
@@ -98,17 +100,8 @@ const (
 func (a *API) RunAutomations(ctx context.Context, deliver DeliverRun) {
 	r := &reactor{a: a, ctx: ctx, deliver: deliver}
 	defer r.calls.Wait()
-	resumed := false
 	for wait := a.cfg.Store.Wait(ctx); ctx.Err() == nil; {
-		var err error
-		if !resumed {
-			err = r.resume()
-			resumed = err == nil
-		}
-		if err == nil {
-			err = r.read()
-		}
-		if err != nil && a.cfg.Logf != nil && ctx.Err() == nil {
+		if r.round() != nil && a.cfg.Logf != nil && ctx.Err() == nil {
 			a.cfg.Logf("automation.reactor_failed") // tried again at the next signal
 		}
 		if _, ok := <-wait; !ok {
@@ -117,28 +110,27 @@ func (a *API) RunAutomations(ctx context.Context, deliver DeliverRun) {
 	}
 }
 
-// reactorKinds are the kinds the reactor reads, each past a cursor of its own,
-// so a delivery that waits for a full queue holds back no step.
-var reactorKinds = []event.Kind{event.AutomationRunStarted, event.AutomationStepEnded, event.TurnEnded, event.AutomationRunEnded}
-
-func reactorCursor(k event.Kind) string { return "automations/" + string(k) }
-
-// resume goes over the runs control left open. The turns that ended before the
-// reactor first ran are no step's, so an older record is not read through.
-func (r *reactor) resume() error {
+// round reads what is new, and goes over what is left of the runs control left
+// open, reading what is new after each: a new run never waits for the old ones,
+// nor does one run for another that cannot be gone over.
+func (r *reactor) round() error {
 	if r.left == nil {
 		if err := r.readLeft(); err != nil {
 			return err
 		}
 	}
-	for ; len(r.left) > 0; r.left = r.left[1:] {
-		if err := r.advance(r.left[0].Automation.Run, true); err != nil {
-			return err
+	err := r.read()
+	for _, run := range slices.Sorted(maps.Keys(r.left)) {
+		if r.ctx.Err() != nil {
+			break
 		}
+		err = errors.Join(err, r.advance(run), r.read())
 	}
-	return nil
+	return err
 }
 
+// readLeft reads the open runs. The turns that ended before the reactor first
+// ran are no step's, so an older record is not read through.
 func (r *reactor) readLeft() error {
 	ended := reactorCursor(event.TurnEnded)
 	if at, err := r.a.cfg.Store.Cursor(ended); err != nil {
@@ -148,35 +140,75 @@ func (r *reactor) readLeft() error {
 			return err
 		}
 	}
-	open, err := r.a.openRuns()
+	open, err := r.a.cfg.Store.OpenRuns()
 	if err != nil {
 		return err
 	}
-	r.left = append([]event.Event{}, open...)
+	r.left = map[string]bool{}
+	for _, e := range open {
+		r.left[e.Automation.Run] = true
+	}
 	return nil
 }
+
+// reactorKinds are the kinds that move a run on, each past a cursor of its own.
+var reactorKinds = []event.Kind{event.AutomationRunStarted, event.AutomationStepEnded, event.TurnEnded}
+
+func reactorCursor(k event.Kind) string { return "automations/" + string(k) }
+
+// The two things left to do for a run that has ended, each past a cursor of its
+// own, so neither waits for the other.
+const (
+	cursorStops      = "automations/stops"
+	cursorDeliveries = "automations/deliveries"
+)
 
 // read handles each event past the cursors. An error is a fault of a store: the
 // cursor stays, and the event is read again.
 func (r *reactor) read() (err error) {
-	const page = 100
 	for _, kind := range reactorKinds {
-		for more := true; more && r.ctx.Err() == nil; {
-			at, cerr := r.a.cfg.Store.Cursor(reactorCursor(kind))
-			evs, rerr := r.a.cfg.Store.WholeEvents(kind, at, page)
-			if err = errors.Join(err, cerr, rerr); cerr != nil || rerr != nil {
-				break
+		err = errors.Join(err, r.past(reactorCursor(kind), kind, false, r.on))
+	}
+	return errors.Join(err,
+		r.past(cursorStops, event.AutomationRunEnded, true, r.stopped),
+		r.past(cursorDeliveries, event.AutomationRunEnded, true, r.delivered))
+}
+
+// errWaits: what the event asks for cannot be done yet, and is no fault.
+var errWaits = errors.New("api: it waits")
+
+// past does do for each event of kind past cursor, and moves the cursor. An
+// error holds the cursor before that event. each says that the events after it
+// are done all the same, and once more when the cursor gets past it: do is then
+// safe to repeat.
+func (r *reactor) past(cursor string, kind event.Kind, each bool, do func(event.Event) error) error {
+	const page = 100
+	at, err := r.a.cfg.Store.Cursor(cursor)
+	if err != nil {
+		return err
+	}
+	held := false
+	for more := true; more && r.ctx.Err() == nil; {
+		evs, rerr := r.a.cfg.Store.WholeEvents(kind, at, page)
+		if rerr != nil {
+			return errors.Join(err, rerr)
+		}
+		more = len(evs) == page
+		for _, e := range evs {
+			at = e.Seq
+			derr := do(e)
+			if derr == nil && !held {
+				derr = r.a.cfg.Store.Ack(cursor, e.Seq)
 			}
-			more = len(evs) == page
-			for _, e := range evs {
-				herr := r.on(e)
-				if herr == nil {
-					herr = r.a.cfg.Store.Ack(reactorCursor(kind), e.Seq)
-				}
-				if herr != nil {
-					err, more = errors.Join(err, herr), false
-					break
-				}
+			if derr == nil {
+				continue
+			}
+			held = true
+			if !errors.Is(derr, errWaits) {
+				err = errors.Join(err, derr)
+			}
+			if !each {
+				return err
 			}
 		}
 	}
@@ -184,10 +216,7 @@ func (r *reactor) read() (err error) {
 }
 
 func (r *reactor) on(e event.Event) error {
-	switch e.Kind {
-	case event.AutomationRunEnded:
-		return r.ended(e.Automation.Run)
-	case event.TurnEnded:
+	if e.Kind == event.TurnEnded {
 		j, err := r.a.cfg.Queue.JobByTurn(queue.DefaultTeam, e.Turn)
 		if errors.Is(err, queue.ErrNotFound) || err == nil && j.Links.Step == nil {
 			return nil
@@ -195,14 +224,22 @@ func (r *reactor) on(e event.Event) error {
 		if err != nil {
 			return err
 		}
-		return r.advance(j.Links.Step.Run, false)
+		return r.advance(j.Links.Step.Run)
 	}
-	return r.advance(e.Automation.Run, false)
+	return r.advance(e.Automation.Run)
 }
 
-// advance does what is next in run. resumed says control has just started, so
-// no call of its is under way.
-func (r *reactor) advance(run string, resumed bool) error {
+// advance does what is next in run. For one control left open (left), the first
+// time that is done says no call of its is under way, whatever led here.
+func (r *reactor) advance(run string) error {
+	err := r.next(run, r.left[run])
+	if err == nil {
+		delete(r.left, run)
+	}
+	return err
+}
+
+func (r *reactor) next(run string, resumed bool) error {
 	st, err := r.a.runState(run)
 	if err != nil || st == nil || st.end != nil {
 		return err
@@ -265,7 +302,7 @@ func (r *reactor) follow(st *runState, s packages.AutomationStep, resumed bool) 
 		return nil // its call is under way
 	}
 	c, why := r.a.callOf(st, s)
-	if why == "" && !c.twice() {
+	if why == "" && !repeats(c.rt) {
 		why = stepUnknown
 	}
 	if why != "" {
@@ -356,7 +393,7 @@ func (r *reactor) call(st *runState, s packages.AutomationStep, c filledCall) {
 	}
 	code, text := r.a.serveCall(r.ctx, who, c)
 	if r.stops(pointCalled, s.ID) || code >= 400 && r.ctx.Err() != nil {
-		return // cut off by control's own stop: resume finds what it did
+		return // cut off by control's own stop: the next start finds what it did
 	}
 	r.keep(func() error {
 		// What the call did is read from the queue, not from its answer: a
@@ -436,11 +473,6 @@ type filledCall struct {
 	body           []byte
 	// with is the step's inputs as filled, for the record.
 	with map[string]any
-}
-
-// twice says the call can be made again when its end is not known.
-func (c filledCall) twice() bool {
-	return c.method == http.MethodGet || structFields(c.rt.body)["idempotency_key"]
 }
 
 // callOf is the call of step s of run st, or why it cannot be made. The same
@@ -634,12 +666,23 @@ func (a *API) serveCall(ctx context.Context, who *caller, c filledCall) (code in
 	return rec.code, strings.TrimSpace(rec.body.String())
 }
 
-// ended does what is left of a run that has ended: its turn that still works is
-// stopped, and its result is delivered.
-func (r *reactor) ended(run string) error {
-	if err := r.a.stopStepTurns(run); err != nil {
-		return err
+// stopped stops the turns below a run that ended stopped. A run that ended any
+// other way leaves what its steps asked for at work.
+func (r *reactor) stopped(e event.Event) error {
+	if e.State != queue.TurnCanceled {
+		return nil
 	}
+	err := r.a.cfg.Queue.StopRun(queue.DefaultTeam, e.Automation.Run)
+	if errors.Is(err, queue.ErrClaimed) {
+		return errWaits
+	}
+	return err
+}
+
+// delivered delivers the result of a run that has ended, once: a result refused
+// before stays so.
+func (r *reactor) delivered(e event.Event) error {
+	run := e.Automation.Run
 	st, err := r.a.runState(run)
 	if err != nil || st == nil || st.end == nil {
 		return err
@@ -648,11 +691,18 @@ func (r *reactor) ended(run string) error {
 	if of.Turn == "" || r.deliver == nil {
 		return nil
 	}
+	refused := "evt_ad_" + run
+	if _, told, err := r.a.cfg.Store.EventByID(of.Session, "", refused); err != nil || told {
+		return err
+	}
 	why, err := r.deliver(queue.RunResult{Automation: of.Name, Run: run, Maker: queue.Maker{Session: of.Session, Turn: of.Turn}, Prompt: st.notice()})
+	if errors.Is(err, queue.ErrFull) {
+		return errWaits
+	}
 	if err != nil || why == "" {
 		return err
 	}
-	_, err = r.a.cfg.Store.AppendOnce(event.Event{ID: "evt_ad_" + run, Kind: event.DeliveryRefused, Time: r.a.cfg.Now().UTC(), Session: of.Session, Error: why,
+	_, err = r.a.cfg.Store.AppendOnce(event.Event{ID: refused, Kind: event.DeliveryRefused, Time: r.a.cfg.Now().UTC(), Session: of.Session, Error: why,
 		Origin: &event.Origin{Kind: event.OriginResult, TurnKind: queue.ResultAutomation, Automation: of.Name, Run: run}})
 	return err
 }

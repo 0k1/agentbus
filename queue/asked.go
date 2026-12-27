@@ -413,6 +413,8 @@ func (q *Queue) deliver(team, toSession string, maker Maker, d delivery, to func
 		return "", endedWhy(err) + ", so the result was not delivered", nil
 	case errors.Is(err, ErrNoAgentKey):
 		return "", "the session's agent is not a saved agent, so the result was not delivered", nil
+	case errors.Is(err, ErrRunEnded):
+		return "", "the automation's run that asked for the work was stopped, so the result was not delivered", nil
 	case errors.Is(err, ErrFull):
 		return "", "", ErrFull
 	case errors.Is(err, ErrSessionClosed):

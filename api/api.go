@@ -294,6 +294,9 @@ func New(cfg Config) (*API, error) {
 		hosts:    []string{"127.0.0.1:" + cfg.Port, "localhost:" + cfg.Port, "[::1]:" + cfg.Port},
 		streams:  make(chan struct{}, MaxStreams),
 		previews: newSessionGate()}
+	if cfg.Queue != nil {
+		cfg.Queue.ReadRunStoppedWith(a.runStopped)
+	}
 	// Validate the default apps against the route table, as createTool does a
 	// custom one: a default app that steps through a route since changed (a
 	// renamed op, a route a turn token may no longer call) stops the service,

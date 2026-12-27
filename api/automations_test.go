@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/toolreg"
 )
 
 // gapScan is section 1's file of the design, less what a later release brings.
@@ -84,7 +86,7 @@ func (x *autoEnv) restart(t *testing.T, stopAt func(point, step string) bool) {
 	x.r = &reactor{a: x.api, ctx: context.Background(), stopAt: stopAt, deliver: func(r queue.RunResult) (string, error) {
 		return x.q.DeliverRun(queue.DefaultTeam, r, nil, nil)
 	}}
-	if err := x.r.resume(); err != nil {
+	if err := x.r.round(); err != nil {
 		t.Fatal(err)
 	}
 	x.settle(t)
@@ -602,7 +604,7 @@ func TestARunsResultIsDeliveredOnce(t *testing.T) {
 	x.finish(t, x.theTurn(t, run, "file"), "two issues", "")
 	evs, _ := x.store.WholeEvents(event.AutomationRunEnded, 0, 10)
 	for range 2 {
-		if len(evs) != 1 || x.r.on(evs[0]) != nil {
+		if len(evs) != 1 || x.r.delivered(evs[0]) != nil {
 			t.Fatalf("%d ends", len(evs))
 		}
 	}
@@ -689,8 +691,8 @@ func TestAStopWhileATurnWorks(t *testing.T) {
 	}
 	x.settle(t)
 	x.want(t, run, "canceled", "canceled", "waiting")
-	if code, _ := with(t, x.env, token, "POST", "/api/v0/automations/runs/"+run+"/stop", ""); code != http.StatusConflict {
-		t.Errorf("a second stop: %d", code)
+	if code, again := with(t, x.env, token, "POST", "/api/v0/automations/runs/"+run+"/stop", ""); code != http.StatusOK || again != raw {
+		t.Errorf("a second stop: %d %s, first %s", code, again, raw)
 	}
 	x.finish(t, x.theTurn(t, beside, "scan"), "a reply", "")
 	file := x.theTurn(t, beside, "file")
@@ -699,6 +701,9 @@ func TestAStopWhileATurnWorks(t *testing.T) {
 	}
 	x.finish(t, file, "done", "")
 	x.want(t, beside, "completed", "completed", "completed")
+	if code, _ := with(t, x.env, token, "POST", "/api/v0/automations/runs/"+beside+"/stop", ""); code != http.StatusConflict {
+		t.Errorf("a stop of a run that ended by itself: %d", code)
+	}
 
 	// The stop is in the record and control stops before the turn is.
 	run = x.run(t, token, "gap_scan", `{}`)
@@ -890,7 +895,7 @@ func TestAutomationLines(t *testing.T) {
 	var plan AutomationPlan
 	if code != 200 || json.Unmarshal([]byte(raw), &plan) != nil || !plan.Valid || len(plan.Steps) != 2 ||
 		!strings.Contains(plan.Steps[1], "Once scan has ended, file calls ask_agent (POST /api/v0/turns)") ||
-		!slices.Equal(plan.Agents, []PlanNeed{{"Scout", true}, {"Steward", true}}) || !slices.Equal(plan.Integrations, []PlanNeed{{"github", false}}) {
+		!strings.Contains(raw, `"agents":[{"name":"Scout","met":true},{"name":"Steward","met":true}],"integrations":[{"name":"github","met":false}]`) {
 		t.Errorf("the plan: %d %s", code, raw)
 	}
 	if n := len(kindEvents(t, x.env, event.AutomationAdded)); n != 0 {
@@ -931,4 +936,319 @@ func madeWith(t *testing.T, x *autoEnv, lines string) string {
 		t.Fatalf("make a key: %d %s", code, raw)
 	}
 	return m.Key
+}
+
+// Every POST of the API that a tool or a step may call is safe to send again:
+// it takes the key of a repeat, or is one of the two stops, whose second time
+// was read. One that is neither is refused alike to both.
+func TestWhatMayBeCalledAgain(t *testing.T) {
+	t.Parallel()
+	rs := routeIndex()
+	var kept []string
+	for _, rt := range rs {
+		if rt.method != http.MethodPost {
+			continue
+		}
+		_, bad := packageRoute(rs, toolreg.Run{Method: rt.method, Path: rt.path})
+		if bad == nil && !structFields(rt.body)["idempotency_key"] {
+			kept = append(kept, rt.op)
+		}
+	}
+	slices.Sort(kept)
+	if !slices.Equal(kept, []string{"stopRun", "stopTurn"}) {
+		t.Errorf("called again with no key: %v", kept)
+	}
+	x := newAutoEnv(t)
+	for _, act := range []string{"update", "discard", "close", "apply"} {
+		path := "/api/v0/workspaces/{inputs.x}/" + act
+		tool := `{"package":"one_tool","kind":"tool","version":1,"title":"T","description":"D.","inputs":{"type":"object","properties":{"x":{"type":"string"}},"required":["x"]},"call":{"method":"POST","path":"` + path + `"}}`
+		code, raw := with(t, x.env, token, "POST", "/api/v0/packages/check", tool)
+		if !strings.Contains(raw, "takes no idempotency_key") {
+			t.Errorf("a tool of %s: %d %s", path, code, raw)
+		}
+		step := callFile(`{method: POST, path: "/api/v0/workspaces/{steps.scan.session}/` + act + `"}`)
+		if code, raw := x.addAs(t, token, step, false); code != http.StatusBadRequest || !strings.Contains(raw, "steps[1].with.path") || !strings.Contains(raw, "takes no idempotency_key") {
+			t.Errorf("a step of %s: %d %s", path, code, raw)
+		}
+	}
+}
+
+// Who may stop a run and not read it is told no more than that it is stopped,
+// and a dry run tells what is there only to who may read that.
+func TestAnAnswerIsNoMoreThanItsAction(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	x.add(t, gapScan)
+	run := x.run(t, token, "gap_scan", `{"inputs":{"repo":"private/words"}}`)
+	x.finish(t, x.theTurn(t, run, "scan"), "private reply", "")
+	stopper := madeWith(t, x, `{"allow":[{"action":"stopRun"},{"action":"checkAutomation"}]}`)
+	if code, _ := with(t, x.env, stopper, "GET", "/api/v0/automations/runs/"+run, ""); code != http.StatusForbidden {
+		t.Fatalf("it reads the run: %d", code)
+	}
+	for range 2 {
+		code, raw := with(t, x.env, stopper, "POST", "/api/v0/automations/runs/"+run+"/stop", "")
+		if want := `{"run":"` + run + `","state":"canceled"}`; code != http.StatusOK || strings.TrimSpace(raw) != want {
+			t.Errorf("stop: %d %s, want %s", code, raw, want)
+		}
+	}
+	code, raw := x.addAs(t, stopper, gapScan, true)
+	if code != http.StatusOK || !strings.Contains(raw, `"agents":[{"name":"Scout"},{"name":"Steward"}]`) || !strings.Contains(raw, `"integrations":[{"name":"github"}]`) {
+		t.Errorf("the plan: %d %s", code, raw)
+	}
+}
+
+// asks is a turn asked for with the token of turn by, in a session of its own.
+func (x *autoEnv) asks(t *testing.T, by, agent string) queue.Job {
+	t.Helper()
+	code, raw := with(t, x.env, "tok_"+by, "POST", "/api/v0/turns", `{"agent":"`+agent+`","prompt":"below `+by+`"}`)
+	var st Started
+	if code != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil {
+		t.Fatalf("ask as %s: %d %s", by, code, raw)
+	}
+	return turnJob(t, x.env, st.Turn)
+}
+
+// openTurns are the turns of the queue that have not ended nor been told to.
+func (x *autoEnv) openTurns(t *testing.T) (out []string) {
+	t.Helper()
+	for _, j := range x.jobs(t) {
+		if j.Ended == nil && !j.CancelRequested {
+			out = append(out, j.Turn)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// A stop reaches every turn below the run's steps, also below a step that has
+// ended, and nothing beside or above it. One asked for after the stop does not
+// start: before the reactor heard of the stop, and after a restart in between.
+func TestAStoppedRunLeavesNoTurnBelowIt(t *testing.T) {
+	t.Parallel()
+	for _, restart := range []bool{false, true} {
+		x := newAutoEnv(t)
+		x.add(t, gapScan)
+		own, m := x.folderRef(t, namedDir(t, "own"))
+		caller := x.copyTurn(t, own, m)
+		run := x.run(t, "tok_"+caller.Turn, "gap_scan", `{}`)
+		scan := x.theTurn(t, run, "scan")
+		x.finish(t, scan, "a reply", "")
+		child := x.asks(t, scan.Turn, "Writer")
+		grandchild := x.asks(t, child.Turn, "Writer")
+		beside := x.asks(t, caller.Turn, "Writer")
+		file := x.theTurn(t, run, "file")
+		of := x.asks(t, file.Turn, "Writer")
+		before := x.openTurns(t)
+		for _, j := range []queue.Job{child, grandchild, file, of, beside} {
+			if !slices.Contains(before, j.Turn) {
+				t.Fatalf("turn %s is not open before the stop", j.Turn)
+			}
+		}
+
+		if restart {
+			// Control stops with the stop in the record and no turn stopped.
+			evs, err := x.store.EventsByID(runStartedID(run))
+			if err != nil || len(evs) != 1 {
+				t.Fatal(err)
+			}
+			if _, err := x.api.endRun(evs[0].Automation, queue.TurnCanceled, "", "stopped", nil, nil); err != nil {
+				t.Fatal(err)
+			}
+		} else if code, raw := with(t, x.env, token, "POST", "/api/v0/automations/runs/"+run+"/stop", ""); code != http.StatusOK {
+			t.Fatalf("stop: %d %s", code, raw)
+		}
+		for _, by := range []queue.Job{scan, child, grandchild, file, of} {
+			code, raw := with(t, x.env, "tok_"+by.Turn, "POST", "/api/v0/turns", `{"agent":"Writer","prompt":"after"}`)
+			if code != http.StatusConflict || !strings.Contains(raw, runOver) {
+				t.Errorf("asked after the stop below %s: %d %s", by.Turn, code, raw)
+			}
+		}
+		if restart {
+			x.restart(t, nil)
+		} else {
+			x.settle(t)
+		}
+		open := x.openTurns(t)
+		for _, j := range []queue.Job{child, grandchild, file, of} {
+			if slices.Contains(open, j.Turn) {
+				t.Errorf("restart %v: turn %s works on after the stop", restart, j.Turn)
+			}
+		}
+		if !slices.Contains(open, beside.Turn) {
+			t.Errorf("restart %v: turn %s beside the run was stopped", restart, beside.Turn)
+		}
+		x.asks(t, caller.Turn, "Writer") // who started the run asks on
+	}
+}
+
+// A run that ended by itself leaves what its steps asked for at work, and an
+// ordinary turn's stop stops that turn alone.
+func TestOnlyAStoppedRunStopsWhatIsBelow(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	x.add(t, gapScan)
+	run := x.run(t, token, "gap_scan", `{}`)
+	scan := x.theTurn(t, run, "scan")
+	child := x.asks(t, scan.Turn, "Writer")
+	x.finish(t, scan, "a reply", "")
+	file := x.theTurn(t, run, "file")
+	last := x.asks(t, file.Turn, "Writer")
+	if code, raw := with(t, x.env, token, "POST", "/api/v0/turns/"+file.Turn+"/stop", ""); code != http.StatusAccepted {
+		t.Fatalf("stop a turn: %d %s", code, raw)
+	}
+	x.settle(t)
+	x.want(t, run, "failed", "completed", "failed")
+	open := x.openTurns(t)
+	if !slices.Contains(open, child.Turn) || !slices.Contains(open, last.Turn) {
+		t.Errorf("open: %v, want %s and %s among them", open, child.Turn, last.Turn)
+	}
+	x.asks(t, child.Turn, "Writer")
+}
+
+// A delivery that must wait holds back neither the stop of another run's turns
+// nor another run's delivery, and is made once it can be.
+func TestAWaitingDeliveryHoldsBackNothing(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	x.add(t, gapScan)
+	own, m := x.folderRef(t, namedDir(t, "own"))
+	caller := x.copyTurn(t, own, m)
+	one := func() string { return x.run(t, "tok_"+caller.Turn, "gap_scan", `{}`) }
+	first, stopped, last := one(), one(), one()
+	full := true
+	made := map[string]int{}
+	x.r.deliver = func(r queue.RunResult) (string, error) {
+		if r.Run == first && full {
+			return "", queue.ErrFull
+		}
+		made[r.Run]++
+		return x.q.DeliverRun(queue.DefaultTeam, r, nil, nil)
+	}
+	end := func(run, state string) {
+		t.Helper()
+		evs, err := x.store.EventsByID(runStartedID(run))
+		if err != nil || len(evs) != 1 {
+			t.Fatal(err)
+		}
+		if _, err := x.api.endRun(evs[0].Automation, state, "", "ended", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	end(first, queue.TurnFailed)
+	end(stopped, queue.TurnCanceled)
+	end(last, queue.TurnFailed)
+	x.settle(t)
+	if j := x.theTurn(t, stopped, "scan"); j.State != queue.Cancelled {
+		t.Errorf("the stopped run's turn is %s behind a delivery that waits", j.State)
+	}
+	if made[last] == 0 || made[first] != 0 {
+		t.Errorf("delivered %v", made)
+	}
+	full = false
+	x.settle(t)
+	n := map[string]int{}
+	for _, j := range x.jobs(t) {
+		if of := j.Links.ResultOf; of != nil {
+			n[of.Run]++
+		}
+	}
+	if n[first] != 1 || n[stopped] != 1 || n[last] != 1 {
+		t.Errorf("each run is heard once, got %v", n)
+	}
+}
+
+// A result refused for good stays refused, though it is looked at again behind
+// one that waits.
+func TestARefusedDeliveryStaysRefused(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	x.add(t, gapScan)
+	own, m := x.folderRef(t, namedDir(t, "own"))
+	caller := x.copyTurn(t, own, m)
+	waits, refused := x.run(t, "tok_"+caller.Turn, "gap_scan", `{}`), x.run(t, "tok_"+caller.Turn, "gap_scan", `{}`)
+	asked := 0
+	x.r.deliver = func(r queue.RunResult) (string, error) {
+		if r.Run == waits {
+			return "", queue.ErrFull
+		}
+		asked++
+		return "its agent was removed", nil
+	}
+	for _, run := range []string{waits, refused} {
+		if code, raw := with(t, x.env, token, "POST", "/api/v0/automations/runs/"+run+"/stop", ""); code != http.StatusOK {
+			t.Fatalf("stop: %d %s", code, raw)
+		}
+	}
+	x.settle(t)
+	if err := x.r.read(); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(kindEvents(t, x.env, event.DeliveryRefused)); asked != 1 || n != 1 {
+		t.Errorf("asked %d times, told %d times, want once", asked, n)
+	}
+}
+
+// After a start, a run that cannot be gone over holds back neither a new run
+// nor another old one, and the reactor goes over open runs only.
+func TestAStartGoesOverOpenRunsAlone(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	x.add(t, gapScan)
+	done := x.run(t, token, "gap_scan", `{}`)
+	if code, raw := with(t, x.env, token, "POST", "/api/v0/automations/runs/"+done+"/stop", ""); code != http.StatusOK {
+		t.Fatalf("stop: %d %s", code, raw)
+	}
+	// Its automation is not in the record, so its state cannot be read.
+	if _, err := x.store.AppendOnce(event.Event{ID: runStartedID("ar_0"), Kind: event.AutomationRunStarted, Time: time.Now(),
+		Automation: &event.Automation{ID: "am_gone", Name: "gone", Run: "ar_0"}}); err != nil {
+		t.Fatal(err)
+	}
+	old := x.start(t)
+	// Both starts were read before control stopped, so only what is left of the
+	// open runs leads to them.
+	if err := x.store.Ack(reactorCursor(event.AutomationRunStarted), x.store.Last()); err != nil {
+		t.Fatal(err)
+	}
+	x.restart0(t)
+	if !x.r.leftAfterRead(t, "ar_0", old) {
+		t.Fatalf("left %v, want ar_0 and %s and not %s", x.r.left, old, done)
+	}
+	fresh := x.start(t)
+	if err := x.r.round(); err == nil {
+		t.Error("the run that cannot be read is no fault")
+	}
+	x.r.calls.Wait()
+	for _, run := range []string{old, fresh} {
+		x.theTurn(t, run, "scan")
+	}
+	if !x.r.left["ar_0"] || len(x.r.left) != 1 {
+		t.Errorf("left %v, want ar_0 to be tried again", x.r.left)
+	}
+}
+
+// restart0 is restart with nothing gone over yet.
+func (x *autoEnv) restart0(t *testing.T) {
+	t.Helper()
+	x.r = &reactor{a: x.api, ctx: context.Background()}
+}
+
+// start starts a run the reactor has not heard of.
+func (x *autoEnv) start(t *testing.T) string {
+	t.Helper()
+	code, raw := with(t, x.env, token, "POST", "/api/v0/automations/gap_scan/runs", `{}`)
+	var st StartedRun
+	if code != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil {
+		t.Fatalf("run: %d %s", code, raw)
+	}
+	return st.Run
+}
+
+// leftAfterRead reads the open runs, and says they are want and no other.
+func (r *reactor) leftAfterRead(t *testing.T, want ...string) bool {
+	t.Helper()
+	if err := r.readLeft(); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(want)
+	return slices.Equal(slices.Sorted(maps.Keys(r.left)), want)
 }

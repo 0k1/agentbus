@@ -119,6 +119,14 @@ CREATE TABLE IF NOT EXISTS call_turns (
 	session  TEXT NOT NULL,
 	turn     TEXT NOT NULL
 );
+-- The runs of automations that have not ended, by the seq of their start: an
+-- index over the events, written in the same step as they are (appendIn), so a
+-- start of control reads the open runs and never every run (OpenRuns). The
+-- events are the truth: without its mark in meta it is made of them again.
+CREATE TABLE IF NOT EXISTS open_runs (
+	seq INTEGER PRIMARY KEY,
+	run TEXT NOT NULL UNIQUE
+);
 -- folder_grants was retired with the file routes (his call, 2026-11-25). A
 -- record made before keeps its table; nothing reads or writes it.
 -- The owner of this record: one row, made once. Every event names it (owner).
@@ -399,6 +407,16 @@ func (s *Store) init() error {
 		return fmt.Errorf("store: keep plan readings: %w", err)
 	}
 	step("plan_readings")
+	var kept int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM meta WHERE key = 'open_runs'`).Scan(&kept); err != nil {
+		return fmt.Errorf("store: index open runs: %w", err)
+	}
+	if kept == 0 {
+		if _, err := tx.Exec(indexRunsSQL); err != nil {
+			return fmt.Errorf("store: index open runs: %w", err)
+		}
+	}
+	step("open_runs")
 	// The next seq follows the highest the record holds, or the floor a
 	// rewrite kept when it left out the newest events (store/compact.go,
 	// seqFloorKey), so a seq is never handed out twice.
@@ -537,10 +555,11 @@ func (s *Store) appendLocked(e event.Event) (out event.Event, stored bool, err e
 	if s.closed {
 		return e, false, ErrClosed
 	}
-	if !claims(e) {
+	if !claims(e) && !indexed(e) {
 		out, stored, err = s.appendIn(s.w, e)
 	} else {
-		// A call's claim and its event are one transaction.
+		// A call's claim and its event are one transaction, and so are a
+		// run's event and its place in open_runs.
 		tx, terr := s.w.Begin()
 		if terr != nil {
 			return e, false, fmt.Errorf("store: write %s: %w", e.Kind, terr)
@@ -691,6 +710,11 @@ func (s *Store) appendIn(x execer, e event.Event) (out event.Event, stored bool,
 	} else if n == 0 {
 		e.Seq = 0
 		return e, false, nil
+	}
+	if indexed(e) {
+		if err := indexRun(x, e); err != nil {
+			return e, false, err
+		}
 	}
 	s.last = e.Seq
 	return e, true, nil

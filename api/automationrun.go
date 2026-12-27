@@ -94,28 +94,10 @@ func (a *API) runOpen(run string) func() error {
 	}
 }
 
-// openRuns are the starts of the runs that have not ended.
-func (a *API) openRuns() ([]event.Event, error) {
-	var out []event.Event
-	const page = 200
-	for after := int64(0); ; {
-		evs, err := a.cfg.Store.WholeEvents(event.AutomationRunStarted, after, page)
-		if err != nil {
-			return nil, err
-		}
-		for _, e := range evs {
-			after = e.Seq
-			switch err := a.runOpen(e.Automation.Run)(); {
-			case err == nil:
-				out = append(out, e)
-			case !errors.Is(err, queue.ErrRunEnded):
-				return nil, err
-			}
-		}
-		if len(evs) < page {
-			return out, nil
-		}
-	}
+// runStopped is queue.RunStopped, from the record.
+func (a *API) runStopped(run string) (bool, error) {
+	evs, err := a.cfg.Store.EventsByID(runEndedID(run))
+	return err == nil && len(evs) > 0 && evs[0].State == queue.TurnCanceled, err
 }
 
 // endRun writes the end of the run of, once: stored is false when it had ended.
@@ -153,29 +135,6 @@ func (st *runState) value(r toolreg.FileRef) (v any, has, missing bool) {
 	return nil, false, true
 }
 
-// stopStepTurns stops the turns of run's steps that have not ended.
-func (a *API) stopStepTurns(run string) error {
-	st, err := a.runState(run)
-	if err != nil || st == nil {
-		return err
-	}
-	for _, s := range st.steps {
-		if s.started == nil || s.ended != nil {
-			continue
-		}
-		j, found, err := a.cfg.Queue.StepTurn(queue.DefaultTeam, queue.Step{Run: run, Step: s.def.ID}, stepIdem(run, s.def.ID))
-		if err != nil {
-			return err
-		}
-		if found && j.Ended == nil {
-			if _, err := a.cfg.Queue.Cancel(queue.DefaultTeam, j.ID); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 // RunRequest is the body of POST /api/v0/automations/{id}/runs.
 type RunRequest struct {
 	Inputs         map[string]any `json:"inputs,omitempty" doc:"The automation's inputs, by its own schema. Each is kept in the record: send no secret."`
@@ -186,6 +145,12 @@ type RunRequest struct {
 type StartedRun struct {
 	Run      string `json:"run" doc:"The run's id (ar_ and 16 hex digits). GET /api/v0/automations/runs/{id} reads it."`
 	Existing bool   `json:"existing,omitempty" doc:"True when idempotency_key had already started this run."`
+}
+
+// StoppedRun is the answer to a stop.
+type StoppedRun struct {
+	Run   string `json:"run" doc:"The run's id."`
+	State string `json:"state" doc:"canceled."`
 }
 
 // RunFacts is one run as the list sends it.
@@ -422,9 +387,11 @@ func (a *API) runView(st *runState) (RunView, error) {
 }
 
 // POST /api/v0/automations/runs/{id}/stop. The run's end is written under the
-// queue's lock, so no step starts a turn after it (queue.StepAsk); then the
-// turn that works is stopped, here and, should control stop first, by the
-// reactor from the record.
+// queue's lock, so no turn below its steps is made after it
+// (queue.refuseStopped); then the turns that work are stopped, here and, should
+// control stop first, by the reactor from the record. A run stopped before is
+// answered as it was then. The answer tells nothing the run holds: that is
+// getRun's to allow.
 func (a *API) stopRun(w http.ResponseWriter, r *http.Request, id string) {
 	evs, err := a.cfg.Store.EventsByID(runStartedID(id))
 	if err != nil {
@@ -435,26 +402,33 @@ func (a *API) stopRun(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, noRun)
 		return
 	}
-	stored := false
+	stopped := false
 	err = a.withLive(r, func() error {
-		stored, err = a.endRun(evs[0].Automation, queue.TurnCanceled, "", "the run was stopped", nil, jobs.EventBy(callerOf(r).actor()))
+		if _, err := a.endRun(evs[0].Automation, queue.TurnCanceled, "", "the run was stopped", nil, jobs.EventBy(callerOf(r).actor())); err != nil {
+			return err
+		}
+		var err error
+		stopped, err = a.runStopped(id)
 		return err
 	})
 	if writeRevoked(w, err) {
 		return
 	}
-	if err == nil && !stored {
+	if err == nil && !stopped {
 		writeError(w, http.StatusConflict, runOver)
 		return
 	}
 	if err == nil {
-		err = a.stopStepTurns(id)
+		// One whose message a working turn is reading is the reactor's to stop.
+		if err = a.cfg.Queue.StopRun(queue.DefaultTeam, id); errors.Is(err, queue.ErrClaimed) {
+			err = nil
+		}
 	}
 	if err != nil {
 		a.internal(w)
 		return
 	}
-	a.getRun(w, r, id)
+	writeJSON(w, http.StatusOK, StoppedRun{Run: id, State: queue.TurnCanceled})
 }
 
 // automationOfRun is the name of the automation run is of, for the door.
@@ -504,8 +478,9 @@ var automationRoutes = []route{
 	{method: "POST", path: "/api/v0/automations/runs/{id}/stop", op: "stopRun", level: policy.Write, in: inNone, res: policy.Automation, at: atRun,
 		idDoc: "The run's id (ar_ and 16 hex digits).",
 		tag:   "Automations", summary: "Stop a run",
-		doc:     "Stop a run: it ends canceled, its working turn is stopped, and no later step starts. An agent whose turn is a step may stop its own run.",
-		replies: []reply{ok(200, RunView{}, "Stopped."), fail(404, "No such run."), fail(409, "The run has ended."), storeFailed},
+		doc: "Stop a run: it ends canceled and no later step starts. Every turn below its steps is stopped, at any depth: the steps' own, the ones they asked for, and so on, and none of them can ask for another. An agent whose turn is a step may stop its own run. " +
+			"The answer is the run's id and its state; GET /api/v0/automations/runs/{id} reads the rest. A run that was stopped before is answered the same.",
+		replies: []reply{ok(200, StoppedRun{}, "Stopped."), fail(404, "No such run."), fail(409, "The run has ended by itself."), storeFailed},
 		serve:   (*API).stopRun},
 	{method: "GET", path: "/api/v0/automations/{id}", op: "getAutomation", level: policy.Read, in: inNone, res: policy.Automation,
 		idDoc: "The automation's name.",
@@ -516,7 +491,7 @@ var automationRoutes = []route{
 	{method: "DELETE", path: "/api/v0/automations/{id}", op: "removeAutomation", level: policy.Permissions, in: inNone, res: policy.Automation,
 		idDoc: "The automation's name.",
 		tag:   "Automations", summary: "Remove an automation",
-		doc:     "Remove an automation. Its runs that have not ended end canceled, and their working turns are stopped. Its agents stay, and the record keeps its file and its runs.",
+		doc:     "Remove an automation. Its runs that have not ended end canceled, and every turn below their steps is stopped. Its agents stay, and the record keeps its file and its runs.",
 		replies: []reply{{status: 204, doc: "Removed.", empty: true}, fail(404, "No such automation."), storeFailed},
 		serve:   (*API).removeAutomation},
 	{method: "POST", path: "/api/v0/automations/{id}/runs", op: "runAutomation", level: policy.Write, in: inNone, res: policy.Automation,

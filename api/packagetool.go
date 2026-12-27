@@ -58,11 +58,8 @@ func packageRoute(routes map[string]*route, call toolreg.Run) (*route, *packages
 	case streams(rt) || rt.path == mcpPath || strings.Contains(rt.path, "{path}"):
 		return refuse("call.path", named+" is a stream, the tool server itself or a pass-through, which a tool cannot call; use another route")
 	}
-	// A call sent again, after a restart of this service say, must never do its
-	// work twice. A route with an id in its path acts on that one thing. One
-	// that makes something new needs the key of a repeat, which AgentBus sets.
 	takes := structFields(rt.body)
-	if rt.method == http.MethodPost && !strings.Contains(rt.path, "{") && !takes["idempotency_key"] {
+	if rt.method == http.MethodPost && !repeats(rt) {
 		return refuse("call.path", named+" takes no idempotency_key, so a call sent again could do its work twice; use a route that takes one")
 	}
 	for _, f := range sortedNames(call.Fields) {
@@ -74,6 +71,22 @@ func packageRoute(routes map[string]*route, call toolreg.Run) (*route, *packages
 		}
 	}
 	return rt, nil
+}
+
+// repeats says a call of rt may be sent again when it is not known whether it
+// was done, after a restart of this service say, and the work is done once. It
+// is the one rule of it, for a tool package's call and an automation's step's:
+// a read, or a route that takes idempotency_key, which AgentBus sets
+// (packageRequest, callOf). An id in the path is no such promise: a second
+// POST /workspaces/{id}/update queues a second update.
+//
+// The exceptions are the two stops. A stop makes nothing and names the one
+// thing it stops, so there is nothing newer for a second one to reach: stopTurn
+// answers 409 once the turn has ended, and marks one still ending again, which
+// changes nothing; stopRun answers a stopped run as the first did, and 409 for
+// one that ended by itself.
+func repeats(rt *route) bool {
+	return rt.method == http.MethodGet || structFields(rt.body)["idempotency_key"] || rt.op == "stopTurn" || rt.op == "stopRun"
 }
 
 func sortedNames[V any](m map[string]V) []string {
