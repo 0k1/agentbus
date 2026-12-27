@@ -9,6 +9,7 @@ package queue
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -58,6 +59,45 @@ func (q *Queue) TurnMachine(team, turn string) (machine string, ok bool, err err
 		return "", false, fmt.Errorf("queue: read turn machine: %w", err)
 	}
 	return m.String, m.String != "", nil
+}
+
+// fixedMachinesSQL reads the machine that alone may take each turn of a JSON
+// list of turn ids, as Take holds it: its workspace's copy's once there is a
+// copy row (copyHeldBy), else its fork source's open copy's (forkTake), else
+// the one its job names (machineTake).
+var fixedMachinesSQL = `SELECT j.turn, CASE WHEN s.id IS NOT NULL THEN ` + copyMachine("s") + ` WHEN f.id IS NOT NULL THEN ` + copyMachine("f") + `
+		ELSE COALESCE(json_extract(j.spec, '$.machine'), '') END
+	FROM json_each(?) t CROSS JOIN jobs j INDEXED BY jobs_turn ON j.turn = t.value AND j.team = ?
+	LEFT JOIN copies s ON s.id = ` + jobCopyKey("j") + ` AND s.team = j.team
+	LEFT JOIN copies f ON f.id = json_extract(j.spec, '$.fork.workspace') AND f.team = j.team AND f.closed IS NULL`
+
+// FixedMachines is the machine that will run each of turns, by turn id, for
+// those only one machine may take. A turn any machine may take is not in it.
+// It is one read, however many turns it names.
+func (q *Queue) FixedMachines(team string, turns []string) (map[string]string, error) {
+	list, err := json.Marshal(turns)
+	if err != nil {
+		return nil, fmt.Errorf("queue: read turn machines: %w", err)
+	}
+	rows, err := q.rd.Query(fixedMachinesSQL, string(list), team)
+	if err != nil {
+		return nil, fmt.Errorf("queue: read turn machines: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var turn, machine string
+		if err := rows.Scan(&turn, &machine); err != nil {
+			return nil, fmt.Errorf("queue: read turn machines: %w", err)
+		}
+		if machine != "" {
+			out[turn] = machine
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("queue: read turn machines: %w", err)
+	}
+	return out, nil
 }
 
 // TurnAttempt is the attempt that runs turn now, or its command, and the name of

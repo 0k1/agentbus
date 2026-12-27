@@ -25,6 +25,9 @@ func TestForkGoesToTheSourcesRunner(t *testing.T) {
 	fork := Spec{Harness: "claude", Isolate: true, Workspace: "ws_f000000000000001",
 		Fork: &Fork{Workspace: ids.WorkspaceID(src.Session), Checkpoint: "base"}}
 	j := makeJob(t, q, fork)
+	if m, err := q.FixedMachines(DefaultTeam, []string{j.Turn}); err != nil || m[j.Turn] != conA {
+		t.Fatalf("the fork's turn waits for machine %q (%v), want its source's %s", m[j.Turn], err, conA)
+	}
 	if got := takes(t, q, other); got != "" {
 		t.Fatalf("a runner without the source's copy took %s", got)
 	}
@@ -36,6 +39,9 @@ func TestForkGoesToTheSourcesRunner(t *testing.T) {
 	orphan := fork
 	orphan.Workspace, orphan.Fork = "ws_f000000000000002", &Fork{Workspace: "ws_0000000000000000", Checkpoint: "base"}
 	o := makeJob(t, q, orphan)
+	if m, err := q.FixedMachines(DefaultTeam, []string{o.Turn}); err != nil || len(m) != 0 {
+		t.Fatalf("a turn any runner may take waits for %v (%v), want none", m, err)
+	}
 	if got := takes(t, q, other); got != o.ID {
 		t.Fatalf("with no source copy, %q was taken, want %s", got, o.ID)
 	}

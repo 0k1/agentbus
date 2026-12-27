@@ -38,6 +38,8 @@ type Turn struct {
 	Ahead       int                 `json:"ahead,omitempty" doc:"For a queued turn: how many jobs are ahead of it in its workspace's lane, as POST /api/v0/turns describes. Absent when nothing in the lane is ahead."`
 	// NotBefore is the job's, while it is queued and no runner has taken it.
 	NotBefore *time.Time `json:"not_before,omitempty" doc:"For a queued turn with a start time, such as one that continues a turn whose vendor could not be reached: the turn starts no earlier than this. Past it and still queued, it waits as any turn does. Absent when it has no start time, and once a runner took it or it ended."`
+	// Machine is filled by withMachines alone, for the list and the single turn.
+	Machine string `json:"machine,omitempty" doc:"The machine the turn ran on (con_ and 16 hex digits), as id in GET /api/v0/runners names it: the runner on its turn.taken, the latest one if there are several. For a turn that still waits, the machine that will run it, when only one may: the one its folder or its session's earlier work is on. A machine removed since is still named. Absent means not known: any machine may still take the turn, it ended before a runner started on it, or the record does not say, as for a turn from before 0.7.2, the first to record turn.taken."`
 }
 
 // TurnList is a page of turns.
@@ -246,7 +248,48 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	out.Turns = kept
+	if err := a.withMachines(out.Turns); err != nil {
+		a.internal(w)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// withMachines fills each turn's machine: from the record once a runner started
+// on it, else, while it waits, from the queue when only one machine may take it.
+// Each is one read for the page.
+func (a *API) withMachines(turns []Turn) error {
+	refs := make([]store.TurnRef, len(turns))
+	for i, t := range turns {
+		refs[i] = store.TurnRef{Session: t.Session, Turn: t.ID}
+	}
+	taken, err := a.cfg.Store.TurnMachines(refs)
+	if err != nil {
+		return err
+	}
+	var waits []string
+	for i := range turns {
+		t := &turns[i]
+		// Only a machine's id is answered, never a sign-in's (run_...).
+		if queue.ConnectorShape.MatchString(taken[i]) {
+			t.Machine = taken[i]
+		} else if t.StartedSeq == 0 && t.Ended == nil {
+			waits = append(waits, t.ID)
+		}
+	}
+	if len(waits) == 0 {
+		return nil
+	}
+	fixed, err := a.cfg.Queue.FixedMachines(queue.DefaultTeam, waits)
+	if err != nil {
+		return err
+	}
+	for i := range turns {
+		if t := &turns[i]; t.Machine == "" && t.StartedSeq == 0 && t.Ended == nil {
+			t.Machine = fixed[t.ID]
+		}
+	}
+	return nil
 }
 
 // neverStarted is the jobs whose turn ended before it started, such as a
@@ -295,8 +338,13 @@ func (a *API) getTurn(w http.ResponseWriter, r *http.Request, id string) {
 	if err != nil || !found {
 		return
 	}
+	one := []Turn{t}
+	if err := a.withMachines(one); err != nil {
+		a.internal(w)
+		return
+	}
 	list := a.cfg.Store
-	writeJSON(w, http.StatusOK, OneTurn{list.ID(), list.Last(), t})
+	writeJSON(w, http.StatusOK, OneTurn{list.ID(), list.Last(), one[0]})
 }
 
 // oneTurn reads turn id, as its session query picks it. It has answered when

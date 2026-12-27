@@ -173,6 +173,35 @@ func TestTurnListQueueReadsUseTheirIndexes(t *testing.T) {
 	}
 }
 
+// The turn list's waiting turns find the one machine that may take them by
+// turn and by copy, never by reading every job or copy.
+func TestFixedMachinesUseTheirIndexes(t *testing.T) {
+	q, _ := open(t)
+	rows, err := q.db.Query("EXPLAIN QUERY PLAN "+fixedMachinesSQL, `["t_1"]`, DefaultTeam)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(plan, " | ")
+	for _, want := range []string{"SEARCH j USING INDEX jobs_turn (turn=?)", "SEARCH s USING INDEX sqlite_autoindex_copies_1 (id=?)", "SEARCH f USING INDEX sqlite_autoindex_copies_1 (id=?)"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("plan %q lacks %q", all, want)
+		}
+	}
+}
+
 // A close or put-away's end ends the turns it passed (endClosedTx) in End's
 // writer. The update searches jobs_queue for the team's queued jobs, never
 // every job the queue ever held (Agy review of the disk step: SCAN jobs on
