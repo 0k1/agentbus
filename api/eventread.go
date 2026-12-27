@@ -38,8 +38,8 @@ type eventReader struct {
 	// caller's policy applies to its next request.
 	sessions map[string]bool
 	keys     map[string]string
-	// turns are the sessions of turns, and runs the names of the automations of runs,
-	// and of automations by their ids, found once and never changed.
+	// turns are the sessions of turns, and runs the automations of runs, found once
+	// and never changed.
 	turns, runs map[string]string
 	// sent are the fields shows changed, by their JSON names: a text as it is told,
 	// "" for one left out.
@@ -53,7 +53,8 @@ func (a *API) eventsFor(c *caller, action string) *eventReader {
 
 // serves is the event data holds as the caller is sent it, ok false when it may
 // not read it: as the record holds it, less a field its guard left out (by), and
-// its error with words for the ids they may not read. One that cannot be read is served to a caller that holds everything alone.
+// its error as they may read it (reason). One that cannot be read is served to a
+// caller that holds everything alone.
 func (r *eventReader) serves(data []byte) (out []byte, ok bool) {
 	if r.all {
 		return data, true
@@ -75,6 +76,11 @@ func (r *eventReader) serves(data []byte) (out []byte, ok bool) {
 	if guard := eventGuards[e.Kind]; guard == nil || !guard(r, &e) {
 		return nil, false
 	}
+	if e.Error != "" && (e.On != nil || e.Automation != nil) {
+		if text := r.reason(e.Error, r.a.keptOf(&e)); text != e.Error {
+			r.sent["error"] = text
+		}
+	}
 	if len(r.sent) == 0 {
 		return data, true
 	}
@@ -89,6 +95,24 @@ func (r *eventReader) serves(data []byte) (out []byte, ok bool) {
 	}
 	out, err := json.Marshal(fields)
 	return out, err == nil
+}
+
+// keptOf is what decides who reads the error of e, an event of an on or an
+// automation. A key that cannot be read now is none.
+func (a *API) keptOf(e *event.Event) kept {
+	if e.On != nil {
+		key, _ := a.cfg.Queue.OnKey(queue.DefaultTeam, e.On.ID)
+		return kept{of: e.ErrorOf, key: key, automation: e.On.Automation}
+	}
+	of, id := e.Automation, runStartedID(e.Automation.Run)
+	if of.Run == "" {
+		id = automationAddedID(of.ID)
+	}
+	k := kept{of: e.ErrorOf, automation: of.Name}
+	if evs, err := a.cfg.Store.EventsByID(id); err == nil && len(evs) > 0 {
+		k.key = evs[0].Automation.KeyID
+	}
+	return k
 }
 
 // eventGuard says whether r's caller may read what e, an event of no session,
@@ -321,17 +345,6 @@ func (r *eventReader) run(id string) bool {
 func (r *eventReader) turn(action, id string) bool {
 	session := found(r.turns, id, func(id string) (string, error) { return r.a.sessionOfTurn(id, "") })
 	return session != "" && r.c.keepsIn(action, session)
-}
-
-// automationCalled is the name of automation id, "" for none.
-func (r *eventReader) automationCalled(id string) string {
-	return found(r.runs, id, func(id string) (string, error) {
-		evs, err := r.a.cfg.Store.EventsByID(automationAddedID(id))
-		if err != nil || len(evs) == 0 {
-			return "", err
-		}
-		return evs[0].Automation.Name, nil
-	})
 }
 
 // automation says the caller reads the automation of this name, there or not.

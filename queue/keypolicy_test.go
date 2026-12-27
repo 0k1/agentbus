@@ -492,7 +492,7 @@ func TestAnOnAsksWithItsOwnKey(t *testing.T) {
 			return Spec{Harness: "claude", AgentID: "a_1", AgentBox: "none", AgentName: "Writer"}, "", nil
 		}
 		id, why, err := q.deliverResult(DefaultTeam, "on_1", to, maker, work, nil, nil, agent, nil)
-		if err != nil || (id != "") != c.made || !c.made && !strings.Contains(why, asks+" forbids it") {
+		if err != nil || (id != "") != c.made || !c.made && !strings.Contains(why, asks+" forbid startTurn on Agent::Writer") {
 			t.Errorf("%s: job %q why %q err %v, want made %v", c.name, id, why, err, c.made)
 		}
 	}

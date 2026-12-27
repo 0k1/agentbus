@@ -628,7 +628,9 @@ type Event struct {
 	Usage        *Usage   `json:"usage,omitempty" doc:"On model.responded: absent when the vendor sent none, never zeros."`
 	LatencyMS    *int64   `json:"latency_ms,omitempty"`
 	Status       int      `json:"status,omitempty" doc:"The HTTP status of the vendor's reply. Absent on a call the agent closed before the vendor replied, as when its turn is stopped."`
-	Error        string   `json:"error,omitempty" names:"text" doc:"Why it failed or was refused, such as the vendor's own error message. On an event of an on or an automation, the id of a thing the reader may not read is sent as words, such as: a key you may not read. Anything in it shaped like a credential (an API key, a token, a value named as a secret) is replaced by [hidden], as in every field that says why something ended. A credential AgentBus handled (a key or token it sent, got or gave a turn) is replaced by [hidden] in the vendor and tool text of every event too, the conversation included. A file's content and diff in a turn's changes are the person's own and may keep one (SECURITY.md)."`
+	Error        string   `json:"error,omitempty" doc:"Why it failed or was refused, such as the vendor's own error message. On an event of an on or an automation, AgentBus's own reason (error_of) is sent whole to a reader who may read the automation and the key the run or the start acted with, and to that key itself; to any other it is one fixed sentence. Anything in it shaped like a credential (an API key, a token, a value named as a secret) is replaced by [hidden], as in every field that says why something ended. A credential AgentBus handled (a key or token it sent, got or gave a turn) is replaced by [hidden] in the vendor and tool text of every event too, the conversation included. A file's content and diff in a turn's changes are the person's own and may keep one (SECURITY.md)."`
+	// ErrorOf is told where Error is written, never read out of its text.
+	ErrorOf *ErrorOf `json:"error_of,omitempty" doc:"On an event of an on or an automation that has an error: who wrote it. Absent before 0.7.6, which reads as agentbus."`
 	// ErrorType and RequestID, on a failed model.responded: what the vendor's
 	// error body says beside its message (adapter.Fault). Never a header.
 	ErrorType string `json:"error_type,omitempty" doc:"On a failed model.responded: the vendor's own word for the kind of error, from its error body, such as invalid_request_error. Absent when the body names none, and before 0.7.4."`
@@ -1411,8 +1413,10 @@ func StepOrigin(automation, run, step, session, turn string) *Origin {
 // asked. What a reader may not read makes what holds the field unread too, up to the
 // first field tagged leave, which is left out alone: in an event that is by. api's
 // eventReader asks (api/names.go), and its test holds each field to a tag or to a
-// reason for none. The kind text is of words AgentBus wrote: only the ids in them
-// of what a reader may not read give way, to words.
+// reason for none.
+//
+// The kind reason is of why something failed, as a view tells it: whole, or a fixed
+// sentence (api's eventReader.reason).
 
 // Automation is what an automation.* event is of: an automation, a run of it,
 // or one step of a run.
@@ -1452,6 +1456,26 @@ type Automation struct {
 	Started string          `json:"started_run,omitempty" names:"run" doc:"On automation.step.ended: the run the step started."`
 	Outputs json.RawMessage `json:"outputs,omitempty" doc:"On automation.run.ended, completed: the run's result, by name."`
 }
+
+// ErrorOf says who wrote the error of an event of an on or an automation.
+type ErrorOf struct {
+	Author string `json:"author" doc:"agentbus (a refusal, or why it could not go on), turn (the agent's own error) or service (an integration's tool answered with one). What a turn or a service said is content, which whoever reads the run reads."`
+	Kind   string `json:"kind,omitempty" doc:"For agentbus, of what kind it is: not_allowed, not_found, full, refused, stopped or failed (it could not go on)."`
+}
+
+// Who writes an error, and what kinds AgentBus's own are of.
+const (
+	ErrorAgentBus = "agentbus"
+	ErrorTurn     = "turn"
+	ErrorService  = "service"
+
+	WhyNotAllowed = "not_allowed"
+	WhyNotFound   = "not_found"
+	WhyFull       = "full"
+	WhyRefused    = "refused"
+	WhyStopped    = "stopped"
+	WhyFailed     = "failed"
+)
 
 // AutomationEvent is the event that started a run.
 type AutomationEvent struct {

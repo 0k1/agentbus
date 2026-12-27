@@ -65,7 +65,8 @@ type autoEnv struct {
 	runner  string
 	replies map[string]string
 	held    map[string]heldTurn
-	stopNow bool // read by a test's own stopAt
+	stopNow bool   // read by a test's own stopAt
+	failsAs string // the reason a runner gives for a failed turn; "" is the agent's
 }
 
 func newAutoEnv(t *testing.T) *autoEnv {
@@ -217,6 +218,9 @@ func (x *autoEnv) finish(t *testing.T, j queue.Job, reply, why string) {
 				b, _ := json.Marshal(queue.Result{Error: why})
 				f.Status, f.Result = queue.Failed, b
 				f.Unreached = why == vendorAway
+				if f.Reason = queue.ReasonAgent; x.failsAs != "" {
+					f.Reason = x.failsAs
+				}
 			}
 		}
 		if got.Spec.Isolate {
@@ -717,7 +721,7 @@ func TestAStopWhileATurnWorks(t *testing.T) {
 	if err != nil || len(evs) != 1 {
 		t.Fatal(err)
 	}
-	if _, err := x.api.endRun(evs[0].Automation, queue.TurnCanceled, "", "stopped", nil, nil); err != nil {
+	if _, err := x.api.endRun(evs[0].Automation, queue.TurnCanceled, "", because(event.WhyStopped, "stopped"), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	x.restart(t, nil)
@@ -1077,7 +1081,7 @@ func TestAStoppedRunLeavesNoTurnBelowIt(t *testing.T) {
 			if err != nil || len(evs) != 1 {
 				t.Fatal(err)
 			}
-			if _, err := x.api.endRun(evs[0].Automation, queue.TurnCanceled, "", "stopped", nil, nil); err != nil {
+			if _, err := x.api.endRun(evs[0].Automation, queue.TurnCanceled, "", because(event.WhyStopped, "stopped"), nil, nil); err != nil {
 				t.Fatal(err)
 			}
 		} else if code, raw := with(t, x.env, token, "POST", "/api/v0/automations/runs/"+run+"/stop", ""); code != http.StatusOK {
@@ -1156,7 +1160,7 @@ func TestAWaitingDeliveryHoldsBackNothing(t *testing.T) {
 		if err != nil || len(evs) != 1 {
 			t.Fatal(err)
 		}
-		if _, err := x.api.endRun(evs[0].Automation, state, "", "ended", nil, nil); err != nil {
+		if _, err := x.api.endRun(evs[0].Automation, state, "", because(event.WhyFailed, "ended"), nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1315,7 +1319,7 @@ func (x *autoEnv) cutStop(t *testing.T, run string) {
 	if err != nil || len(evs) != 1 {
 		t.Fatal(err)
 	}
-	if _, err := x.api.endRun(evs[0].Automation, queue.TurnCanceled, "", "stopped", nil, nil); err != nil {
+	if _, err := x.api.endRun(evs[0].Automation, queue.TurnCanceled, "", because(event.WhyStopped, "stopped"), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	x.restart(t, nil)
@@ -1489,7 +1493,7 @@ func TestDeliveredResultsAreReadOnce(t *testing.T) {
 		if err != nil || len(evs) != 1 {
 			t.Fatal(err)
 		}
-		if _, err := x.api.endRun(evs[0].Automation, queue.TurnFailed, "", "ended", nil, nil); err != nil {
+		if _, err := x.api.endRun(evs[0].Automation, queue.TurnFailed, "", because(event.WhyFailed, "ended"), nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

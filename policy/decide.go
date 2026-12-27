@@ -88,19 +88,6 @@ func Everything(chain []Link) bool {
 	return len(chain) > 0
 }
 
-// Why is d, a refusal, in words: the key that refuses, and not its line, which may
-// name an object.
-func (d Decision) Why() string {
-	switch {
-	case d.Key == "":
-	case strings.HasPrefix(d.Rule, d.Key+" forbid "):
-		return d.Key + " forbids it"
-	case strings.HasSuffix(d.Rule, ": no allow matches"):
-		return d.Key + " does not allow it"
-	}
-	return d.Rule
-}
-
 // Decide says whether ask may happen. chain is the keys from the root down to
 // the acting key (made_by).
 //

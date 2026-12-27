@@ -657,7 +657,7 @@ func TestWhereARunReports(t *testing.T) {
 		t.Fatalf("narrow: %d %s", code, raw)
 	}
 	end(later)
-	refused(later, to.Session, "the policy refuses startTurn: "+narrow.ID+" forbids it")
+	refused(later, to.Session, "the policy refuses startTurn")
 	if code, raw := start(narrow.Key, to.Session); code != http.StatusForbidden || !strings.Contains(raw, "startTurn") {
 		t.Errorf("a key that may not: %d %s", code, raw)
 	}
@@ -740,7 +740,7 @@ func TestAStopFindsEveryStepAtWork(t *testing.T) {
 		t.Fatal(err, bad)
 	}
 	x.stopRun(t, run)
-	if _, why := x.api.serveTool(context.Background(), who, c); !strings.Contains(why, "this run has ended, so nothing was sent") || s.calls() != sent {
+	if _, why := x.api.serveTool(context.Background(), who, c); !strings.Contains(why.text, "this run has ended, so nothing was sent") || s.calls() != sent {
 		t.Errorf("%q, %d calls", why, s.calls()-sent)
 	}
 }

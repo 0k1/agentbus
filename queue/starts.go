@@ -227,6 +227,16 @@ func (q *Queue) AutomationOns(team string, ids []string) (map[string][]Automatio
 	return out, rows.Err()
 }
 
+// OnKey is the id of the key that on id asks with, a timer's or an automation's,
+// one that ended too; "" for none.
+func (q *Queue) OnKey(team, id string) (key string, err error) {
+	err = q.rd.QueryRow(`SELECT COALESCE(json_extract(action, '$.key'), json_extract(timer, '$.key'), '') FROM ons WHERE id = ? AND team = ?`, id, team).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return key, err
+}
+
 // EndAutomation takes the ons of automation id off, ends its key, and has record
 // write its end last in the same write, asked by ref. key is "" for one that has
 // none. It is safe to repeat.

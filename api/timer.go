@@ -60,7 +60,8 @@ type OnSkip struct {
 	Due    *time.Time `json:"due,omitempty" doc:"The due time that was skipped, in UTC. Absent for an on over an event."`
 	Turn   string     `json:"turn,omitempty" names:"turn,leave" doc:"For an on over an event: the turn whose end started nothing. Absent when your key may not read it."`
 	Reason string     `json:"reason" doc:"missed: control was away, or could not start the turn, for a minute or more after it. overlap: the turn or the run it started before had not ended. refused: the turn or the run could not be asked for. circle: the automation is on the way to the turn that ended, so it does not start for it."`
-	Error  string     `json:"error,omitempty" names:"text" doc:"For refused: why, as POST /api/v0/turns, or for a run POST /api/v0/automations/{id}/runs, would have answered. In place of the id of a thing your key may not read it says so."`
+	Error  string     `json:"error,omitempty" names:"reason" doc:"For refused: why, as POST /api/v0/turns, or for a run POST /api/v0/automations/{id}/runs, would have answered. It is AgentBus's own reason: whole when your key may read the automation and the key the start asks with, or is that key, and else a fixed sentence."`
+	Kept   kept       `json:"-"`
 	Times  int        `json:"times" doc:"How many times in a row a due time was skipped for this reason. Being away past several due times (missed) counts once."`
 }
 
@@ -475,7 +476,6 @@ func (a *API) startTimer(w http.ResponseWriter, on queue.On, f queue.Firing) {
 	if !ok {
 		return
 	}
-	c.called = "This timer"
 	body := t.request()
 	ag, ok := a.checkTimerTurn(w, c, body, false)
 	if !ok {

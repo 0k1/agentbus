@@ -590,13 +590,15 @@ func notAllowed(w http.ResponseWriter, allow string) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
-	if holdsView(reflect.TypeOf(v)) {
-		status, v = http.StatusInternalServerError, Error{Error: "this answer holds a view that was not asked for its reader"}
-	}
-	encodeJSON(w, status, v)
+	encodeJSON(w, status, v, false)
 }
 
-func encodeJSON(w http.ResponseWriter, status int, v any) {
+// answers sees each answer, and whether its reader was asked (writeShown). It is
+// the tests': they hold every view to that.
+var answers = func(v any, asked bool) {}
+
+func encodeJSON(w http.ResponseWriter, status int, v any, asked bool) {
+	answers(v, asked)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)

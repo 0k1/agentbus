@@ -85,7 +85,7 @@ var keptFields = map[string][]string{
 		"Added.Kind", "Edited", "Access", "Mode", "ModelSource", "Policy", "State", "Continuity", "Unkept", "CommandLimit", "Wall.Level", "Wall.Engine",
 		"Changes.Files.Change", "Applied.Result", "Applied.By.Kind", "PutAway.Kept", "ArchiveWhy", "Removed.Why", "Removed.Kept", "Discarded.By.Kind",
 		"Failed.Action", "Failed.By.Kind", "Updated.Result", "Updated.By.Kind", "Previewed.Files.Change",
-		"Origin.Kind", "Origin.TurnKind", "By.Kind", "Added.From.Kind", "SecretSource",
+		"Origin.Kind", "Origin.TurnKind", "By.Kind", "ErrorOf.Author", "ErrorOf.Kind", "Added.From.Kind", "SecretSource",
 		// What an integration's call does: tool:read, tool:write, tool:send or tool:delete.
 		"IntegrationKind",
 		// The kind of the event a record.left_out stands for: a kind a runner

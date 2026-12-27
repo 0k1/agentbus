@@ -1,4 +1,6 @@
-- **What is kept of a refusal names only what its reader may read.** In the
-  error of a run, a step or a skipped start, and of their events, the id of a
-  key, a turn or another thing your key may not read is told in words. A run
-  and a timer are called that, and not by the name of the key they ask with.
+- **Why a run, a step or a start failed is told whole or not at all.** What
+  AgentBus wrote of it may name keys, agents and sessions. It is for who may
+  read the automation and the key it acted with, and for that key itself; any
+  other reader gets a fixed sentence. What an agent or a service said is
+  content, as a step's result is. The event says which of the two it is
+  (`error_of`).

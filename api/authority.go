@@ -68,9 +68,6 @@ type callerKey struct{}
 type caller struct {
 	run.Grant
 	limits limits
-	// called is what a refusal calls it, where the refusal is kept and read by others
-	// than who asked: a run's, or a due timer's. It names no key and no agent.
-	called string
 	// step, for the caller of a step of an automation's run (reactor.go).
 	step *stepOf
 	// runs are the runs of automations what the caller makes is below, but for
@@ -210,7 +207,15 @@ func (a *API) refusalOf(c *caller, ask policy.Ask, d policy.Decision) Error {
 		_, name, _ := strings.Cut(ask.On, "::")
 		what = "use " + name + " at level " + ask.Level.String()
 	}
-	out := Error{Error: a.calls(c) + " may not " + what + ": " + d.Why() + ".", Action: ask.Action, On: ask.On, Rule: d.Rule, Side: sideAsker}
+	why := d.Rule
+	switch {
+	case d.Key == "":
+	case strings.HasPrefix(d.Rule, d.Key+" forbid "):
+		why = d.Key + " forbids it"
+	case strings.HasSuffix(d.Rule, ": no allow matches"):
+		why = d.Key + " does not allow it"
+	}
+	out := Error{Error: a.calls(c) + " may not " + what + ": " + why + ".", Action: ask.Action, On: ask.On, Rule: d.Rule, Side: sideAsker}
 	if c.Turn != "" && ask.Action != "startTurn" {
 		out.Side = sideAgent
 	}
@@ -222,9 +227,6 @@ func (a *API) refusalOf(c *caller, ask policy.Ask, d policy.Decision) Error {
 
 // calls is c by name, for a sentence: its agent's, or its key's.
 func (a *API) calls(c *caller) string {
-	if c.called != "" {
-		return c.called
-	}
 	if c.Turn == "" {
 		if c.KeyName != "" {
 			return "The key " + c.KeyName

@@ -42,16 +42,17 @@ type NewAutomation struct {
 
 // AutomationPlan is the answer to a dry run.
 type AutomationPlan struct {
-	Valid        bool         `json:"valid" doc:"The file passes the check: the same call without dry_run adds it."`
-	Field        string       `json:"field,omitempty" doc:"When not valid: the field the refusal is about, such as steps[1].with.agent."`
-	Error        string       `json:"error,omitempty" doc:"When not valid: why, and how to fix it."`
-	Name         string       `json:"name,omitempty" doc:"The name it is added under."`
-	Steps        []string     `json:"steps,omitempty" doc:"Each step in words, as the file lists them: once which steps have ended it starts, and what it calls."`
-	Agents       []PlanNeed   `json:"agents,omitempty" doc:"The agents it needs. One that is not there stops no add: the step that asks it fails."`
-	Integrations []PlanNeed   `json:"integrations,omitempty" doc:"The integrations it needs. One that is not there stops no add: a step that uses its tool fails."`
-	Key          string       `json:"key,omitempty" doc:"With which key its steps act."`
-	Lines        *policy.Spec `json:"lines,omitempty" doc:"When a schedule or an event starts it: the lines of the key made for it as it is added. Shown also when not valid because your key does not hold one."`
-	ReportTo     string       `json:"report_to,omitempty" doc:"The session a run's result goes to, as the file writes it. Absent: that of the turn that starts the run."`
+	Valid        bool              `json:"valid" doc:"The file passes the check: the same call without dry_run adds it."`
+	Field        string            `json:"field,omitempty" doc:"When not valid: the field the refusal is about, such as steps[1].with.agent."`
+	Error        string            `json:"error,omitempty" doc:"When not valid: why, and how to fix it."`
+	Name         string            `json:"name,omitempty" doc:"The name it is added under."`
+	File         *packages.Package `json:"package,omitempty" doc:"The file as control reads it, as GET /api/v0/automations/{id} shows it, valid or not. Absent when it cannot be read as an automation (error says why), and for a package named by from that your key may not read (getPackage)."`
+	Steps        []string          `json:"steps,omitempty" doc:"Each step in words, as the file lists them: once which steps have ended it starts, and what it calls."`
+	Agents       []PlanNeed        `json:"agents,omitempty" doc:"The agents it needs. One that is not there stops no add: the step that asks it fails."`
+	Integrations []PlanNeed        `json:"integrations,omitempty" doc:"The integrations it needs. One that is not there stops no add: a step that uses its tool fails."`
+	Key          string            `json:"key,omitempty" doc:"With which key its steps act."`
+	Lines        *policy.Spec      `json:"lines,omitempty" doc:"When a schedule or an event starts it: the lines of the key made for it as it is added. Shown also when not valid because your key does not hold one."`
+	ReportTo     string            `json:"report_to,omitempty" doc:"The session a run's result goes to, as the file writes it. Absent: that of the turn that starts the run."`
 }
 
 // PlanNeed is one thing an automation needs.
@@ -243,7 +244,11 @@ func (a *API) addAutomation(w http.ResponseWriter, r *http.Request) {
 		vals, bad = withOf(p, body.With)
 	}
 	if body.DryRun {
-		writeJSON(w, http.StatusOK, a.automationPlan(c, p, vals, bad))
+		plan := a.automationPlan(c, p, vals, bad)
+		if p.Kind == packages.KindAutomation && (body.From == nil || c.Decide(policy.Ask{Action: "getPackage"}).Allow) {
+			plan.File = &p
+		}
+		writeJSON(w, http.StatusOK, plan)
 		return
 	}
 	if bad != nil {
@@ -396,7 +401,6 @@ func (a *API) listAutomations(w http.ResponseWriter, r *http.Request) {
 		// One removed and added again has run by its name, and not since.
 		if run, ran := last[f.Name]; ran && run.Start.Automation.ID == idOf[i] {
 			facts := runFacts(run.Start, run.End)
-			see.shows(&facts, "getTurn") // as the run's own route asks, and the rest as an on's
 			f.LastRun = &facts
 		}
 	}
@@ -437,7 +441,7 @@ func (a *API) endAutomation(of *event.Automation, ref, why string, by *event.By)
 	}
 	var ended []string
 	err = a.cfg.Queue.EndAutomation(queue.DefaultTeam, of.ID, of.KeyID, ref, actor, func() error {
-		if _, err := a.cfg.Store.AppendOnce(event.Event{ID: automationRemovedID(of.ID), Kind: event.AutomationRemoved, Time: a.cfg.Now().UTC(), By: by, Error: why,
+		if _, err := a.cfg.Store.AppendOnce(event.Event{ID: automationRemovedID(of.ID), Kind: event.AutomationRemoved, Time: a.cfg.Now().UTC(), By: by, Error: why, ErrorOf: because(event.WhyStopped, why).author(),
 			Automation: &event.Automation{ID: of.ID, Name: of.Name}}); err != nil {
 			return err
 		}

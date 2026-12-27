@@ -313,7 +313,11 @@ func (r *reactor) next(run string) error {
 		return err
 	}
 	if failed != nil {
-		_, err := r.a.endRun(st.start.Automation, queue.TurnFailed, failed.def.ID, "step "+failed.def.ID+" failed: "+failed.ended.Error, nil, nil)
+		why := because(event.WhyFailed, "step "+failed.def.ID+" failed: "+failed.ended.Error)
+		if failed.ended.ErrorOf != nil {
+			why.of = *failed.ended.ErrorOf
+		}
+		_, err := r.a.endRun(st.start.Automation, queue.TurnFailed, failed.def.ID, why, nil, nil)
 		return err
 	}
 	waits := false
@@ -335,10 +339,10 @@ func (r *reactor) next(run string) error {
 	}
 	outputs, why := st.outputs()
 	if why != "" {
-		_, err = r.a.endRun(st.start.Automation, queue.TurnFailed, "", why, nil, nil)
+		_, err = r.a.endRun(st.start.Automation, queue.TurnFailed, "", because(event.WhyFailed, why), nil, nil)
 		return err
 	}
-	_, err = r.a.endRun(st.start.Automation, queue.TurnCompleted, "", "", outputs, nil)
+	_, err = r.a.endRun(st.start.Automation, queue.TurnCompleted, "", reason{}, outputs, nil)
 	return err
 }
 
@@ -384,7 +388,7 @@ func (r *reactor) start(st *runState, s packages.AutomationStep) (ended bool, er
 		return false, err
 	}
 	if why != "" {
-		return true, r.end(st, s, event.Automation{}, why, true)
+		return true, r.end(st, s, event.Automation{}, because(event.WhyFailed, why), true)
 	}
 	r.call(st, s, c)
 	return false, nil
@@ -407,7 +411,7 @@ func (r *reactor) follow(st *runState, s packages.AutomationStep) (ended bool, e
 		why = stepUnknown
 	}
 	if why != "" {
-		return true, r.end(st, s, event.Automation{}, why, true)
+		return true, r.end(st, s, event.Automation{}, because(event.WhyFailed, why), true)
 	}
 	r.call(st, s, c)
 	return false, nil
@@ -482,9 +486,9 @@ func (r *reactor) workEnded(st *runState, s packages.AutomationStep, w stepWork)
 		// Who reads this run may not read that one: its id is in started_run, which
 		// is shown to who may, and why it failed is that run's to tell.
 		if end.State == queue.TurnFailed {
-			return r.end(st, s, of, "the run it started failed; that run says why", true)
+			return r.end(st, s, of, because(event.WhyFailed, "the run it started failed; that run says why"), true)
 		}
-		return r.end(st, s, of, "the run it started was stopped", false)
+		return r.end(st, s, of, because(event.WhyStopped, "the run it started was stopped"), false)
 	}
 	const read = "The run this step started has it."
 	outputs := map[string]any{}
@@ -500,7 +504,7 @@ func (r *reactor) workEnded(st *runState, s packages.AutomationStep, w stepWork)
 	}
 	of.Answer = toolreg.InputText(cutResult(result, read))
 	of.Fields, _ = json.Marshal(outputs) // values JSON gave
-	return r.end(st, s, of, "", true)
+	return r.end(st, s, of, reason{}, true)
 }
 
 // keptSession is the session step s of run st goes on in, "" for the first run:
@@ -546,7 +550,7 @@ func (c filledCall) goesOnIn(session string) filledCall {
 
 // turnEnded ends step s with its turn job j, which has ended.
 func (r *reactor) turnEnded(st *runState, s packages.AutomationStep, j queue.Job) error {
-	of, why := event.Automation{Turn: j.Turn, Session: j.Session}, ""
+	of, why := event.Automation{Turn: j.Turn, Session: j.Session}, reason{}
 	switch queue.TurnState(j.State) {
 	case queue.TurnCompleted:
 		reply, err := r.a.cfg.Queue.LastReply(j)
@@ -555,15 +559,20 @@ func (r *reactor) turnEnded(st *runState, s packages.AutomationStep, j queue.Job
 		}
 		of.Answer = toolreg.InputText(cutResult(reply, "Read it at GET /api/v0/turns/"+j.Turn+"."))
 	case queue.TurnCanceled:
-		why = stepCanceled
+		why = because(event.WhyStopped, stepCanceled)
 	default:
 		res, _ := queue.ReadResult(j.Result)
-		why = firstNonEmpty(firstNonEmpty(res.Refused, res.Error), j.Reason)
-		if j.Reason == queue.ReasonTimeout {
-			why = queue.TimedOutWhy(j.Spec.TimeLimit)
-		}
-		if why == "" {
-			why = "its turn failed"
+		switch {
+		case j.Reason == queue.ReasonTimeout:
+			why = because(event.WhyStopped, queue.TimedOutWhy(j.Spec.TimeLimit))
+		case res.Refused != "":
+			why = because(whyOf(res.Status), res.Refused)
+		case res.Error != "" && j.Reason == queue.ReasonAgent:
+			// The turn's own, from its agent. Any other failed job's is the
+			// runner's or control's.
+			why = reason{res.Error, event.ErrorOf{Author: event.ErrorTurn}}
+		default:
+			why = because(event.WhyFailed, firstNonEmpty(firstNonEmpty(res.Error, j.Reason), "its turn failed"))
 		}
 	}
 	// A turn never told to stop failed by itself, whatever became of its run.
@@ -574,8 +583,8 @@ func (r *reactor) turnEnded(st *runState, s packages.AutomationStep, j queue.Job
 // off because its run was stopped did not fail: the run's end, which is written
 // before anything of it is stopped, says so for a step that has none. own says it
 // failed by itself, which no stop caused: that is written after a stop too.
-func (r *reactor) end(st *runState, s packages.AutomationStep, of event.Automation, why string, own bool) error {
-	if why != "" && !own {
+func (r *reactor) end(st *runState, s packages.AutomationStep, of event.Automation, why reason, own bool) error {
+	if why.text != "" && !own {
 		if err := r.a.runOpen(st.id())(); errors.Is(err, queue.ErrRunEnded) {
 			return nil
 		} else if err != nil {
@@ -584,11 +593,11 @@ func (r *reactor) end(st *runState, s packages.AutomationStep, of event.Automati
 	}
 	of.ID, of.Name, of.Run, of.Step = st.start.Automation.ID, st.start.Automation.Name, st.id(), s.ID
 	state := queue.TurnCompleted
-	if why != "" {
+	if why.text != "" {
 		state = queue.TurnFailed
 	}
 	_, err := r.a.cfg.Store.AppendOnce(event.Event{ID: stepEndedID(st.id(), s.ID), Kind: event.AutomationStepEnded, Time: r.a.cfg.Now().UTC(),
-		State: state, Error: queue.KeyEndedByID(why), Automation: &of})
+		State: state, Error: why.text, ErrorOf: why.author(), Automation: &of})
 	return err
 }
 
@@ -618,23 +627,24 @@ func (r *reactor) answer(ctx context.Context, st *runState, s packages.Automatio
 		})
 	}
 	var who *caller
-	why := ""
+	gone := ""
 	r.keep(func() (err error) {
 		if err = r.a.runOpen(st.id())(); errors.Is(err, queue.ErrRunEnded) {
 			return nil // stopped: no call
 		}
 		if err == nil {
-			who, why, err = r.a.stepCaller(st, s)
+			who, gone, err = r.a.stepCaller(st, s)
 		}
 		return err
 	})
 	if who == nil {
-		if why != "" {
-			locked(func() error { return r.end(st, s, event.Automation{}, why, true) })
+		if gone != "" {
+			locked(func() error { return r.end(st, s, event.Automation{}, because(event.WhyNotAllowed, gone), true) })
 		}
 		return
 	}
 	var text, kept string
+	var why reason
 	var did event.Automation
 	if s.KeepSession {
 		r.keeps.Lock()
@@ -650,7 +660,7 @@ func (r *reactor) answer(ctx context.Context, st *runState, s packages.Automatio
 	own := false // it failed by itself, and not as its run was stopped
 	if c.rt == nil {
 		text, why = r.a.serveTool(ctx, who, c)
-		if why == stepToolSaid {
+		if why.of.Author == event.ErrorService {
 			did = answered(st, s, c, text)
 			did.Fields, own = nil, true
 		}
@@ -658,14 +668,14 @@ func (r *reactor) answer(ctx context.Context, st *runState, s packages.Automatio
 		var code int
 		// Not cut off by a stop of the run, which finds what it makes.
 		if code, text = r.a.serveCall(r.ctx, who, c); code >= 400 {
-			why = refusalText(code, text)
-			own = !strings.HasSuffix(why, runOver)
+			why = because(whyOf(code), refusalText(code, text))
+			own = !strings.HasSuffix(why.text, runOver)
 			if kept != "" {
-				why = "in the session that keep_session goes on in: " + why
+				why.text = "in the session " + kept + ", which keep_session goes on in: " + why.text
 			}
 		}
 	}
-	if r.stops(pointCalled, s.ID) || why != "" && (r.ctx.Err() != nil || ctx.Err() != nil && !own) {
+	if r.stops(pointCalled, s.ID) || why.text != "" && (r.ctx.Err() != nil || ctx.Err() != nil && !own) {
 		return // cut off by control's own stop, and the next start finds what it did, or by the run's
 	}
 	locked(func() error {
@@ -678,11 +688,27 @@ func (r *reactor) answer(ctx context.Context, st *runState, s packages.Automatio
 		if w.found() {
 			return r.workEnded(st, s, w)
 		}
-		if why != "" {
+		if why.text != "" {
 			return r.end(st, s, did, why, own)
 		}
-		return r.end(st, s, answered(st, s, c, text), "", true)
+		return r.end(st, s, answered(st, s, c, text), reason{}, true)
 	})
+}
+
+// whyOf is the kind of a refusal answered with code.
+func whyOf(code int) string {
+	switch code {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return event.WhyNotAllowed
+	case http.StatusNotFound, http.StatusGone:
+		return event.WhyNotFound
+	case http.StatusTooManyRequests:
+		return event.WhyFull
+	}
+	if code >= 400 && code < 500 {
+		return event.WhyRefused
+	}
+	return event.WhyFailed
 }
 
 // refusalText is why a call failed: its status and the API's own words.
@@ -926,7 +952,7 @@ func (a *API) runCaller(of *event.Automation) (c *caller, why string, err error)
 	if err != nil {
 		return nil, "", err
 	}
-	c = &caller{Grant: run.KeyGrant(a.grantOwner(), k.ID, k.Name, k.Chain), limits: noLimits{}, called: "This run"}
+	c = &caller{Grant: run.KeyGrant(a.grantOwner(), k.ID, k.Name, k.Chain), limits: noLimits{}}
 	if of.Turn != "" {
 		j, err := a.cfg.Queue.JobByTurn(queue.DefaultTeam, of.Turn)
 		if err != nil {
@@ -976,9 +1002,9 @@ func (a *API) serveCall(ctx context.Context, who *caller, c filledCall) (code in
 
 // serveTool makes call c of an integration's tool as who, through the edge every
 // integration call goes through: decided by who's key, recorded, and sent with a
-// secret nothing here sees. why says that it failed, in AgentBus's own words;
-// for stepToolSaid, text is the service's.
-func (a *API) serveTool(ctx context.Context, who *caller, c filledCall) (text, why string) {
+// secret nothing here sees. why says that it failed: of the
+// service's, text is its words.
+func (a *API) serveTool(ctx context.Context, who *caller, c filledCall) (text string, why reason) {
 	a.noteKeyUse(who.step.key)
 	var rec integration.Record
 	there := false
@@ -986,7 +1012,7 @@ func (a *API) serveTool(ctx context.Context, who *caller, c filledCall) (text, w
 		rec, there = a.cfg.Integrations.Get(c.service)
 	}
 	if !there {
-		return "", "the integration " + c.service + " is not added here; POST /api/v0/integrations adds it"
+		return "", because(event.WhyNotFound, "the integration "+c.service+" is not added here; POST /api/v0/integrations adds it")
 	}
 	name := integration.ToolName(rec.Name, c.tool)
 	tool, served := rec.ServedTool(name)
@@ -994,29 +1020,29 @@ func (a *API) serveTool(ctx context.Context, who *caller, c filledCall) (text, w
 		res, known, err := a.unserved(who, name)
 		switch {
 		case err != nil:
-			return "", "whether the integration " + rec.Name + " is ready could not be read, so nothing was sent"
+			return "", because(event.WhyFailed, "whether the integration "+rec.Name+" is ready could not be read, so nothing was sent")
 		case !known:
-			return "", "the integration " + rec.Name + " has no tool " + c.tool
+			return "", because(event.WhyNotFound, "the integration "+rec.Name+" has no tool "+c.tool)
 		}
-		return "", toolWhy(res)
+		return "", because(whyOf(res.status), toolWhy(res))
 	}
 	if schema := serviceInputs(tool.Inputs); schema != nil && who.Decide(useOf(rec.Name, tool.Kind)).Allow {
 		if _, bad := inputValues(schema, c.with); bad != "" {
-			return "", c.service + "/" + c.tool + ": " + bad
+			return "", because(event.WhyRefused, c.service+"/"+c.tool+": "+bad)
 		}
 	}
 	r, err := http.NewRequestWithContext(context.WithValue(ctx, callerKey{}, who), http.MethodPost, "/", http.NoBody)
 	if err != nil {
-		return "", "the call could not be made"
+		return "", because(event.WhyFailed, "the call could not be made")
 	}
 	res := a.runIntegration(r, servedTool{def: toolreg.Tool{Name: name, Run: toolreg.Run{Integration: rec.Name}}}, c.with)
 	switch {
 	case res.said && res.IsError:
-		return res.Content[0].Text, stepToolSaid
+		return res.Content[0].Text, reason{stepToolSaid, event.ErrorOf{Author: event.ErrorService}}
 	case res.IsError:
-		return "", toolWhy(res)
+		return "", because(whyOf(res.status), toolWhy(res))
 	}
-	return res.Content[0].Text, ""
+	return res.Content[0].Text, reason{}
 }
 
 // toolWhy is why a tool's call failed, in AgentBus's words: a refusal by a key,
@@ -1091,7 +1117,7 @@ func (r *reactor) delivered(of *event.Automation) error {
 			return err
 		}
 	}
-	_, err = r.a.cfg.Store.AppendOnce(event.Event{ID: "evt_aw_" + of.Run, Kind: event.AutomationRunDelivered, Time: r.a.cfg.Now().UTC(), Error: queue.KeyEndedByID(why),
+	_, err = r.a.cfg.Store.AppendOnce(event.Event{ID: "evt_aw_" + of.Run, Kind: event.AutomationRunDelivered, Time: r.a.cfg.Now().UTC(), Error: why, ErrorOf: because(event.WhyRefused, why).author(),
 		Automation: &event.Automation{ID: of.ID, Name: of.Name, Run: of.Run}})
 	return err
 }

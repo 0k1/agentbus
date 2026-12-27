@@ -118,9 +118,27 @@ func (a *API) runStopped(run string) (bool, error) {
 	return err == nil && len(evs) > 0 && evs[0].State == queue.TurnCanceled, err
 }
 
+// reason is why a run or a step of one did not go on, and who says so.
+type reason struct {
+	text string // "" for none
+	of   event.ErrorOf
+}
+
+// because is a reason of AgentBus's own, of kind why.
+func because(why, text string) reason {
+	return reason{text, event.ErrorOf{Author: event.ErrorAgentBus, Kind: why}}
+}
+
+func (w reason) author() *event.ErrorOf {
+	if w.text == "" {
+		return nil
+	}
+	return &w.of
+}
+
 // endRun writes the end of the run of, once: stored is false when it had ended.
-func (a *API) endRun(of *event.Automation, state, step, why string, outputs json.RawMessage, by *event.By) (stored bool, err error) {
-	return a.cfg.Store.AppendOnce(event.Event{ID: runEndedID(of.Run), Kind: event.AutomationRunEnded, Time: a.cfg.Now().UTC(), State: state, Error: why, By: by,
+func (a *API) endRun(of *event.Automation, state, step string, why reason, outputs json.RawMessage, by *event.By) (stored bool, err error) {
+	return a.cfg.Store.AppendOnce(event.Event{ID: runEndedID(of.Run), Kind: event.AutomationRunEnded, Time: a.cfg.Now().UTC(), State: state, Error: why.text, ErrorOf: why.author(), By: by,
 		Automation: &event.Automation{ID: of.ID, Name: of.Name, Run: of.Run, Step: step, Outputs: outputs}})
 }
 
@@ -129,7 +147,7 @@ func (a *API) endRun(of *event.Automation, state, step, why string, outputs json
 // stopped is false, and nothing is written. No run starts below it after this
 // (queue.RunsFor), in the hold of the queue's lock or once its end is recorded.
 func (a *API) cancelRun(of *event.Automation, why string, by *event.By) (stopped bool, err error) {
-	if _, err := a.endRun(of, queue.TurnCanceled, "", why, nil, by); err != nil {
+	if _, err := a.endRun(of, queue.TurnCanceled, "", because(event.WhyStopped, why), nil, by); err != nil {
 		return false, err
 	}
 	if err := a.removalWrote(); err != nil {
@@ -141,7 +159,7 @@ func (a *API) cancelRun(of *event.Automation, why string, by *event.By) (stopped
 	open, err := a.cfg.Store.OpenRunsBelow(of.Run)
 	for _, e := range open {
 		if err == nil {
-			if _, err = a.endRun(e.Automation, queue.TurnCanceled, "", "a run it was started below was stopped", nil, by); err == nil {
+			if _, err = a.endRun(e.Automation, queue.TurnCanceled, "", because(event.WhyStopped, "a run it was started below was stopped"), nil, by); err == nil {
 				err = a.removalWrote()
 			}
 		}
@@ -211,7 +229,8 @@ type RunFacts struct {
 	Automation string     `json:"automation" doc:"The automation's name."`
 	Version    int        `json:"version"`
 	State      string     `json:"state" doc:"working, completed, failed or canceled (stopped)."`
-	Error      string     `json:"error,omitempty" names:"text" doc:"Why it failed or was stopped. In place of the id of a thing your key may not read it says so, such as: a key you may not read."`
+	Error      string     `json:"error,omitempty" names:"reason" doc:"Why it failed or was stopped. What an agent or a service said is told as a step's result is. AgentBus's own reason is told whole when your key may read the automation and the key the run asks with, or is that key, and else as a fixed sentence."`
+	Kept       kept       `json:"-"`
 	FailedStep string     `json:"failed_step,omitempty" doc:"The step that failed; of several, the first."`
 	Trigger    string     `json:"trigger" doc:"What started it: call, step (a step of another run), schedule or event."`
 	Started    time.Time  `json:"started"`
@@ -250,9 +269,10 @@ type RunStep struct {
 	Session string     `json:"session,omitempty" doc:"That turn's session."`
 	Run     string     `json:"run,omitempty" names:"run,leave" doc:"The run of another automation it started. Absent when your key may not read that run."`
 	Result  string     `json:"result,omitempty" doc:"What it ended with: its turn's last reply, the result of the run it started, or its call's answer. One over 32 KiB is cut and says so, and where to read it whole when that is kept: an integration's answer is not."`
-	Error   string     `json:"error,omitempty" names:"text" doc:"Why it failed, told as the run's error is."`
+	Error   string     `json:"error,omitempty" names:"reason" doc:"Why it failed, told as the run's error is."`
 	Started *time.Time `json:"started,omitempty"`
 	Ended   *time.Time `json:"ended,omitempty"`
+	Kept    kept       `json:"-"`
 }
 
 const (
@@ -473,6 +493,7 @@ func runFacts(start event.Event, end *event.Event) RunFacts {
 	f := RunFacts{ID: of.Run, Automation: of.Name, Version: of.Version, State: queue.TurnWorking, Trigger: of.Trigger, Started: start.Time}
 	if end != nil {
 		f.State, f.Error, f.FailedStep, f.Ended = end.State, end.Error, end.Automation.Step, &end.Time
+		f.Kept = kept{of: end.ErrorOf, key: of.KeyID, automation: of.Name}
 	}
 	return f
 }
@@ -537,7 +558,7 @@ func (a *API) runView(st *runState) (RunView, error) {
 		}
 		if e := s.ended; e != nil {
 			x.State, x.Error, x.Ended, x.Result, x.Turn, x.Session = e.State, e.Error, &e.Time, e.Automation.Answer, e.Automation.Turn, e.Automation.Session
-			x.Run = e.Automation.Started
+			x.Run, x.Kept = e.Automation.Started, kept{of: e.ErrorOf, key: of.KeyID, automation: of.Name}
 		} else if s.started != nil {
 			j, found, err := a.cfg.Queue.StepTurn(queue.DefaultTeam, queue.Step{Run: st.id(), Step: s.def.ID}, stepIdem(st.id(), s.def.ID))
 			if err != nil {

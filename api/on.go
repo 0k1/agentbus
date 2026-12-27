@@ -99,7 +99,8 @@ func onView(on queue.On) OnView {
 		v.Filter = &OnWatches{Session: f.Session, Agent: f.Agent, Automation: f.Automation}
 	}
 	if s := on.Skipped; s != nil {
-		v.Skipped = &OnSkip{Turn: s.Turn, Reason: s.Reason, Error: s.Error, Times: s.Times}
+		v.Skipped = &OnSkip{Turn: s.Turn, Reason: s.Reason, Error: s.Error, Times: s.Times,
+			Kept: kept{of: &event.ErrorOf{Author: event.ErrorAgentBus, Kind: event.WhyRefused}, key: on.AsksWith(), automation: on.Action.Name}}
 		if !s.Due.IsZero() {
 			v.Skipped.Due = &s.Due
 		}
