@@ -188,7 +188,8 @@ while you are logged out.
 
 ## Upgrading
 
-Install again the way you installed, then restart `agentbus up`:
+Install again the way you installed, then restart `agentbus up`. From 0.7.4 or 0.7.5, read the
+next paragraphs first:
 
 - **Install script:** run the same `curl ... | sh` line. It replaces the binary.
 - **Homebrew:** `brew upgrade staysup/tap/agentbus`.
@@ -197,13 +198,13 @@ Your sessions and settings stay as they are. If you run runners on other
 machines, upgrade them too: from 0.7.6, control gives no work to a runner of an
 older release, and the machine's row says so.
 
-From 0.7.4 or 0.7.5: stop agentbus when no turn runs and no command waits, and run
-`upgrade076 ~/.local/share/agentbus` once, then start again. The program comes
-with the release and copies your jobs database first. It saves an agent for each
-tool your turns named by itself, such as `claude`, so they go on as before. Read
-what it prints. It stops, changing nothing, when something could do more than
-before, and says what to do. Until then the new version does not start on that folder, and it
-prints the command to run.
+From 0.7.4 or 0.7.5: let running turns, updates and all commands end, or stop them. Stop agentbus,
+install, and run `upgrade076 ~/.local/share/agentbus` (or your `AGENTBUS_HOME`) once, then start
+again. It copies your jobs database first and prints the copy's name, which is the way back. It
+saves an agent for each program your turns named by itself, such as `claude`, so they go on as
+before. When something is in the way it stops, changes nothing and says what to do. Read what it
+prints: it may name workspaces to look at before you apply anything there. The
+[release notes](release-notes/v0.7.6.md) have each step, and how to go back.
 
 From 0.7.3: install 0.7.5 first and run its `upgrade074` on the folder, then
 upgrade from 0.7.5. From before 0.7.3: start with 0.7.3 and its `upgrade073`.
