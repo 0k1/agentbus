@@ -37,7 +37,9 @@ OpenRouter model. It sits between them and the model vendors, and it records eve
   for the turn to end.
 - **You see every model call** and what it cost: exactly what each model was sent, piece by piece,
   and what it answered.
-- **Copy: the agent can only change its own copy; your code changes only through Apply.**
+- **Automations do the routine work.** Write the steps once, and they run on a schedule, after
+  another agent finishes, or when you press Run. Each step asks an agent, runs a command or calls a
+  service such as GitHub.
 - **Everything stays on your machine.** Your sessions, every model call and reply, and your keys
   are kept in AgentBus's data folder on your machine. Each tool's login stays where the tool keeps
   it.
@@ -106,13 +108,18 @@ goes when you archive the session.
 the mode when you make the agent, and you can change it later.
 
 - **Direct** works in your folder itself, and its edits land there at once.
-- **Copy** works in its own copy of your folder. Your code changes only through
-  **Apply**. Several agents can work on the same code at once without stepping
-  on each other.
+- **Copy** works in its own copy of your folder, and **Apply** brings its changes
+  in. Several agents can work on the same code at once without stepping on each
+  other.
+
+**Copy and Apply are being retired.** They are planned to leave in 0.7.8. From
+then on an agent that needs a place of its own works in scratch and opens a pull
+request. In 0.7.6 both still work as described here.
 
 **The box.** AgentBus runs the whole agent inside a wall. It can write where it
-works, its own temp and cache folders, and its tool's own state files. Copy
-protects your code, not your secrets: the agent reads what your terminal reads.
+works, its own temp and cache folders, and its tool's own state files. The box
+is a guard against mistakes. It does not hide your secrets: the agent reads what
+your terminal reads.
 An agent saved with `box: none` runs with no wall, like your terminal, but never
 in a copy. Use that only for an agent you trust fully.
 
@@ -120,18 +127,51 @@ in a copy. Use that only for an agent you trust fully.
 
 ## Review and Apply
 
-A Copy session holds its changes for you. Open the session, read what each turn changed,
+This is for Copy sessions, and leaves with Copy, planned for 0.7.8. A Copy session holds its
+changes for you. Open the session, read what each turn changed,
 and press **Review** to have another model check it. Then **Apply** writes the changes into your
 folder, or **Discard** drops them.
+
+## Automations
+
+An automation is a file of steps, and each step is one call of one tool. A step
+can use what an earlier one ended with. It starts on a schedule, when a turn
+ends, when an agent runs it, or when you press **Run**. Add one under Library,
+**Automations**: **Check** shows its steps and what your key must allow before
+anything is added.
+
+Two are ready to add for a GitHub repository. Each package says which agents it
+needs, and what to set up first:
+
+- **Daily gap scan** reads what your agents had to work around, and files issues
+  for it.
+- **Daily PRs and issues** goes over open pull requests and new issues, comments
+  where it helps, and reports to you.
+
+Both publish on GitHub without asking you first. Their packages say how to make
+them only report.
+
+## Packages
+
+**Packages** in the cockpit lists what you can add: agents, automations, tools
+and integrations. A package is a ready-made definition, and adding it runs
+nothing. Claude, Codex, Antigravity and OpenCode are general agents with no
+role. Builder, Reviewer and others come with one.
+
+A tool is a package too: a name, its inputs and one call. Every install has
+`ask_agent`, `run_command` and `run_automation`. The packages are in the public
+[registry](https://github.com/StaysUp/agentbus-registry), and each release
+carries its own copy.
 
 ## Agents can run AgentBus too
 
 Everything the cockpit does goes through one API, and every agent gets it as a
 tool. An agent can start work, ask other agents, have work reviewed, stop turns
 and read the record. What an agent may do there is what the lines on its key
-allow. A new Direct agent can manage agents, keys, secrets and machines as you
-can. A new Copy agent cannot, and it applies nothing. No agent can archive a
-session.
+allow. An agent made without lines may do all that the key that made it may:
+made by you, that includes agents, keys, secrets and machines. A package can
+bring lines of its own. A new Copy agent starts with two: it may not manage
+those four, and it may not apply. No agent can archive a session.
 
 An assistant outside AgentBus can use it too. Give it a key and the tool server
 (MCP), `http://127.0.0.1:8787/api/v0/mcp`, with the header `Authorization:
@@ -159,8 +199,12 @@ stays.
   model OpenRouter offers.
 - **AgentBus API keys,** for scripts and tools that call the API. The first `agentbus up` makes
   your first key and saves it in the data folder's `token` file. Make more with
-  `POST /api/v0/keys`, revoke any with `DELETE /api/v0/keys/{id}`. Revoking a key also ends
-  the keys and agents made below it. Turns it asked for still run. Anyone with a key controls your agents.
+  `POST /api/v0/keys`, revoke any with `DELETE /api/v0/keys/{id}`. A key may do what its lines
+  allow. The first key may do everything, so keep it as you keep a password.
+- **What a key makes belongs to it:** keys, agents, automations and their work. Revoke it and they
+  end with it. A turn that is running may go on on its machine, but nothing it sends through
+  AgentBus goes out any more. Model calls on a tool's own login go from that machine to the vendor,
+  so stop the turn to end those.
 - **The sign-in link.** `agentbus up` prints a one-time link to the cockpit. For a new one, run
   `agentbus open`. It also gets you back in if you revoke every key.
 
@@ -201,7 +245,7 @@ older release, and the machine's row says so.
 From 0.7.4 or 0.7.5: let running turns, updates and all commands end, or stop them. Stop agentbus,
 install, and run `upgrade076 ~/.local/share/agentbus` (or your `AGENTBUS_HOME`) once, then start
 again. It copies your jobs database first and prints the copy's name, which is the way back. It
-saves an agent for each program your turns named by itself, such as `claude`, so they go on as
+saves an agent for each harness your turns named by itself, such as `claude`, so they go on as
 before. When something is in the way it stops, changes nothing and says what to do. Read what it
 prints: it may name workspaces to look at before you apply anything there. The
 [release notes](release-notes/v0.7.6.md) have each step, and how to go back.
@@ -222,8 +266,11 @@ From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): 
 - **Ubuntu 24.04 and later:** Without AgentBus's AppArmor profile, Copy is slow and the wall may not
   start, so turns in the box do not run. This install puts the profile in place:
   `curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | sudo AGENTBUS_INSTALL_DIR=/usr/local/bin sh`
-- **Copy protects your code, not your secrets.** Agents read what your terminal reads:
-  `~/.aws`, `~/.ssh`, git credentials, a `.env`.
+- **Nothing hides your secrets from an agent.** It reads what your terminal reads: `~/.aws`,
+  `~/.ssh`, git credentials, a `.env`.
+- **A key's lines cover what an agent does through AgentBus, not what its own shell does.** The box
+  limits what it writes, not the network: an agent's shell can still reach the internet, and use a
+  login it finds on the machine. A wall for that is planned.
 - **In the box, a tool that writes outside its own folders is refused.** A cache
   or state folder AgentBus does not know yet fails with a refused write. Install
   plugins and tools from your own terminal.

@@ -77,9 +77,10 @@ limits below), so they do not get the role either.
   of the above. The change holds from its next turn. Leave `except` out and it
   may not run without a wall either: if it asks for none, its turns then end
   failed.
-- **Copy.** The agent can only change its own copy; your code changes only through
-  Apply. Several sessions can work on the same code at
-  once. A new Copy agent's key gets two lines: `forbid permissions` and `forbid applyWorkspace`. So
+- **Copy.** The agent works in its own copy, and Apply brings its changes into your
+  folder. Several sessions can work on the same code at once. The box guards the
+  folder from its writes, with the gaps in [SECURITY.md](../SECURITY.md#limits-of-the-wall).
+  Copy and Apply are planned to leave in 0.7.8. A new Copy agent's key gets two lines: `forbid permissions` and `forbid applyWorkspace`. So
   it cannot change saved agents, keys, secrets or machines, and it cannot apply. The reply to
   `POST /api/v0/agents` shows them in `policy`. Send your own `policy`, or use a package that has one,
   and the key gets only that. A Copy agent can read, stop and rename other sessions, unless its key
