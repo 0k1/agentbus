@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -279,5 +280,42 @@ func TestAStepsRefusalNamesNoKey(t *testing.T) {
 	}
 	if n := len(x.jobs(t)); n != 0 {
 		t.Errorf("%d turns were asked for", n)
+	}
+}
+
+// A removal whose second commit, the queue's, failed with control still running: one
+// asked for again stops the work of the runs the first one ended, before it answers and
+// before the reactor has heard of either. A run that completed keeps what it left.
+func TestARemovalAskedAgainStopsWhatTheFirstLeft(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	x.add(t, gapScan)
+	done := x.run(t, token, "gap_scan", `{}`)
+	scan := x.theTurn(t, done, "scan")
+	x.finish(t, scan, "", atWork)
+	left := x.asks(t, scan.Turn, "Writer")
+	x.finish(t, scan, "a reply", "")
+	x.finish(t, left, "", atWork)
+	x.finish(t, x.theTurn(t, done, "file"), "filed", "")
+	x.want(t, done, "completed", "completed", "completed")
+
+	run := x.run(t, token, "gap_scan", `{}`)
+	turn := x.theTurn(t, run, "scan").Turn
+	m, there, err := x.api.liveAutomation("gap_scan")
+	if err != nil || !there {
+		t.Fatal(there, err)
+	}
+	wait := x.atStop(1, true, func() {})
+	if err := x.api.endAutomation(&m.Automation, "", "", nil); !errors.Is(err, errTimerFault) || !wait() {
+		t.Fatalf("the first removal: %v", err)
+	}
+	if open := x.openTurns(t); !slices.Contains(open, turn) {
+		t.Fatalf("the queue heard of the first: %v", open)
+	}
+	if err := x.api.endAutomation(&m.Automation, "", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if open := x.openTurns(t); slices.Contains(open, turn) || !slices.Contains(open, left.Turn) {
+		t.Errorf("%v go on, want only what the completed run left, %s", open, left.Turn)
 	}
 }

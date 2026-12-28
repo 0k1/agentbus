@@ -196,7 +196,7 @@ func (a *API) registerTimer(w http.ResponseWriter, r *http.Request, data []byte)
 	if !ok {
 		return
 	}
-	if _, ok := a.checkTimerTurn(w, as, body.Turn.request(), true); !ok {
+	if _, ok := a.checkTimerTurn(w, as, body.Turn.request()); !ok {
 		return
 	}
 	if t := body.Turn; t.Folder != "" || t.FolderRef != "" {
@@ -346,10 +346,10 @@ func (a *API) timerCaller(w http.ResponseWriter, id string, maker queue.Maker) (
 }
 
 // checkTimerTurn says c may ask for body now, and gives the agent it runs on.
-// It writes nothing, and has answered when it says no. record has a refusal by
-// the key's policy told in the record, as a request's is: when the timer is
-// made. A due turn's is the timer's own skip (queue/timer.go), told once.
-func (a *API) checkTimerTurn(w http.ResponseWriter, c *caller, body TurnRequest, record bool) (ag agents.Agent, ok bool) {
+// It has answered when it says no. A refusal by the key's policy is told in the
+// record, as any request's is (refuse): of a due turn that is where the key and the
+// line are, since the timer's skip (queue/timer.go) names neither.
+func (a *API) checkTimerTurn(w http.ResponseWriter, c *caller, body TurnRequest) (ag agents.Agent, ok bool) {
 	no := func(status int, msg string) (agents.Agent, bool) {
 		writeError(w, status, msg)
 		return agents.Agent{}, false
@@ -380,11 +380,7 @@ func (a *API) checkTimerTurn(w http.ResponseWriter, c *caller, body TurnRequest,
 	}
 	ask := policy.Ask{Action: "startTurn", On: agentNamed(ag)}
 	if d := c.Decide(ask); !d.Allow {
-		if record {
-			a.refuse(w, c, ask, d)
-		} else {
-			writeJSON(w, http.StatusForbidden, a.refusalOf(c, ask, d))
-		}
+		a.refuse(w, c, ask, d)
 		return ag, false
 	}
 	var scratch ids.SessionID
@@ -478,7 +474,7 @@ func (a *API) startTimer(w http.ResponseWriter, on queue.On, f queue.Firing) {
 	}
 	c.from, c.saved = timerCause(f), true
 	body := t.request()
-	ag, ok := a.checkTimerTurn(w, c, body, false)
+	ag, ok := a.checkTimerTurn(w, c, body)
 	if !ok {
 		return
 	}

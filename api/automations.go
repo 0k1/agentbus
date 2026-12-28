@@ -434,8 +434,20 @@ func (a *API) endAutomation(of *event.Automation, ref, why string, by *event.By)
 		}
 		if len(was) > 0 {
 			by = was[0].By
+			// The runs the first one ended are open no more, and their work may be: the
+			// queue's commit is the last of the two (queue.Stop).
+			ends, err := a.cfg.Store.WholeEvents(event.AutomationRunEnded, was[0].Seq, -1)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			for _, end := range ends {
+				if end.Automation.ID == of.ID && end.State == queue.TurnCanceled {
+					runs = append(runs, end)
+				}
+			}
 		}
-		runs, err = a.cfg.Store.OpenRunsBelow(of.ID)
+		open, err := a.cfg.Store.OpenRunsBelow(of.ID)
+		runs = append(runs, open...)
 		return []event.Event{{ID: automationRemovedID(of.ID), Kind: event.AutomationRemoved, Time: a.cfg.Now().UTC(), By: by, Error: why, ErrorOf: because(event.WhyStopped, why).author(),
 			Automation: &event.Automation{ID: of.ID, Name: of.Name}}}, runs, by, err
 	})

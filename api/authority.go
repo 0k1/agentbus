@@ -74,7 +74,8 @@ type caller struct {
 	// or a due timer's on.
 	from queue.Cause
 	// saved says that what it is told goes into the record, where others read it: a
-	// step's caller and a due timer's. So it is told no key (endedWhy, refusalOf).
+	// step's caller and a due timer's. So it is told no key and no agent (endedWhy,
+	// refusalOf).
 	saved bool
 }
 
@@ -233,10 +234,14 @@ func (a *API) refusalOf(c *caller, ask policy.Ask, d policy.Decision) Error {
 	return out
 }
 
-// calls is c by name, for a sentence: its agent's, or its key's.
+// calls is c by name, for a sentence: its agent's, or its key's. A text that is kept
+// names neither.
 func (a *API) calls(c *caller) string {
+	if c.saved {
+		return "This caller"
+	}
 	if c.Turn == "" {
-		if c.KeyName != "" && !c.saved {
+		if c.KeyName != "" {
 			return "The key " + c.KeyName
 		}
 		return "This caller"

@@ -557,7 +557,7 @@ func TestAStepAsksWithTheAddersKeyAsItIsNow(t *testing.T) {
 		t.Fatalf("narrow: %d %s", code, raw)
 	}
 	x.ends(t, run, "scan", "read", "")
-	if v := x.want(t, run, "failed", "completed", "failed"); !strings.Contains(v.Steps[1].Error, "may not startTurn: a key it acts with does not allow it") || strings.Contains(v.Steps[1].Error, "key_") {
+	if v := x.want(t, run, "failed", "completed", "failed"); v.Steps[1].Error != "HTTP 403 Forbidden: This caller may not startTurn: a key it acts with does not allow it." {
 		t.Errorf("%+v", v.Steps[1])
 	}
 	x.goes(t, time.Hour)

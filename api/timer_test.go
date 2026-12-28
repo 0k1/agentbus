@@ -243,8 +243,9 @@ func TestTimersRefused(t *testing.T) {
 
 // Who asks is the caller's own key, or one it made; and the turn is decided on
 // that key, as it is made and each time it is due. A refusal is the timer's own
-// skip, told once; no turn, session or refusal event is written, and the timer
-// goes on when the key may again.
+// skip, told once, which names no key; the record's refusal, as any request's, holds
+// the key and the line. No turn or session is written, and the timer goes on when the
+// key may again.
 func TestATimerAsksWithItsKey(t *testing.T) {
 	t.Parallel()
 	x := newTimerEnv(t)
@@ -270,23 +271,22 @@ func TestATimerAsksWithItsKey(t *testing.T) {
 	}
 	setLines(1, `{"forbid":[{"action":"startTurn","on":"Agent::Writer"}]}`)
 	refusals, sessions := len(kindEvents(t, x.env, event.ActionRefused)), len(kindEvents(t, x.env, event.SessionCreated))
-	if code, _, raw := x.register(t, token, `{"every":"1h","key":"narrow",`+turn+`}`); code != 403 || !strings.Contains(raw, "startTurn") {
-		t.Errorf("made with a key that may not start it: %d %s", code, raw)
-	}
-	if n := len(kindEvents(t, x.env, event.ActionRefused)); n != refusals+1 {
-		t.Errorf("a refused request wrote %d refusals", n-refusals)
-	}
 	for range 5 {
 		if x.after(t, time.Hour) != 0 {
 			t.Fatal("it started a turn its key may not")
 		}
 	}
 	skips := x.skips(t)
-	if len(skips) != 1 || skips[0].On.ID != v.ID || skips[0].On.Reason != queue.SkipRefused || !strings.Contains(skips[0].Error, "may not startTurn") {
+	if len(skips) != 1 || skips[0].On.ID != v.ID || skips[0].On.Reason != queue.SkipRefused || !strings.Contains(skips[0].Error, "may not startTurn") || strings.Contains(skips[0].Error, "key_") {
 		t.Fatalf("told %+v", skips)
 	}
-	if n := len(kindEvents(t, x.env, event.ActionRefused)); n != refusals+1 {
-		t.Errorf("due times wrote %d refusals", n-refusals-1)
+	// One, for those within a minute of the service's own clock (refusalCounts).
+	if got := kindEvents(t, x.env, event.ActionRefused); len(got) != refusals+1 || got[refusals].Action != "startTurn" ||
+		!strings.HasPrefix(got[refusals].Rule, narrow.ID+" forbid ") || got[refusals].By == nil || got[refusals].By.KeyID != narrow.ID {
+		t.Errorf("due times recorded %+v", got[refusals:])
+	}
+	if code, _, raw := x.register(t, token, `{"every":"1h","key":"narrow",`+turn+`}`); code != 403 || !strings.Contains(raw, "startTurn") {
+		t.Errorf("made with a key that may not start it: %d %s", code, raw)
 	}
 	if n := len(kindEvents(t, x.env, event.SessionCreated)); n != sessions {
 		t.Errorf("due times opened %d sessions", n-sessions)
