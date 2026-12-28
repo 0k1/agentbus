@@ -231,8 +231,14 @@ type edgeFixture struct {
 // service at base.
 func registryAt(t *testing.T, base string) string {
 	t.Helper()
+	return registryOf(t, "../../packages/testdata/registry", base)
+}
+
+// registryOf is registryAt for the registry in from.
+func registryOf(t *testing.T, from, base string) string {
+	t.Helper()
 	reg := t.TempDir()
-	if err := os.CopyFS(reg, os.DirFS("../../packages/testdata/registry")); err != nil {
+	if err := os.CopyFS(reg, os.DirFS(from)); err != nil {
 		t.Fatal(err)
 	}
 	file := filepath.Join(reg, "integrations", "github.yaml")

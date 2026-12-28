@@ -674,6 +674,16 @@ func CommandPrompt(j Job) string {
 	return commandPrompt(j, j.Spec.Command, "/api/v0/commands/", time.Duration(r.DurationMS)*time.Millisecond)
 }
 
+// commandOutput is what a command answered: the end of what it wrote, as its
+// result r keeps it, and, when it wrote more, how much of it that is. The notice
+// to its asker and its turn's last reply (replyOf) both take it from here.
+func commandOutput(r Result) (out, cut string) {
+	if r.OutputBytes > int64(len(r.Output)) {
+		cut = fmt.Sprintf("the last %d of %d bytes", len(r.Output), r.OutputBytes)
+	}
+	return strings.ReplaceAll(strings.ToValidUTF8(r.Output, ""), "\x00", ""), cut
+}
+
 // commandPrompt is CommandPrompt for the command line line, whose id the
 // route at path reads, that ran for ran (0 when unknown).
 func commandPrompt(j Job, line, path string, ran time.Duration) string {
@@ -698,13 +708,13 @@ func commandPrompt(j Job, line, path string, ran time.Duration) string {
 	if msg := firstOf(r.Refused, r.Error); msg != "" {
 		fmt.Fprintf(&b, "Error: %s\n", short(msg))
 	}
-	if r.Output != "" {
-		if r.OutputBytes > int64(len(r.Output)) {
-			fmt.Fprintf(&b, "\nThe end of its output (the last %d of %d bytes):\n\n", len(r.Output), r.OutputBytes)
+	if out, cut := commandOutput(r); out != "" {
+		if cut != "" {
+			fmt.Fprintf(&b, "\nThe end of its output (%s):\n\n", cut)
 		} else {
 			b.WriteString("\nIts output:\n\n")
 		}
-		b.WriteString(quoteBlock(strings.ToValidUTF8(r.Output, "")))
+		b.WriteString(quoteBlock(out))
 	} else if r.ExitCode != nil {
 		b.WriteString("\nIt wrote no output.\n")
 	}

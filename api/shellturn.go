@@ -15,6 +15,9 @@ package api
 //     (queue.Passes). It is held to its asking turn here, before anything is
 //     queued: it never gets more than that turn may do.
 //
+// A step of an automation is one of the two: its run asks as the key, or as the
+// turn, that called it or added it (reactor.go, stepCaller).
+//
 // Both send command (TurnRequest.Command) in place of agent and prompt.
 //
 // Who may ask for one is its key's to say: runShell for the person's line,

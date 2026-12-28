@@ -26,6 +26,7 @@ import (
 
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
@@ -73,9 +74,13 @@ func (c stepCall) given(s packages.AutomationStep, v any) (text string, fixed bo
 
 // object is what a line that allows step s's call names: the agent of a turn it
 // starts, or the session, agent, integration or automation its path does. typ is
-// "" for a call that names none.
+// "" for a call that names none. A turn that sends a command names the harness it
+// stands for, as the call itself does (readCommand).
 func (c stepCall) object(s packages.AutomationStep) (typ, name string, fixed bool) {
 	if c.turns() {
+		if line, known := c.given(s, c.run.Fields["command"]); line != "" || !known {
+			return policy.Agent, harness.Shell, true
+		}
 		name, fixed = c.given(s, c.run.Fields["agent"])
 		return policy.Agent, name, fixed
 	}
@@ -116,9 +121,6 @@ func checkFixed(s packages.AutomationStep, c stepCall) *packages.Refusal {
 		return &packages.Refusal{Field: "with", Why: "the " + strings.ToLower(typ) + " it names " + chosenByInput}
 	case name == "":
 		return &packages.Refusal{Field: "with", Why: "names no " + strings.ToLower(typ) + ", and what an automation a schedule or an event starts will ask of your key is checked as it is added; name it"}
-	}
-	if _, command := agents.Command(ids.AgentID(name)); command && c.turns() {
-		return &packages.Refusal{Field: "with", Why: "a schedule or an event starts a saved agent's turn, never a command line"}
 	}
 	return nil
 }
@@ -222,7 +224,10 @@ func (a *API) needsOf(c *caller, own *ownStart, p packages.Package, vals map[str
 				on = policy.Named(typ, name)
 			}
 			said := on
-			if typ == policy.Agent {
+			ask := call.asked(on)
+			if ag, command := agents.Command(ids.AgentID(name)); command && call.turns() {
+				ask, said = c.turnAsk("", ag), ""
+			} else if typ == policy.Agent {
 				id, _ := a.namedAgentID(ids.AgentID(name))
 				if on = a.agentResource(id); on != said {
 					if _, seen := see.agentNamed(name); seen {
@@ -231,8 +236,9 @@ func (a *API) needsOf(c *caller, own *ownStart, p packages.Package, vals map[str
 						own.hidden[on] = said
 					}
 				}
+				ask = call.asked(on)
 			}
-			own.need(call.asked(on), said)
+			own.need(ask, said)
 			if c.Turn != "" && call.turns() {
 				// With the inputs filled: a session one of them names is no new one.
 				filled := s

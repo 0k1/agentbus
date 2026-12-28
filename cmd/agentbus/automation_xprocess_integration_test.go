@@ -595,3 +595,196 @@ func TestXProcAnAutomationEndsWithItsAddersKey(t *testing.T) {
 		t.Errorf("%d runs, heard %d times", n, heard())
 	}
 }
+
+// A step that runs a command, across control and a runner process of its own, started
+// by its schedule and by a call. An API key's runs in a scratch of its own each time.
+// A turn's, whether the turn adds the automation or calls it, runs where that turn
+// works, on its files, and the run's end comes back to the turn's session. A command
+// that fails fails its step. By either start it is the same.
+func TestXProcACommandStep(t *testing.T) {
+	t.Parallel()
+	folder, clock := realTemp(t), filepath.Join(t.TempDir(), "clock")
+	x := startServerEnv(t, []string{"AGENTBUS_TEST_CLOCK_SKEW_FILE=" + clock}, "claude")
+	file := func(name, line string) string {
+		return "package: " + name + "\nkind: automation\nversion: 1\ntitle: T\ndescription: D.\non:\n  schedule: {every: 2h}\n  call: {}\nsteps:\n  - id: gate\n    uses: run_command\n    with: {command: '" + line + "'}\n"
+	}
+	added, _ := json.Marshal(map[string]any{"file": file("by_turn", "echo ran >> ran.txt")})
+	dir := t.TempDir()
+	steps, _ := json.Marshal(map[string]any{
+		"add it":  []any{map[string]any{"Post": "/api/v0/automations " + string(added), "Out": filepath.Join(dir, "added")}},
+		"call it": []any{map[string]any{"Post": "/api/v0/automations/by_turn/runs {}", "Out": filepath.Join(dir, "called")}}})
+	x.setAgentEnv("ABTEST_FAKE_STEPS="+string(steps), `ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`)
+	x.addRunner("far", folder)
+	for name, line := range map[string]string{"by_key": "test ! -e here && echo x > here && echo said", "fails": "exit 3"} {
+		if code, raw := x.post("/api/v0/automations", map[string]any{"file": file(name, line)}); code != 201 {
+			t.Fatalf("add %s: %d %s", name, code, raw)
+		}
+	}
+	session, _ := sessionIn(t, x, x.folders()[0], "direct")
+	lead := boxAgent(t, x, "Lead", "")
+	x.waitTurnEnd(startAs(t, x, x.tok, session, lead, "add it").Turn, queue.TurnCompleted)
+	if b, err := os.ReadFile(filepath.Join(dir, "added")); err != nil || !strings.HasPrefix(string(b), "201 ") {
+		t.Fatalf("the turn's add: %s %v", b, err)
+	}
+	runsBy := func(name, trigger string) (ids []string) {
+		for _, e := range x.onControl(event.AutomationRunStarted) {
+			if e.Automation.Name == name && e.Automation.Trigger == trigger {
+				ids = append(ids, e.Automation.Run)
+			}
+		}
+		return ids
+	}
+	for _, name := range []string{"by_key", "fails"} {
+		if code, raw := x.post("/api/v0/automations/"+name+"/runs", map[string]any{}); code != 202 {
+			t.Fatalf("run %s: %d %s", name, code, raw)
+		}
+	}
+	x.waitTurnEnd(startAs(t, x, x.tok, session, lead, "call it").Turn, queue.TurnCompleted)
+	var last time.Time
+	for _, name := range []string{"by_key", "fails", "by_turn"} {
+		waitFor(t, name+"'s called run ends", func() bool {
+			ids := runsBy(name, "call")
+			return len(ids) == 1 && x.automationRun(ids[0]).State != "working"
+		})
+		code, raw := x.get("/api/v0/automations/" + name)
+		var v struct{ Due *time.Time }
+		if code != 200 || json.Unmarshal(raw, &v) != nil || v.Due == nil {
+			t.Fatalf("%s: %d %s", name, code, raw)
+		}
+		if v.Due.After(last) {
+			last = *v.Due
+		}
+	}
+	moveClockOn(t, clock, last.Sub(time.Now()))
+	places := map[string]bool{}
+	for _, trigger := range []string{"call", "schedule"} {
+		for name, want := range map[string]string{"by_key": queue.TurnCompleted, "fails": queue.TurnFailed, "by_turn": queue.TurnCompleted} {
+			var r xRun
+			waitFor(t, name+" by "+trigger, func() bool {
+				ids := runsBy(name, trigger)
+				if len(ids) == 0 {
+					return false
+				}
+				r = x.automationRun(ids[0])
+				return r.State != "working"
+			})
+			if r.State != want || r.Steps[0].Turn == "" {
+				t.Errorf("%s by %s: %+v", name, trigger, r)
+			}
+			code, raw := x.get("/api/v0/turns/" + r.Steps[0].Turn)
+			if code != 200 {
+				t.Fatalf("the command's turn: %d %s", code, raw)
+			}
+			if name == "by_key" {
+				places[r.Steps[0].Session] = true
+				if !strings.Contains(string(raw), "said") {
+					t.Errorf("by %s, its output: %s", trigger, raw)
+				}
+			}
+		}
+	}
+	if len(places) != 2 {
+		t.Errorf("a key's commands ran in %d sessions, want one each", len(places))
+	}
+	if b, err := os.ReadFile(filepath.Join(folder, "ran.txt")); err != nil || string(b) != "ran\nran\n" {
+		t.Errorf("the turn's commands wrote %q in its folder: %v", b, err)
+	}
+	for _, trigger := range []string{"call", "schedule"} {
+		run := runsBy("by_turn", trigger)[0]
+		waitFor(t, "the result of the run by "+trigger, func() bool {
+			for _, e := range x.onControl(event.TurnStarted) {
+				if o := e.Origin; o != nil && o.Kind == event.OriginResult && o.Run == run {
+					return e.Session == session
+				}
+			}
+			return false
+		})
+	}
+}
+
+// What a command wrote goes on to the next step, across control and a runner process
+// of its own, in runs a schedule started: whole, or its end with a line that says so;
+// through a run_automation above it too. Of a command that fails the run tells no
+// output, only that it failed; the output is its turn's.
+func TestXProcACommandsOutputGoesOn(t *testing.T) {
+	t.Parallel()
+	clock := filepath.Join(t.TempDir(), "clock")
+	x := startServerEnv(t, []string{"AGENTBUS_TEST_CLOCK_SKEW_FILE=" + clock}, "claude")
+	x.setAgentEnv(`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`)
+	boxAgent(t, x, "Scout", "")
+	x.addRunner("far")
+	head := func(name, on string) string {
+		return "package: " + name + "\nkind: automation\nversion: 1\ntitle: T\ndescription: D.\non:\n  " + on + "\n"
+	}
+	const hours, ask = "schedule: {every: 2h}", "  - id: tell\n    uses: ask_agent\n    with: {agent: Scout, prompt: \"The gate said: {steps.gate.result}\"}\n"
+	command := func(line string) string {
+		return "steps:\n  - id: gate\n    uses: run_command\n    with: {command: '" + line + "'}\n"
+	}
+	const scout = "needs: {agents: [Scout]}\n"
+	for _, file := range []string{
+		head("short", hours) + scout + command("echo from the command") + ask,
+		head("long", hours) + scout + command("echo first-line; seq 1 20000") + ask,
+		head("fails", hours) + scout + command("echo PRIVATE-WORDS; exit 3") + ask,
+		head("inner", "call: {}") + command("echo from below"),
+		head("upper", hours) + scout + "steps:\n  - id: gate\n    uses: run_automation\n    with: {name: inner}\n" + ask,
+	} {
+		if code, raw := x.post("/api/v0/automations", map[string]any{"file": file}); code != 201 {
+			t.Fatalf("add: %d %s", code, raw)
+		}
+	}
+	code, raw := x.get("/api/v0/automations/upper") // the one added last
+	var v struct{ Due time.Time }
+	if code != 200 || json.Unmarshal(raw, &v) != nil || v.Due.IsZero() {
+		t.Fatalf("the automation: %d %s", code, raw)
+	}
+	moveClockOn(t, clock, v.Due.Sub(time.Now()))
+	ended := func(name string) (r xRun) {
+		t.Helper()
+		waitFor(t, name+" ends", func() bool {
+			for _, e := range x.onControl(event.AutomationRunStarted) {
+				if e.Automation.Name == name {
+					r = x.automationRun(e.Automation.Run)
+					return r.State != "working"
+				}
+			}
+			return false
+		})
+		return r
+	}
+	told := func(turn string) string {
+		for _, e := range x.onControl(event.TurnStarted) {
+			if e.Turn == turn {
+				return e.Text
+			}
+		}
+		return ""
+	}
+	for name, want := range map[string]string{"short": "from the command\n", "upper": "from below\n"} {
+		r := ended(name)
+		if r.State != queue.TurnCompleted || r.Steps[0].Result != want || !strings.Contains(told(r.Steps[1].Turn), "The gate said: ") || !strings.Contains(told(r.Steps[1].Turn), "```\n"+want+"```") {
+			t.Errorf("%s: %+v\nthe next step was told:\n%s", name, r, told(r.Steps[1].Turn))
+		}
+	}
+	long := ended("long")
+	first, rest, _ := strings.Cut(long.Steps[0].Result, "\n")
+	if long.State != queue.TurnCompleted || !strings.HasPrefix(first, "[cut here: the last ") || !strings.Contains(first, " of 108905 bytes, and no more is kept. GET /api/v0/turns/"+long.Steps[0].Turn+" ") ||
+		!strings.HasSuffix(rest, "\n19999\n20000\n") || strings.Contains(rest, "first-line") || len(rest) > queue.MaxCommandOutput || len(rest) < queue.MaxCommandOutput-100 {
+		t.Errorf("the long one: %s, %d bytes after %q", long.State, len(rest), first)
+	}
+	if said := told(long.Steps[1].Turn); !strings.Contains(said, first) || !strings.Contains(said, "\n20000\n") {
+		t.Errorf("the next step was told %d bytes", len(said))
+	}
+	fails := ended("fails")
+	whole, _ := json.Marshal(fails)
+	if fails.State != queue.TurnFailed || fails.Steps[0].State != "failed" || fails.Steps[1].State != "waiting" || fails.Error != "step gate failed: exit" || strings.Contains(string(whole), "PRIVATE-WORDS") {
+		t.Errorf("the one that fails: %s", whole)
+	}
+	if code, raw := x.get("/api/v0/turns/" + fails.Steps[0].Turn); code != 200 || !strings.Contains(string(raw), "PRIVATE-WORDS") {
+		t.Errorf("its turn: %d %s", code, raw)
+	}
+	for _, e := range x.onControl(event.AutomationStepEnded) {
+		if e.Automation.Turn == fails.Steps[0].Turn && e.ErrorOf.Content() {
+			t.Errorf("AgentBus's reason is told as content: %+v", e.ErrorOf)
+		}
+	}
+}

@@ -66,7 +66,7 @@ func (q *Queue) StepTurn(team string, s Step, idem string) (j Job, found bool, e
 	return j, err == nil, err
 }
 
-// LastReply is the last reply of turn job j, as the record holds it.
+// LastReply is the last reply of turn job j, a command's its output (replyOf).
 func (q *Queue) LastReply(j Job) (string, error) { return q.replyOf(j) }
 
 // RunResult is a run's result on its way to a session.

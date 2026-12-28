@@ -1283,8 +1283,21 @@ func (q *Queue) appliedState(ws ids.WorkspaceID) (applied.State, error) {
 }
 
 // replyOf is the whole text of job j's turn's last reply, read from the
-// record. "" when no reader is set or the turn has no reply.
+// record. "" when no reader is set or the turn has no reply. A command answers
+// with its output: the end of it, after a line that says so when it wrote more
+// than is kept.
 func (q *Queue) replyOf(j Job) (string, error) {
+	if isCommand(j.Spec) {
+		r, err := ReadResult(j.Result)
+		if err != nil {
+			return "", fmt.Errorf("queue: read a command's result: %w", err)
+		}
+		out, cut := commandOutput(r)
+		if cut != "" {
+			out = "[cut here: " + cut + ", and no more is kept. GET /api/v0/turns/" + j.Turn + " has these, and how it ended.]\n" + out
+		}
+		return out, nil
+	}
 	if q.reply == nil {
 		return "", nil
 	}

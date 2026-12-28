@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
@@ -1716,4 +1717,48 @@ func stoppedCtx() context.Context {
 	ctx, stop := context.WithCancel(context.Background())
 	stop()
 	return ctx
+}
+
+// A step that runs a command starts by itself as any step does: the add asks the
+// line that its call asks of the same key, whatever tool or form sends it, and shows
+// it in the plan. A key without it adds nothing; one with it starts the command when
+// it is due, as a call of the same automation does.
+func TestACommandStepStartsByItself(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	bundle(t, x.env, nil)
+	file := func(name, step string) string {
+		return "package: " + name + "\nkind: automation\nversion: 1\ntitle: T\ndescription: D.\ninputs: {type: object, properties: {line: {type: string, default: make gate}}}\non:\n  call: {}\n" + hourly + "\nsteps:\n  - id: gate\n    " + step + "\n"
+	}
+	forms := map[string]string{
+		"tool":  `{uses: run_command, with: {command: make gate}}`,
+		"input": `{uses: run_command, with: {command: "{inputs.line}"}}`,
+		"call":  `{uses: call_api, with: {method: POST, path: /api/v0/turns, body: {command: make gate}}}`,
+	}
+	adder := x.adder(t)
+	for name, step := range forms {
+		step = strings.NewReplacer("{uses: ", "uses: ", ", with: ", "\n    with: ").Replace(strings.TrimSuffix(step, "}"))
+		f := file("by_"+name, step)
+		if got, want := x.lines(t, token, f, nil), `{"allow":[{"action":"runShell"},{"action":"registerOn"}]}`; got != want {
+			t.Errorf("%s, a key: %s, want %s", name, got, want)
+		}
+		if got, want := x.lines(t, "tok_"+adder.Turn, f, nil), `{"allow":[{"action":"runCommand"},{"action":"createSession"},{"action":"registerOn"}]}`; got != want {
+			t.Errorf("%s, a turn: %s, want %s", name, got, want)
+		}
+		without := madeWith(t, x, `{"forbid":[{"action":"runShell"}]}`)
+		if code, raw := x.addWith(t, without, f, nil, false); code != http.StatusForbidden || !strings.Contains(raw, "forbid runShell") {
+			t.Errorf("%s, a key without it: %d %s", name, code, raw)
+		}
+		x.added(t, token, f, nil)
+	}
+	x.goes(t, time.Hour)
+	for name := range forms {
+		due := x.nRuns(t, "by_"+name, 1)[0].ID
+		for _, run := range []string{due, x.run(t, token, "by_"+name, `{}`)} {
+			j := x.theTurn(t, run, "gate")
+			if s := j.Spec; s.Harness != harness.Shell || s.AgentID != "" || s.Prompt != "make gate" || s.Scratch == "" || s.TimeLimit != DefaultCommandMinutes*60 {
+				t.Errorf("%s: the command: %+v", name, s)
+			}
+		}
+	}
 }
