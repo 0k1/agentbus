@@ -294,11 +294,11 @@ func (m *memKeys) Keys(string) ([]queue.Key, error) {
 	return out, nil
 }
 
-func (m *memKeys) RevokeKey(team, id string, now time.Time) (queue.Key, error) {
-	return m.RevokeKeyBy(team, id, "", nil, now)
+func (m *memKeys) RevokeKey(team, id string) (queue.Key, error) {
+	return m.RevokeKeyBy(team, id, "", nil)
 }
 
-func (m *memKeys) RevokeKeyBy(_, id, by string, actor json.RawMessage, now time.Time) (queue.Key, error) {
+func (m *memKeys) RevokeKeyBy(_, id, by string, actor json.RawMessage) (queue.Key, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.live(by); err != nil {
@@ -309,7 +309,7 @@ func (m *memKeys) RevokeKeyBy(_, id, by string, actor json.RawMessage, now time.
 		return queue.Key{}, queue.ErrNotFound
 	}
 	k.revoked = true
-	m.due = append(m.due, queue.Due{What: queue.DueKeyRevoked, ID: id, APIKey: k.k, Actor: actor, At: now.UnixNano()})
+	m.due = append(m.due, queue.Due{What: queue.DueKeyRevoked, ID: id, APIKey: k.k, Actor: actor, At: time.Now().UnixNano()})
 	return k.k, nil
 }
 

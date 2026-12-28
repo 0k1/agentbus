@@ -73,8 +73,11 @@ func TestTheKeyDecidesATurnWithNoBox(t *testing.T) {
 				t.Errorf("start: %v, want ErrStale", err)
 			}
 			res, _ := ReadResult(got.Result)
-			if got.State != Failed || got.Reason != ReasonNoBox || got.Ended == nil || !strings.Contains(res.Refused, key+" "+c.line) && !strings.Contains(res.Refused, key+": "+c.line) {
-				t.Errorf("ended %s %q %q, want failed, naming %s %s", got.State, got.Reason, res.Refused, key, c.line)
+			if strings.Contains(res.Refused, "key_") {
+				t.Errorf("what is kept names the key: %s", res.Refused)
+			}
+			if got.State != Failed || got.Reason != ReasonNoBox || got.Ended == nil || !strings.Contains(res.Refused, "does not allow it: "+c.line+".") {
+				t.Errorf("ended %s %q %q, want failed, with the line %s", got.State, got.Reason, res.Refused, c.line)
 			}
 			if len(got.Attempts) != 1 || got.Attempts[0].State != Failed || got.Attempts[0].Started != nil {
 				t.Errorf("attempts %+v, want one that never started", got.Attempts)
@@ -219,8 +222,8 @@ func TestACommandDoesNoMoreThanItsCallersKey(t *testing.T) {
 				t.Errorf("start: %v, want ErrStale", err)
 			}
 			got := get(t, q, waits.ID)
-			if res, _ := ReadResult(got.Result); got.State != Failed || got.Reason != ReasonNoBox || !strings.Contains(res.Refused, key) || !strings.Contains(res.Refused, "caller's") {
-				t.Errorf("ended %s %q %q, want failed, naming the caller's key", got.State, got.Reason, res.Refused)
+			if res, _ := ReadResult(got.Result); got.State != Failed || got.Reason != ReasonNoBox || strings.Contains(res.Refused, key) || !strings.Contains(res.Refused, "caller's") {
+				t.Errorf("ended %s %q %q, want failed, saying whose key, by no name", got.State, got.Reason, res.Refused)
 			}
 			// The next one is in the box, and runs.
 			command("/b")
@@ -233,7 +236,7 @@ func TestACommandDoesNoMoreThanItsCallersKey(t *testing.T) {
 				t.Errorf("the command runs with the lines %s (%v), want those of %s", pinned, err, key)
 			}
 			last := command("/l")
-			if _, err := q.RevokeKey(DefaultTeam, key, q.now()); err != nil {
+			if _, err := q.RevokeKey(DefaultTeam, key); err != nil {
 				t.Fatal(err)
 			}
 			if j, _, ok, _, err := q.Take(r.ID, lease, lane); err != nil || ok {

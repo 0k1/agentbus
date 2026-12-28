@@ -86,7 +86,7 @@ func TestTenLinksDeepIsRefusedWhenItsTopIs(t *testing.T) {
 	if _, err := q.KeyByHash("h-link-9"); err != nil {
 		t.Fatalf("the deep key before the revoke: %v", err)
 	}
-	if _, err := q.RevokeKey(DefaultTeam, top.ID, time.Unix(1_800_000_001, 0)); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, top.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := q.KeyByHash("h-link-9"); !errors.Is(err, ErrNotFound) {
@@ -181,7 +181,7 @@ func TestQueuedApplyOfARevokedKeyNeverRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.RevokeKey(DefaultTeam, k.ID, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, k.ID); err != nil {
 		t.Fatal(err)
 	}
 	if j, _, ok, _, err := q.Take(r.ID, lease, LaneFolders); err != nil || ok {
@@ -273,7 +273,7 @@ func TestKeysBelowARevokedKeyHoldNoPlace(t *testing.T) {
 	if _, _, err := q.CreateKey(DefaultTeam, "one too many", false, policy.Spec{}, "", "h-over", now); !errors.Is(err, ErrTooManyKeys) {
 		t.Fatalf("a key past the limit: %v, want ErrTooManyKeys", err)
 	}
-	if _, err := q.RevokeKey(DefaultTeam, root.ID, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, root.ID); err != nil {
 		t.Fatal(err)
 	}
 	for i := 1; i < MaxKeys; i++ {
@@ -329,7 +329,7 @@ func TestWithLiveSerializesAgainstRevoke(t *testing.T) {
 	}()
 
 	testwait.Recv(t, "WithLive holds the write lock", entered)
-	_, busyErr := q2.RevokeKey(DefaultTeam, root.ID, now)
+	_, busyErr := q2.RevokeKey(DefaultTeam, root.ID)
 	if busyErr == nil {
 		close(release)
 		t.Fatal("RevokeKey on second handle committed while WithLive held the write lock")
@@ -345,7 +345,7 @@ func TestWithLiveSerializesAgainstRevoke(t *testing.T) {
 		t.Fatalf("WithLive: %v", err)
 	}
 
-	if _, err := q2.RevokeKey(DefaultTeam, root.ID, now); err != nil {
+	if _, err := q2.RevokeKey(DefaultTeam, root.ID); err != nil {
 		t.Fatalf("RevokeKey after WithLive: %v", err)
 	}
 	ran := false
@@ -490,7 +490,7 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 	})
 
 	// Revoke only root (not child directly): every check below must walk the chain.
-	if _, err := q.RevokeKey(DefaultTeam, root.ID, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, root.ID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -512,7 +512,7 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 	if got := get(t, q, otherJob.ID); got.State != Queued {
 		t.Errorf("otherJob state = %s, want queued", got.State)
 	}
-	if _, err := q.RevokeKeyBy(DefaultTeam, beside.ID, child.ID, nil, now); !errors.Is(err, ErrTreeRevoked) {
+	if _, err := q.RevokeKeyBy(DefaultTeam, beside.ID, child.ID, nil); !errors.Is(err, ErrTreeRevoked) {
 		t.Errorf("RevokeKeyBy: %v, want ErrTreeRevoked", err)
 	}
 	if _, err := q.KeyByHash("h-beside"); err != nil {
@@ -640,7 +640,7 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := q.RevokeKey(DefaultTeam, turnJob.Spec.AgentKey, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, turnJob.Spec.AgentKey); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range jobs {
@@ -656,7 +656,7 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 	}
 
 	// Self-revoke of a live key still succeeds.
-	if _, err := q.RevokeKeyBy(DefaultTeam, beside.ID, beside.ID, nil, now); err != nil {
+	if _, err := q.RevokeKeyBy(DefaultTeam, beside.ID, beside.ID, nil); err != nil {
 		t.Errorf("live key self-revoke: %v", err)
 	}
 }
@@ -686,7 +686,7 @@ func TestAHeldNoteIsHeldToTheAgentsKey(t *testing.T) {
 			if agent {
 				ends, want = held.Spec.AgentKey, 0
 			}
-			if _, err := q.RevokeKey(DefaultTeam, ends, now); err != nil {
+			if _, err := q.RevokeKey(DefaultTeam, ends); err != nil {
 				t.Fatal(err)
 			}
 			if got, err := q.AttemptNotes(r.ID, at.ID, at.Number, true); err != nil || len(got) != want {

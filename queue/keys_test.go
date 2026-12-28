@@ -53,7 +53,7 @@ func TestKeysKeepOnlyHashesAndAnyIsRevoked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.RevokeKey(DefaultTeam, one.ID, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, one.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := q.KeyByHash("hash-one"); !errors.Is(err, ErrNotFound) {
@@ -67,7 +67,7 @@ func TestKeysKeepOnlyHashesAndAnyIsRevoked(t *testing.T) {
 		t.Fatalf("list %+v", ks)
 	}
 	// The root goes too, and with it every key, the agents' among them.
-	if _, err := q.RevokeKey(DefaultTeam, root.ID, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, root.ID); err != nil {
 		t.Fatalf("revoke the root: %v", err)
 	}
 	if _, err := q.KeyByHash("hash-two"); !errors.Is(err, ErrNotFound) {
@@ -142,7 +142,7 @@ func TestCreateKeyNeedsALiveMaker(t *testing.T) {
 	if _, _, err := q.CreateKey(DefaultTeam, "child", false, policy.Spec{}, maker.ID, "h-child", now); err != nil {
 		t.Fatalf("through a live maker: %v", err)
 	}
-	if _, err := q.RevokeKey(DefaultTeam, maker.ID, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, maker.ID); err != nil {
 		t.Fatal(err)
 	}
 	for _, signIn := range []bool{false, true} {
@@ -204,7 +204,7 @@ func TestKeyHashesIncludeRevoked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.RevokeKey(DefaultTeam, k.ID, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, k.ID); err != nil {
 		t.Fatal(err)
 	}
 	got, err := q.KeyHashes(DefaultTeam)

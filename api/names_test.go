@@ -770,7 +770,7 @@ func TestAReasonIsForItsStarterAndTheKeysReaders(t *testing.T) {
 		run := x.run(t, starter, "gap_scan", `{}`)
 		for bearer, sees := range map[string]bool{starter: true, token: true, reader: true, blind: false} {
 			for at, text := range x.errorsOf(t, bearer, "gap_scan", run) {
-				if strings.Contains(text, " may not startTurn: "+key+" forbids it") != sees || !sees && text != words {
+				if strings.Contains(text, " may not startTurn: a key it acts with does not allow it") != sees || strings.Contains(text, key) || !sees && text != words {
 					t.Errorf("%s, sees %v: %q", at, sees, text)
 				}
 			}
@@ -803,7 +803,7 @@ func TestAReasonIsForItsStarterAndTheKeysReaders(t *testing.T) {
 			t.Errorf("told in %v", texts)
 		}
 		for at, text := range texts {
-			if strings.Contains(text, parent.ID+" forbids it") != sees || !sees && text != refused {
+			if strings.Contains(text, "a key it acts with does not allow it") != sees || strings.Contains(text, parent.ID) || !sees && text != refused {
 				t.Errorf("%s, sees %v: %q", at, sees, text)
 			}
 		}

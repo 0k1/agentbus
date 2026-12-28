@@ -73,6 +73,9 @@ type caller struct {
 	// from is what causes what the caller makes, beside its turn: the run of a step,
 	// or a due timer's on.
 	from queue.Cause
+	// saved says that what it is told goes into the record, where others read it: a
+	// step's caller and a due timer's. So it is told no key (endedWhy, refusalOf).
+	saved bool
 }
 
 // maker is who c is to an on it registers. One a key registers is made by that
@@ -217,6 +220,9 @@ func (a *API) refusalOf(c *caller, ask policy.Ask, d policy.Decision) Error {
 	case strings.HasSuffix(d.Rule, ": no allow matches"):
 		why = d.Key + " does not allow it"
 	}
+	if c.saved {
+		why = "a key it acts with does not allow it"
+	}
 	out := Error{Error: a.calls(c) + " may not " + what + ": " + why + ".", Action: ask.Action, On: ask.On, Rule: d.Rule, Side: sideAsker}
 	if c.Turn != "" && ask.Action != "startTurn" {
 		out.Side = sideAgent
@@ -230,7 +236,7 @@ func (a *API) refusalOf(c *caller, ask policy.Ask, d policy.Decision) Error {
 // calls is c by name, for a sentence: its agent's, or its key's.
 func (a *API) calls(c *caller) string {
 	if c.Turn == "" {
-		if c.KeyName != "" {
+		if c.KeyName != "" && !c.saved {
 			return "The key " + c.KeyName
 		}
 		return "This caller"

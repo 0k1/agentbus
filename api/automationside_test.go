@@ -880,7 +880,7 @@ func TestACallEndsBetweenItsRequests(t *testing.T) {
 	}
 	release()
 	const why = "this turn was stopped, so nothing more was sent"
-	if text := testwait.Recv(t, "the key's answer", keyed); !strings.Contains(text, "(k) has ended, so nothing more was sent") {
+	if text := testwait.Recv(t, "the key's answer", keyed); !strings.Contains(text, "a key this needs has ended, so nothing more was sent") {
 		t.Errorf("the key is told %s", text)
 	}
 	if text := testwait.Recv(t, "the turn's answer", said); !strings.Contains(text, why) {
@@ -895,7 +895,7 @@ func TestACallEndsBetweenItsRequests(t *testing.T) {
 		t.Errorf("%d calls recorded, want 3", len(told))
 	}
 	for _, e := range told {
-		if !strings.Contains(e.Error, "so nothing more was sent") {
+		if !strings.Contains(e.Error, "so nothing more was sent") || strings.Contains(e.Error, k.ID) {
 			t.Errorf("recorded %+v", e)
 		}
 	}

@@ -249,13 +249,33 @@ func makeWork(tx *sql.Tx, id string, below carried, insert string, args ...any) 
 	return res, nil
 }
 
-// StopRun stops what carries run (stopTx). The run is stopped in the record first,
-// so nothing that carries it is made after this (runsFor). It is safe to repeat.
-func (q *Queue) StopRun(team, run string) error {
+// Stop is a stop of runs as one write, asked by ref. In one hold of the queue's lock
+// the ons of automation go off, for a removal of one, record writes the stop and the
+// ends of the runs it reaches in control's record, all at once, and what carries the
+// runs it answers is stopped (stopTx); the queue commits last. So nothing starts, ends
+// or is stopped by another in between, and work asked for after it is refused
+// (runsFor). Should control stop between the two commits, the record holds the stop,
+// and the reactor does it again from there: it is safe to repeat.
+func (q *Queue) Stop(team, ref, automation string, record func() (runs []string, err error)) error {
 	q.watchMu.Lock()
 	defer q.watchMu.Unlock()
 	defer q.tell()
-	return q.tx(func(tx *sql.Tx) error { return stopTx(tx, team, carryRun, []string{run}, OnRunStopped, q.now()) })
+	return q.tx(func(tx *sql.Tx) error {
+		if err := live(tx, team, []string{ref}); err != nil {
+			return err
+		}
+		if automation != "" {
+			if _, err := tx.Exec(`UPDATE ons SET off = ?, off_why = ? WHERE team = ? AND off IS NULL AND action IS NOT NULL AND json_extract(action, '$.automation') = ?`,
+				nanos(q.now()), OnWithdrawn, team, automation); err != nil {
+				return fmt.Errorf("queue: end an automation's ons: %w", err)
+			}
+		}
+		runs, err := record()
+		if err != nil {
+			return err
+		}
+		return stopTx(tx, team, carryRun, runs, OnRunStopped, q.now())
+	})
 }
 
 // stopTx stops what carries one of names, of kind, in the write that ends them: its

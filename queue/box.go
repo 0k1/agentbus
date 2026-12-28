@@ -134,10 +134,10 @@ func decideBox(j Job, chain []policy.Link) policy.Decision {
 // the box instead: that would hide the refusal. Its turn.ended is written from
 // the job, as every end no runner sent is (jobs.RecordTurnEnds).
 func refuseBox(tx *sql.Tx, a Attempt, j Job, d policy.Decision, now time.Time) error {
-	why := "the agent asks to run with no box (box: " + policy.BoxNone + "), and its key does not allow it: " + d.Rule +
+	why := "the agent asks to run with no box (box: " + policy.BoxNone + "), and its key does not allow it: " + d.Line() +
 		". Change the key's policy, or take the box setting off the agent"
 	if isCommand(j.Spec) {
-		why = "the command was asked for with no box, and the key it acts with, its caller's, no longer allows that: " + d.Rule + ". Send it again, and it runs in the box"
+		why = "the command was asked for with no box, and the key it acts with, its caller's, no longer allows that: " + d.Line() + ". Send it again, and it runs in the box"
 	}
 	res, _ := json.Marshal(Result{Refused: why, Status: 403})
 	if _, err := tx.Exec(`UPDATE attempts SET state = ?, ended = ?, reason = ?, result = ? WHERE id = ?`,

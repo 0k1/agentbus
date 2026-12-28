@@ -561,7 +561,7 @@ func TestTheEndOfAKeyStopsItsWork(t *testing.T) {
 		t.Errorf("the end would stop %v: %v", ids, err)
 	}
 
-	if _, err := x.q.RevokeKey(DefaultTeam, above.ID, x.c.now()); err != nil {
+	if _, err := x.q.RevokeKey(DefaultTeam, above.ID); err != nil {
 		t.Fatal(err)
 	}
 	for what, j := range waits {
@@ -618,7 +618,7 @@ func TestTheEndOfAKeyStopsItsWork(t *testing.T) {
 	}
 
 	// A turn below no run finishes when its agent's key ends.
-	if _, err := x.q.RevokeKey(DefaultTeam, own.Spec.AgentKey, x.c.now()); err != nil {
+	if _, err := x.q.RevokeKey(DefaultTeam, own.Spec.AgentKey); err != nil {
 		t.Fatal(err)
 	}
 	if _, cancel, err := x.q.Heartbeat(r.ID, ownAt.ID, ownAt.Number, lease); err != nil || cancel {

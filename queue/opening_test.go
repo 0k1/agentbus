@@ -96,7 +96,7 @@ func TestCreateOpeningTurnWritesOnlyWhenMade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.RevokeKey(DefaultTeam, k.ID, time.Now()); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, k.ID); err != nil {
 		t.Fatal(err)
 	}
 	refused("revoked key", "k-revoked", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Session: "s_revoked", Prompt: "hi"}, Links{KeyID: k.ID, KeyName: k.Name},

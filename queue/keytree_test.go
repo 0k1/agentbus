@@ -1,9 +1,12 @@
 package queue
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,7 +49,7 @@ func TestRevokeOnlyMarksTheKey(t *testing.T) {
 	if byTurn.MadeBy != asked.Spec.AgentKey || !strings.HasPrefix(byTurn.MadeBy, "key_") {
 		t.Errorf("a key a turn made is made by %q, want its agent's key %q", byTurn.MadeBy, asked.Spec.AgentKey)
 	}
-	k, err := q.RevokeKey(DefaultTeam, top.ID, now)
+	k, err := q.RevokeKey(DefaultTeam, top.ID)
 	if err != nil || k.ID != top.ID {
 		t.Fatalf("revoke: %+v %v", k, err)
 	}
@@ -69,7 +72,7 @@ func TestRevokeOnlyMarksTheKey(t *testing.T) {
 			t.Errorf("the revoke touched job %s: %s", j.ID, got.State)
 		}
 	}
-	if _, err := q.RevokeKey(DefaultTeam, top.ID, now); err != ErrNotFound {
+	if _, err := q.RevokeKey(DefaultTeam, top.ID); err != ErrNotFound {
 		t.Errorf("a second revoke: %v, want ErrNotFound", err)
 	}
 }
@@ -87,7 +90,7 @@ func TestOnlyTheKeyThatMakesTheAskIsChecked(t *testing.T) {
 	}
 	parent := treeJob(t, q, Links{KeyID: k.ID, KeyName: k.Name})
 	builder := treeJob(t, q, Links{Chain: &Chain{Root: "s_root", Depth: 1, By: parent.Turn, BySession: "s_root"}})
-	if _, err := q.RevokeKey(DefaultTeam, k.ID, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, k.ID); err != nil {
 		t.Fatal(err)
 	}
 	spec := Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "the result"}
@@ -110,7 +113,7 @@ func TestOnlyTheKeyThatMakesTheAskIsChecked(t *testing.T) {
 		}
 	}
 	// With the agent's key ended, each of those is refused.
-	if _, err := q.RevokeKey(DefaultTeam, parent.Spec.AgentKey, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, parent.Spec.AgentKey); err != nil {
 		t.Fatal(err)
 	}
 	spec.Harness = "codex" // an agent whose own key works
@@ -148,7 +151,7 @@ func TestAContinueNeedsTheAgentsKeyOnly(t *testing.T) {
 			if c.agent {
 				ends = j.Spec.AgentKey
 			}
-			if _, err := q.RevokeKey(DefaultTeam, ends, time.Now()); err != nil {
+			if _, err := q.RevokeKey(DefaultTeam, ends); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := q.End(r.ID, a.ID, a.Number, firstEnd(j, Finish{Status: Failed, Reason: ReasonAgent, Unreached: true})); err != nil {
@@ -208,7 +211,7 @@ func TestSignInAfterTheRootIsRevoked(t *testing.T) {
 	if err != nil || root == "" {
 		t.Fatalf("the root: %q %v", root, err)
 	}
-	if _, err := q.RevokeKey(DefaultTeam, root, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, root); err != nil {
 		t.Fatal(err)
 	}
 	spec := Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}
@@ -227,5 +230,43 @@ func TestSignInAfterTheRootIsRevoked(t *testing.T) {
 	}
 	if _, _, err := q.Create(DefaultTeam, KindTurn, "", spec, Links{KeyID: k.ID}); !errors.Is(err, ErrTreeRevoked) {
 		t.Errorf("a turn of the old root's agent: %v, want ErrTreeRevoked", err)
+	}
+}
+
+// The time of a key's end is read under the queue's lock, so of two ends the one that
+// waited for the other is never the earlier. The clock moves with each reading, and
+// the transaction reads it as it begins.
+func TestAKeysEndIsTimedUnderTheLock(t *testing.T) {
+	var at atomic.Int64
+	at.Store(1_800_000_000)
+	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return time.Unix(at.Add(1), 0) }, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	k, _, err := q.CreateKey(DefaultTeam, "k", false, policy.Spec{}, "", "h-k", time.Unix(1, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := q.AddAgent("a_1", json.RawMessage(`{"id":"a_1"}`), policy.Spec{}, agentrow.Change{Keys: []string{"a_1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		key    string
+		before int64 // readings up to the transaction's own
+		end    func() error
+	}{
+		{k.ID, 1, func() error { _, err := q.RevokeKey(DefaultTeam, k.ID); return err }},
+		{own, 2, func() error { return q.RemoveAgent("a_1", agentrow.Change{Keys: []string{"a_1"}}) }},
+	} {
+		was := at.Load()
+		if err := c.end(); err != nil {
+			t.Fatal(err)
+		}
+		var revoked int64
+		if err := q.db.QueryRow(`SELECT revoked FROM api_keys WHERE id = ?`, c.key).Scan(&revoked); err != nil || time.Unix(0, revoked).Unix() <= was+c.before {
+			t.Errorf("%s ended at reading %d, before the lock was held: %v", c.key, time.Unix(0, revoked).Unix()-was, err)
+		}
 	}
 }

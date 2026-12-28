@@ -169,7 +169,7 @@ func (q *Queue) RemoveAgent(id string, c agentrow.Change) error {
 			return fmt.Errorf("queue: read agent: %w", err)
 		}
 		// A key revoked before its agent was removed has ended already.
-		if _, err := revokeTx(tx, DefaultTeam, key, c.By, now); err != nil && !errors.Is(err, ErrNotFound) {
+		if _, err := q.revokeTx(tx, DefaultTeam, key, c.By); err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
 		return nil

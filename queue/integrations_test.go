@@ -68,7 +68,7 @@ func TestARevokedKeyChangesNoIntegration(t *testing.T) {
 	if err := keepIntegration(q, k.ID, integrationrow.Added, "gh"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.RevokeKey(DefaultTeam, k.ID, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, k.ID); err != nil {
 		t.Fatal(err)
 	}
 	ran := false

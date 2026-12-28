@@ -189,7 +189,7 @@ func TestUpdateKey(t *testing.T) {
 	if err := update("key_0000000000000000", root.ID, 1, policy.Spec{}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("no such key: %v", err)
 	}
-	if _, err := q.RevokeKey(DefaultTeam, asst.ID, time.Now()); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, asst.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := update(child.ID, root.ID, 3, policy.Spec{}); !errors.Is(err, ErrNotFound) {
@@ -240,13 +240,13 @@ func TestASignInActsAsItsMaker(t *testing.T) {
 	if made.MadeBy != narrow.ID {
 		t.Fatalf("a key made with the sign-in is made by %s, want %s", made.MadeBy, narrow.ID)
 	}
-	if _, err := q.RevokeKey(DefaultTeam, k.ID, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, k.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := q.Live(DefaultTeam, made.ID); err != nil {
 		t.Errorf("the sign-in ended, and what was made with it too: %v", err)
 	}
-	if _, err := q.RevokeKey(DefaultTeam, root.ID, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, root.ID); err != nil {
 		t.Fatal(err)
 	}
 	if k := signIn("h-back", ""); k.MadeBy == "" || k.MadeBy == root.ID || k.Acts != k.MadeBy || !mayDo(t, q, k.ID, "createKey", "Key::x") {
@@ -360,7 +360,7 @@ func TestTheEndOfTheAgentsKeyReachesTheNextTurn(t *testing.T) {
 	r := runner(t, q, 5)
 	own := agentKey(t, q, "claude")
 	running := runningTurn(t, q, r, testRoot(t, q))
-	if _, err := q.RevokeKey(DefaultTeam, own, time.Now()); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, own); err != nil {
 		t.Fatal(err)
 	}
 	if !mayDo(t, q, running.Turn, "startTurn", "Agent::x") {
@@ -390,7 +390,7 @@ func TestARevokeBeforeTheStart(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("take: %v %v", ok, err)
 	}
-	if _, err := q.RevokeKey(DefaultTeam, agentKey(t, q, "claude"), time.Now()); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, agentKey(t, q, "claude")); err != nil {
 		t.Fatal(err)
 	}
 	if _, cancel, err := q.Start(r.ID, a.ID, a.Number, lease); err != nil || !cancel {
@@ -492,7 +492,7 @@ func TestAnOnAsksWithItsOwnKey(t *testing.T) {
 			return Spec{Harness: "claude", AgentID: "a_1", AgentBox: "none", AgentName: "Writer"}, "", nil
 		}
 		id, why, err := q.deliverResult(DefaultTeam, "on_1", to, maker, work, nil, nil, agent, nil)
-		if err != nil || (id != "") != c.made || !c.made && !strings.Contains(why, asks+" forbid startTurn on Agent::Writer") {
+		if err != nil || (id != "") != c.made || !c.made && why != "the policy refuses startTurn: forbid startTurn on Agent::Writer" {
 			t.Errorf("%s: job %q why %q err %v, want made %v", c.name, id, why, err, c.made)
 		}
 	}
@@ -601,7 +601,7 @@ func TestOpenWork(t *testing.T) {
 		}
 	}
 	check("a live key")
-	if _, err := q.RevokeKey(DefaultTeam, key.ID, time.Now()); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, key.ID); err != nil {
 		t.Fatal(err)
 	}
 	check("a revoked key")

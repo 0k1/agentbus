@@ -114,15 +114,15 @@ func TestAWaitingTurnIsHeldToItsAgentsKeyAtTheTake(t *testing.T) {
 		end  func(*Queue, Key, Key, string) (string, error) // answers the key that ended it, if one did
 	}{
 		{"the key that asked", func(q *Queue, first, _ Key, _ string) (string, error) {
-			_, err := q.RevokeKey(DefaultTeam, first.ID, time.Now())
+			_, err := q.RevokeKey(DefaultTeam, first.ID)
 			return "", err
 		}},
 		{"its agent's key", func(q *Queue, _, _ Key, own string) (string, error) {
-			_, err := q.RevokeKey(DefaultTeam, own, time.Now())
+			_, err := q.RevokeKey(DefaultTeam, own)
 			return own, err
 		}},
 		{"the key above its agent's", func(q *Queue, _, maker Key, _ string) (string, error) {
-			_, err := q.RevokeKey(DefaultTeam, maker.ID, time.Now())
+			_, err := q.RevokeKey(DefaultTeam, maker.ID)
 			return maker.ID, err
 		}},
 		{"its agent removed", func(q *Queue, _, _ Key, own string) (string, error) {
@@ -193,7 +193,7 @@ func TestEveryKeysMakingAndEndIsDue(t *testing.T) {
 	if err := q.RemoveAgent("a_gone", agentrow.Change{Keys: []string{"a_gone"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.RevokeKey(DefaultTeam, root.ID, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, root.ID); err != nil {
 		t.Fatal(err)
 	}
 	mk("cockpit", true, "") // below a new root

@@ -476,12 +476,12 @@ func (a *API) startTimer(w http.ResponseWriter, on queue.On, f queue.Firing) {
 	if !ok {
 		return
 	}
+	c.from, c.saved = timerCause(f), true
 	body := t.request()
 	ag, ok := a.checkTimerTurn(w, c, body, false)
 	if !ok {
 		return
 	}
-	c.from = timerCause(f)
 	if l, made := c.limits.(timerLimits); made {
 		l.fired = queue.Fired{On: f.On, Due: f.Due}
 		c.limits = l

@@ -114,7 +114,7 @@ func TestARevokedKeysRunningTurnKeepsItsModelKey(t *testing.T) {
 	if _, _, refused := s.turnCredential(j, up); refused != nil {
 		t.Fatalf("before the revoke: refused %s", refused.Body)
 	}
-	if _, err := q.RevokeKey(queue.DefaultTeam, k.ID, now); err != nil {
+	if _, err := q.RevokeKey(queue.DefaultTeam, k.ID); err != nil {
 		t.Fatal(err)
 	}
 	if send, _, refused := s.turnCredential(j, up); refused != nil || send == nil {

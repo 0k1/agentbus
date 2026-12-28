@@ -21,7 +21,7 @@ func TestKeyNamesHoldEndedKeys(t *testing.T) {
 	}
 	top, other := mk("top", ""), mk("other", "")
 	below := mk("below", top)
-	if _, err := q.RevokeKey(DefaultTeam, top, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, top); err != nil {
 		t.Fatal(err)
 	}
 	names, err := q.KeyNames(DefaultTeam)

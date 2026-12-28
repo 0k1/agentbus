@@ -13,9 +13,9 @@ package api
 //	key.revoked                                   -> stop the open runs that
 //	    belong to that key or to one below it. Their work was stopped in the write
 //	    that ended the key (queue/carries.go): here the runs are ended, by who did
-//	automation.run.ended                          -> stop what carries the run, if
-//	    it was stopped (queue/carries.go), and the calls it has under way, and,
-//	    of a run a step started, that step's automation.step.ended
+//	automation.run.ended                          -> the stop again, whole, if it was
+//	    stopped (stopRun), and an end of the calls it has under way, and, of a run
+//	    a step started, that step's automation.step.ended
 //
 // and delivers the result of each ended run to the session whose turn started it,
 // or added the automation that started by itself, from the store's index of those that wait
@@ -363,7 +363,7 @@ func (r *reactor) endRun(st *runState, state, step string, why reason, outputs j
 	if r.stops(pointEnds, step) {
 		return nil
 	}
-	return r.a.endRun(st.start.Automation, state, step, why, outputs, nil, "")
+	return r.a.endRun(st.start.Automation, state, step, why, outputs, nil)
 }
 
 // late ends the steps of run st, which has ended, that ended by themselves and
@@ -936,6 +936,7 @@ func (a *API) stepCaller(st *runState, s packages.AutomationStep) (c *caller, er
 	if c.from, err = a.runCause(of, append([]string{of.Run}, of.Runs...)); err != nil {
 		return nil, err
 	}
+	c.saved = true
 	c.step = &stepOf{key: of.KeyID, StepAsk: queue.StepAsk{From: c.from, Step: queue.Step{Automation: of.Name, Run: of.Run, Step: s.ID}, Open: a.runOpen(of.Run)}}
 	return c, nil
 }
@@ -1019,8 +1020,9 @@ func toolWhy(res toolResult) string {
 	return validCut(text, 2<<10)
 }
 
-// ended stops what carries a run that ended stopped, and cuts off the calls it
-// has under way. A run that ended any other way leaves what its steps asked for
+// ended does the stop of a run again, whole, from the record, which finishes one that
+// control stopped in, and cuts off the calls the run has under way. A run that ended
+// any other way leaves what its steps asked for
 // at work, and has no call. Then it ends the step that started the run, if one did.
 func (r *reactor) ended(e event.Event) error {
 	r.mu.Lock()
@@ -1029,17 +1031,17 @@ func (r *reactor) ended(e event.Event) error {
 	}
 	delete(r.under, e.Automation.Run)
 	r.mu.Unlock()
+	evs, err := r.a.cfg.Store.EventsByID(runStartedID(e.Automation.Run))
+	if err != nil || len(evs) == 0 {
+		return err
+	}
 	if e.State == queue.TurnCanceled {
-		if _, err := r.a.cancelRun(e.Automation, e.Error, e.By, ""); err != nil {
-			return err
-		}
-		if err := r.a.cfg.Queue.StopRun(queue.DefaultTeam, e.Automation.Run); err != nil {
+		if _, err := r.a.stopRun(evs[0], e.By, ""); err != nil {
 			return err
 		}
 	}
-	evs, err := r.a.cfg.Store.EventsByID(runStartedID(e.Automation.Run))
-	if err != nil || len(evs) == 0 || evs[0].Automation.Origin == nil {
-		return err
+	if evs[0].Automation.Origin == nil {
+		return nil
 	}
 	return r.advance(evs[0].Automation.Origin.Run)
 }

@@ -93,10 +93,11 @@ func TestXProcTheBoxInTheFolder(t *testing.T) {
 	if state != queue.TurnFailed || ran() || wallLevelOf(t, x, s, turn) != "" || len(wallLines(t, log)) != 1 {
 		t.Fatalf("box none under forbid box: %s %q, ran %v", state, why, ran())
 	}
-	line := key + " forbid box"
+	// By its line, and no key: who reads the record may not read the key.
+	const line = "does not allow it: forbid box."
 	waitFor(t, "the refusal on the record", func() bool {
 		return slices.ContainsFunc(x.onControl(event.TurnEnded), func(e event.Event) bool {
-			return e.Turn == turn && e.State == queue.TurnFailed && strings.Contains(e.Error, line)
+			return e.Turn == turn && e.State == queue.TurnFailed && strings.Contains(e.Error, line) && !strings.Contains(e.Error, key)
 		})
 	})
 	if code, raw := x.do("PATCH", "/api/v0/keys/"+key, map[string]any{"version": 2, "policy": map[string]any{}}); code != 200 {

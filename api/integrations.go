@@ -762,7 +762,8 @@ func (a *API) edge(c *caller) *integration.Edge {
 	return e
 }
 
-// mayStillSend is integration.Live for c: c's own answer (caller.live), in words.
+// mayStillSend is integration.Live for c: c's own answer (caller.live), in words that
+// name no key, as the record keeps them (integration.completed).
 func (a *API) mayStillSend(c *caller) integration.Live {
 	return func() string {
 		err := c.live(a)
@@ -774,7 +775,7 @@ func (a *API) mayStillSend(c *caller) integration.Live {
 		case errors.Is(err, queue.ErrRunEnded):
 			return runOver
 		case errors.Is(err, queue.ErrTreeRevoked):
-			return a.endedWhy(c, err)
+			return keyEndedWhy
 		}
 		return "whether this caller may still send could not be read"
 	}

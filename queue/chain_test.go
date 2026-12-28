@@ -34,7 +34,7 @@ func TestAKeyATurnMakesIsItsAgentsKeys(t *testing.T) {
 	if d := policy.Decide(k.Chain, policy.Ask{Action: "startTurn", On: "Agent::x"}); d.Allow || !strings.Contains(d.Rule, child.ID) {
 		t.Errorf("the read key starts a turn: %+v", d)
 	}
-	if _, err := q.RevokeKey(DefaultTeam, own, now); err != nil {
+	if _, err := q.RevokeKey(DefaultTeam, own); err != nil {
 		t.Fatal(err)
 	}
 	var ended *KeyEnded

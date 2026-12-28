@@ -780,7 +780,7 @@ func TestARunningTurnOutlivesItsKeys(t *testing.T) {
 		t.Fatalf("remove the agent: %d %s", code, raw)
 	}
 	calls("after its agent was removed")
-	ask("after its agent was removed", ag.KeyID)
+	ask("after its agent was removed", "was removed; pick another")
 	for path, body := range map[string]string{
 		"/api/v0/keys":   `{"name":"too late"}`,
 		"/api/v0/agents": `{"name":"Too late","harness":"claude","access":"subscription","mode":"copy"}`,
@@ -796,10 +796,10 @@ func TestARunningTurnOutlivesItsKeys(t *testing.T) {
 	if code, raw := with(t, e, "tok_turn", "POST", "/api/v0/workspaces/"+ws+"/close", ""); code != http.StatusForbidden || !strings.Contains(raw, ag.KeyID) {
 		t.Errorf("a folder job it asks for after its agent was removed: %d %s, want 403 naming %s", code, raw, ag.KeyID)
 	}
-	// The person's own next turn on the removed agent names its key too.
+	// The person's own next turn on the removed agent says so, and names no key.
 	code, raw := with(t, e, token, "POST", "/api/v0/turns", `{"session":"`+sid+`","prompt":"again"}`)
-	if code != http.StatusForbidden || !strings.Contains(raw, ag.KeyID) || !strings.Contains(raw, "was removed; pick another") {
-		t.Errorf("a turn of the removed agent: %d %s, want 403 naming %s", code, raw, ag.KeyID)
+	if code != http.StatusForbidden || strings.Contains(raw, ag.KeyID) || !strings.Contains(raw, "was removed; pick another") {
+		t.Errorf("a turn of the removed agent: %d %s, want 403 naming no key", code, raw)
 	}
 }
 
@@ -931,7 +931,7 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 		rec := serveHooked(t, e, gone.Key, "POST", "/api/v0/events",
 			`{"kind":"x.review.finding","session":"`+sid+`","text":"must not append"}`, nil,
 			func() {
-				if _, err := e.q.RevokeKey(queue.DefaultTeam, gone.ID, time.Now()); err != nil {
+				if _, err := e.q.RevokeKey(queue.DefaultTeam, gone.ID); err != nil {
 					t.Fatalf("RevokeKey: %v", err)
 				}
 			})
@@ -992,7 +992,7 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 		rec := serveHooked(t, e, "tok_turn", "POST", "/api/v0/events",
 			`{"kind":"x.review.finding","session":"`+sid+`","text":"turn ancestor revoked"}`, nil,
 			func() {
-				if _, err := e.q.RevokeKey(queue.DefaultTeam, k.ID, time.Now()); err != nil {
+				if _, err := e.q.RevokeKey(queue.DefaultTeam, k.ID); err != nil {
 					t.Fatalf("RevokeKey: %v", err)
 				}
 			})
@@ -1281,7 +1281,7 @@ func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
 				before := e.store.Last()
 				rec := serveHooked(t, e, "tok_mcp", "POST", "/api/v0/mcp", tc.rpcBody, nil,
 					func() {
-						if _, err := e.q.RevokeKey(queue.DefaultTeam, k.ID, time.Now()); err != nil {
+						if _, err := e.q.RevokeKey(queue.DefaultTeam, k.ID); err != nil {
 							t.Fatalf("RevokeKey: %v", err)
 						}
 					})
@@ -1811,7 +1811,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 			}
 			if tc.turnToken {
 				rec := serveHooked(t, e, "tok_upd_rev", rt.method, tc.path, tc.body, tc.hdrs, func() {
-					if _, err := e.q.RevokeKey(queue.DefaultTeam, updRevokeKey.ID, clock()); err != nil {
+					if _, err := e.q.RevokeKey(queue.DefaultTeam, updRevokeKey.ID); err != nil {
 						t.Fatalf("RevokeKey: %v", err)
 					}
 				})
@@ -2119,7 +2119,7 @@ func TestGETWorkRoutesRefuseRevokedKey(t *testing.T) {
 		// succeeds and Queue.PreviewBy itself must refuse inside its tx.
 		directGone := makeKeyAs(t, e, token, "prev-direct-gone")
 		rec = serveHooked(t, e, directGone.Key, "GET", "/api/v0/workspaces/"+wsID+"/changes", "", nil, func() {
-			if _, err := e.q.RevokeKey(queue.DefaultTeam, directGone.ID, base); err != nil {
+			if _, err := e.q.RevokeKey(queue.DefaultTeam, directGone.ID); err != nil {
 				t.Fatalf("RevokeKey: %v", err)
 			}
 		})
@@ -2135,7 +2135,7 @@ func TestGETWorkRoutesRefuseRevokedKey(t *testing.T) {
 		mid := makeKeyAs(t, e, token, "prev-mid")
 		p := queue.PreviewResult{Files: []queue.PreviewFile{{Path: "a.txt", Change: "modified"}}, Count: 1}
 		runnerDone := answerFolderJob(t, queue.KindPreview, func() {
-			if _, err := e.q.RevokeKey(queue.DefaultTeam, mid.ID, base); err != nil {
+			if _, err := e.q.RevokeKey(queue.DefaultTeam, mid.ID); err != nil {
 				t.Errorf("RevokeKey mid-preview: %v", err)
 			}
 		}, queue.Result{Preview: &p})

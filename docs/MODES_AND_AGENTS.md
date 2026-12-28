@@ -118,7 +118,7 @@ back.
   does, and so does every key nobody narrowed. `forbid box`, `forbid permissions`, or an `allow` list
   without it takes it away. AgentBus reads the key as each turn starts. A running turn keeps what it
   started with.
-- **A no ends the turn.** It ends failed, and its error names the key and the line. It never runs in
+- **A no ends the turn.** It ends failed, and its error names the line. It never runs in
   the box instead.
 - **A copy always has the box.** `box: none` holds in your folder itself and in
   a session with no folder. A turn that works in a copy may not ask such an

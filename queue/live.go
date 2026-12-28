@@ -118,6 +118,11 @@ func (q *Queue) Live(team, ref string) error {
 
 const turnStoppedSQL = `SELECT cancel FROM jobs WHERE turn = ? AND team = ?`
 
+// KeysLive says a KeyEnded when one of keys, or one above it, has ended: of several,
+// the first that did. It may be asked in a hold of the queue's lock (WithLive, Stop),
+// where no key ends.
+func (q *Queue) KeysLive(team string, keys []string) error { return live(q.rd, team, keys) }
+
 // WithLive runs fn while holding the queue's write transaction, only if each key
 // of refs is live (an empty one, or a turn's id, always passes). Because the queue's
 // transactions take the immediate write lock on its one connection, no revoke
@@ -289,7 +294,7 @@ func (q *Queue) onMayStart(team string, maker Maker, spec Spec) (string, error) 
 		name = string(spec.AgentID)
 	}
 	if d := policy.Decide(chain, policy.Ask{Action: "startTurn", On: policy.Named(policy.Agent, name)}); !d.Allow {
-		return "the policy refuses startTurn: " + d.Rule, nil
+		return "the policy refuses startTurn: " + d.Line(), nil
 	}
 	return "", nil
 }

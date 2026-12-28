@@ -419,53 +419,26 @@ func (a *API) getAutomation(w http.ResponseWriter, r *http.Request, name string)
 }
 
 // endAutomation is the whole removal of the automation of, as its add recorded
-// it, asked by ref, a key or a turn, or "" for control: its ons end and the record
-// holds that it is removed, in one hold of the queue's lock, with the queue's commit
-// last; then its open runs end stopped, and what is below them is stopped. No run of
+// it, asked by ref, a key or a turn, or "" for control: its ons end, the record holds
+// that it is removed, and its open runs are stopped, in one write (stopRuns). No run of
 // it starts once the record holds its removal.
 //
-// Each part is safe to repeat, and does nothing the second time. So it is the one
+// It is safe to repeat, and does nothing the second time. So it is the one
 // way an automation is removed: the reactor does it again from the record for each
 // removal (reactor.removed), and one that control stopped in is finished so.
 func (a *API) endAutomation(of *event.Automation, ref, why string, by *event.By) error {
-	var ended []string
-	err := a.cfg.Queue.EndAutomation(queue.DefaultTeam, of.ID, ref, func() error {
-		if _, err := a.cfg.Store.AppendOnce(event.Event{ID: automationRemovedID(of.ID), Kind: event.AutomationRemoved, Time: a.cfg.Now().UTC(), By: by, Error: why, ErrorOf: because(event.WhyStopped, why).author(),
-			Automation: &event.Automation{ID: of.ID, Name: of.Name}}); err != nil {
-			return err
-		}
-		return a.removalWrote()
-	})
-	if err == nil {
-		err = a.removalWrote()
-	}
-	if err != nil {
-		return err
-	}
-	open, err := a.cfg.Store.OpenRunsBelow(of.ID)
-	if err != nil {
-		return err
-	}
-	for _, run := range open {
-		stopped, err := a.cancelRun(run.Automation, automationGone, by, "")
+	return a.stopRuns(ref, of.ID, automationGone, func() (first, runs []event.Event, _ *event.By, err error) {
+		was, err := a.cfg.Store.EventsByID(automationRemovedID(of.ID))
 		if err != nil {
-			return err
+			return nil, nil, nil, err
 		}
-		if stopped {
-			ended = append(ended, run.Automation.Run)
+		if len(was) > 0 {
+			by = was[0].By
 		}
-	}
-	for _, run := range ended {
-		_ = a.cfg.Queue.StopRun(queue.DefaultTeam, run) // the reactor does it again from the run's end
-	}
-	return nil
-}
-
-func (a *API) removalWrote() error {
-	if a.removing == nil {
-		return nil
-	}
-	return a.removing()
+		runs, err = a.cfg.Store.OpenRunsBelow(of.ID)
+		return []event.Event{{ID: automationRemovedID(of.ID), Kind: event.AutomationRemoved, Time: a.cfg.Now().UTC(), By: by, Error: why, ErrorOf: because(event.WhyStopped, why).author(),
+			Automation: &event.Automation{ID: of.ID, Name: of.Name}}}, runs, by, err
+	})
 }
 
 // DELETE /api/v0/automations/{id}

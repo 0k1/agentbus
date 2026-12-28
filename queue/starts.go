@@ -7,7 +7,7 @@ package queue
 // there. Both fire here.
 //
 // They are made with the automation, in the write that records it
-// (AddAutomation), and go with it (EndAutomation). They ask with the key that
+// (AddAutomation), and go with it (Stop). They ask with the key that
 // added it, and end with that one (endKeyOnsTx).
 //
 // One write fires one: the queue's, which keeps the firing in on_fires and moves
@@ -173,27 +173,6 @@ func (q *Queue) OnKey(team, id string) (key string, err error) {
 		return "", nil
 	}
 	return key, err
-}
-
-// EndAutomation takes the ons of automation id off, and has record write its end
-// last in the same write, asked by ref. It is safe to repeat.
-func (q *Queue) EndAutomation(team, id, ref string, record func() error) error {
-	q.watchMu.Lock()
-	defer q.watchMu.Unlock()
-	err := q.tx(func(tx *sql.Tx) error {
-		if err := live(tx, team, []string{ref}); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`UPDATE ons SET off = ?, off_why = ? WHERE team = ? AND off IS NULL AND action IS NOT NULL AND json_extract(action, '$.automation') = ?`,
-			nanos(q.now()), OnWithdrawn, team, id); err != nil {
-			return fmt.Errorf("queue: end an automation's ons: %w", err)
-		}
-		return record()
-	})
-	if err == nil {
-		q.tell()
-	}
-	return err
 }
 
 // FireRun keeps that firing f started run, and has record write the run's start

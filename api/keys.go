@@ -79,8 +79,8 @@ type KeyStore interface {
 	// OpenWork is a key's turns not over yet, and their ons, a revoked key's
 	// too (queue.OpenWork).
 	OpenWork(team, id string) (turns []queue.Job, ons []queue.On, found bool, err error)
-	RevokeKey(team, id string, now time.Time) (queue.Key, error)
-	RevokeKeyBy(team, id, by string, actor json.RawMessage, now time.Time) (queue.Key, error)
+	RevokeKey(team, id string) (queue.Key, error)
+	RevokeKeyBy(team, id, by string, actor json.RawMessage) (queue.Key, error)
 	KeyUsed(id string, now time.Time) error
 	// Live is the one answer to whether a key is live: every key above it is
 	// (queue.Live). KeyByHash and CreateKeyBy ask it inside.
@@ -327,7 +327,7 @@ func (a *API) makeKey(name string, signIn bool, by *queue.By, spec policy.Spec) 
 	// gets both once it can be written.
 	err = a.recordKeys()
 	if err != nil {
-		if _, rerr := a.cfg.Keys.RevokeKey(queue.DefaultTeam, k.ID, a.cfg.Now()); rerr != nil && a.cfg.Logf != nil {
+		if _, rerr := a.cfg.Keys.RevokeKey(queue.DefaultTeam, k.ID); rerr != nil && a.cfg.Logf != nil {
 			a.cfg.Logf("key.unrecorded id=%s revoke=failed", k.ID)
 		}
 		return MadeKey{}, err
@@ -743,7 +743,7 @@ func (a *API) revokeKey(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	actor, _ := json.Marshal(jobs.EventBy(callerOf(r).actor()))
-	k, err := a.cfg.Keys.RevokeKeyBy(queue.DefaultTeam, id, callerRef(r), actor, a.cfg.Now())
+	k, err := a.cfg.Keys.RevokeKeyBy(queue.DefaultTeam, id, callerRef(r), actor)
 	switch {
 	case writeRevoked(w, err):
 		return
@@ -845,14 +845,17 @@ func (a *API) writeKeyEnded(w http.ResponseWriter, r *http.Request, err error) b
 	return true
 }
 
+const keyEndedWhy = "a key this needs has ended"
+
 // endedWhy says that a key has ended, as err has it, and which one to a caller that
-// may read that key. The key that ended may be far above the one it knows.
+// may read that key. The key that ended may be far above the one it knows. An answer
+// that goes into the record names none: others read it there.
 func (a *API) endedWhy(c *caller, err error) string {
 	var ended *queue.KeyEnded
-	if errors.As(err, &ended) && a.seenBy(c).names("key", ended.ID, "") {
+	if !c.saved && errors.As(err, &ended) && a.seenBy(c).names("key", ended.ID, "") {
 		return ended.Why()
 	}
-	return "a key this needs has ended"
+	return keyEndedWhy
 }
 
 // keyOf is the key not revoked whose SHA-256 is sum.

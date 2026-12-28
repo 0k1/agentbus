@@ -418,7 +418,7 @@ func TestARevokedKeyEndsItsTimers(t *testing.T) {
 			}
 		}
 	}
-	if _, err := x.q.RevokeKey(DefaultTeam, key, x.c.now()); err != nil {
+	if _, err := x.q.RevokeKey(DefaultTeam, key); err != nil {
 		t.Fatal(err)
 	}
 	live, err := x.q.ListOns(DefaultTeam)

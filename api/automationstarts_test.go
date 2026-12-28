@@ -545,7 +545,7 @@ func makeKeyWith(t *testing.T, x *autoEnv, maker, lines string) MadeKey {
 }
 
 // The key as it is when a step starts is what the step asks with: one narrowed after
-// the add refuses the step, by its line, and the next run too.
+// the add refuses the step, and the next run too; what is kept names no key.
 func TestAStepAsksWithTheAddersKeyAsItIsNow(t *testing.T) {
 	t.Parallel()
 	x := newAutoEnv(t)
@@ -557,7 +557,7 @@ func TestAStepAsksWithTheAddersKeyAsItIsNow(t *testing.T) {
 		t.Fatalf("narrow: %d %s", code, raw)
 	}
 	x.ends(t, run, "scan", "read", "")
-	if v := x.want(t, run, "failed", "completed", "failed"); !strings.Contains(v.Steps[1].Error, maker.ID+" forbids it") {
+	if v := x.want(t, run, "failed", "completed", "failed"); !strings.Contains(v.Steps[1].Error, "may not startTurn: a key it acts with does not allow it") || strings.Contains(v.Steps[1].Error, "key_") {
 		t.Errorf("%+v", v.Steps[1])
 	}
 	x.goes(t, time.Hour)
@@ -599,7 +599,7 @@ func TestAKeysEndStopsItsAutomations(t *testing.T) {
 			t.Errorf("%s: before its end: %+v", ends, m)
 		}
 		if ends == "its own, cut short" {
-			if _, err := x.q.RevokeKey(queue.DefaultTeam, id, x.at); err != nil {
+			if _, err := x.q.RevokeKey(queue.DefaultTeam, id); err != nil {
 				t.Fatal(err)
 			}
 			x.restart(t, nil)
@@ -678,7 +678,7 @@ func TestAnEndedKeyStartsNoRun(t *testing.T) {
 				t.Errorf("restart %v, %s: %d %s, %d open", restart, when, code, raw, len(open))
 			}
 		}
-		if _, err := x.q.RevokeKey(queue.DefaultTeam, key, x.at); err != nil {
+		if _, err := x.q.RevokeKey(queue.DefaultTeam, key); err != nil {
 			t.Fatal(err)
 		}
 		calls("the reactor held")
@@ -779,7 +779,7 @@ func (x *autoEnv) endsKey(t *testing.T, id string) { x.endsKeyBy(t, id, x.keyID(
 func (x *autoEnv) endsKeyBy(t *testing.T, id, who string) {
 	t.Helper()
 	by := json.RawMessage(`{"kind":"person","key_id":"` + who + `"}`)
-	if _, err := x.q.RevokeKeyBy(queue.DefaultTeam, id, "", by, x.at); err != nil {
+	if _, err := x.q.RevokeKeyBy(queue.DefaultTeam, id, "", by); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1426,7 +1426,7 @@ func TestAFirstStartOnAnEmptyRecordIsKept(t *testing.T) {
 	}
 }
 
-// A removal cut short after each of its writes, with a run at work and a run below
+// A removal cut short between its two commits, and after both, with a run at work and a run below
 // it, is finished by the next start, and once: nothing of it works, fires or acts.
 func TestARemovalCutShortIsFinished(t *testing.T) {
 	t.Parallel()
@@ -1440,19 +1440,19 @@ func TestARemovalCutShortIsFinished(t *testing.T) {
 			up, low := x.nRuns(t, "upper", 1)[0].ID, x.nRuns(t, "gap_scan", 1)[0].ID
 			turn, on := x.theTurn(t, low, "scan").Turn, x.list(t)[0].ID
 			wrote := 0
-			x.api.removing = func() error {
+			x.api.stopping = func(bool) error {
 				if wrote++; wrote > cuts {
 					return errTimerFault
 				}
 				return nil
 			}
 			code, raw := with(t, x.env, token, "DELETE", "/api/v0/automations/upper", "")
-			x.api.removing = nil
+			x.api.stopping = nil
 			if done = code == http.StatusNoContent; !done && code != http.StatusInternalServerError {
 				t.Fatalf("cut %d: %d %s", cuts, code, raw)
 			}
-			if !done && !slices.Contains(x.openTurns(t), turn) {
-				t.Fatalf("cut %d: the turn ended before the restart", cuts)
+			if works := slices.Contains(x.openTurns(t), turn); works != (cuts == 0) {
+				t.Fatalf("cut %d: before the restart the turn works: %v", cuts, works)
 			}
 			if onGone && !done {
 				if code, raw := with(t, x.env, token, "DELETE", "/api/v0/ons/"+on, ""); code != http.StatusNoContent && code != http.StatusNotFound {
@@ -1486,8 +1486,8 @@ func TestARemovalCutShortIsFinished(t *testing.T) {
 			x.nRuns(t, "upper", 1)
 			x.added(t, token, startedBy(runsAnother("upper", "gap_scan"), hourly), nil) // its name is free
 		}
-		if cuts != 5 {
-			t.Errorf("%d points, want the removal, two runs, the commit and the end", cuts)
+		if cuts != 3 {
+			t.Errorf("%d points, want between the commits, after them, and none", cuts)
 		}
 	}
 }

@@ -127,7 +127,7 @@ func TestOldKeyHiddenByItsHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.RevokeKey(queue.DefaultTeam, k.ID, time.Now()); err != nil {
+	if _, err := q.RevokeKey(queue.DefaultTeam, k.ID); err != nil {
 		t.Fatal(err)
 	}
 	text := "export AGENTBUS_TOKEN=" + old + " # mine"

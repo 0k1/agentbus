@@ -219,7 +219,7 @@ func (q *Queue) CreateKeyBy(team, name string, signIn bool, spec policy.Spec, ma
 				return err
 			}
 			if len(signIns) >= MaxSignInKeys {
-				old, err := revokeTx(tx, team, signIns[0], nil, now)
+				old, err := q.revokeTx(tx, team, signIns[0], nil)
 				if err != nil {
 					return err
 				}
@@ -707,8 +707,8 @@ func (q *Queue) OpenWork(team, id string) (turns []Job, ons []On, found bool, er
 
 // RevokeKey stops team's key id from working, whichever key it is. Its row
 // stays. A key already revoked, or none of that id, is ErrNotFound.
-func (q *Queue) RevokeKey(team, id string, now time.Time) (Key, error) {
-	return q.RevokeKeyBy(team, id, "", nil, now)
+func (q *Queue) RevokeKey(team, id string) (Key, error) {
+	return q.RevokeKeyBy(team, id, "", nil)
 }
 
 // RevokeKeyBy is RevokeKey asked by by, a key id or turn id: checked in the
@@ -721,14 +721,14 @@ func (q *Queue) RevokeKey(team, id string, now time.Time) (Key, error) {
 // below it (timer.go). It and every key below it are refused from their next use, because their chain reaches it (live.go).
 // What belongs to one of them, all that is below a run of theirs, is stopped in the
 // same write (revokeTx). Other running turns finish.
-func (q *Queue) RevokeKeyBy(team, id, by string, actor json.RawMessage, now time.Time) (Key, error) {
+func (q *Queue) RevokeKeyBy(team, id, by string, actor json.RawMessage) (Key, error) {
 	var k Key
 	err := q.tx(func(tx *sql.Tx) error {
 		if err := live(tx, team, []string{by}); err != nil {
 			return err
 		}
 		var err error
-		k, err = revokeTx(tx, team, id, actor, now)
+		k, err = q.revokeTx(tx, team, id, actor)
 		return err
 	})
 	if err == nil {
@@ -738,8 +738,10 @@ func (q *Queue) RevokeKeyBy(team, id, by string, actor json.RawMessage, now time
 }
 
 // revokeTx marks key id revoked, and its key.revoked due, ends the ons that ask with
-// it or with a key below it, and stops the work that belongs to one (carries.go).
-func revokeTx(tx *sql.Tx, team, id string, actor json.RawMessage, now time.Time) (Key, error) {
+// it or with a key below it, and stops the work that belongs to one (carries.go). Its
+// time is read here, under the lock, so of two ends the first is never the later.
+func (q *Queue) revokeTx(tx *sql.Tx, team, id string, actor json.RawMessage) (Key, error) {
+	now := q.now()
 	k, err := scanKey(tx.QueryRow(`SELECT `+keyCols+` FROM api_keys WHERE id = ? AND team = ? AND revoked IS NULL`, id, team))
 	if errors.Is(err, sql.ErrNoRows) {
 		return k, ErrNotFound

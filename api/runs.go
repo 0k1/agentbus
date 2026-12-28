@@ -501,12 +501,11 @@ func (a *API) turnAgent(w http.ResponseWriter, id ids.AgentID, key queue.Asked) 
 // agentRemoved is why a turn on a removed agent is refused: 403, as for any
 // agent whose key has ended.
 type agentRemoved struct {
-	id  ids.AgentID
-	key string
+	id ids.AgentID
 }
 
 func (e *agentRemoved) Error() string {
-	return "agent " + strconv.Quote(string(e.id)) + " was removed; pick another (GET /api/v0/agents lists them). Its key " + e.key + " ended with it"
+	return "agent " + strconv.Quote(string(e.id)) + " was removed; pick another (GET /api/v0/agents lists them). Its key ended with it"
 }
 
 // Is says it is agents.ErrRemoved.
@@ -528,7 +527,7 @@ func (a *API) resolveAgent(id ids.AgentID) (agents.Agent, error) {
 	ag, err := a.cfg.Agents.Resolve(id)
 	var removed *agents.RemovedError
 	if errors.As(err, &removed) {
-		return agents.Agent{}, &agentRemoved{id, removed.KeyID}
+		return agents.Agent{}, &agentRemoved{id}
 	}
 	if err != nil {
 		why := "agent " + strconv.Quote(string(id)) + " is not a saved agent; GET /api/v0/agents lists them"

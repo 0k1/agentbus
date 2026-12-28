@@ -797,7 +797,7 @@ func TestWhatAKeyMadeInTwoGroups(t *testing.T) {
 	if m, raw := read(narrow.Key); len(m.GoesOn.Turns) != 1 || m.GoesOn.Turns[0].ID != t2 || len(m.Ends.Ons)+len(m.GoesOn.Ons) != 0 {
 		t.Errorf("a caller that may not read s1: %s", raw)
 	}
-	if _, err := e.q.RevokeKey(queue.DefaultTeam, k.ID, e.api.cfg.Now()); err != nil {
+	if _, err := e.q.RevokeKey(queue.DefaultTeam, k.ID); err != nil {
 		t.Fatal(err)
 	}
 	if m, raw := read(token); len(m.GoesOn.Turns) != 2 || len(m.Ends.Agents)+len(m.Ends.Keys) != 0 {
@@ -876,10 +876,10 @@ func TestKeyPolicyByNameHoldsAfterRevoke(t *testing.T) {
 	check("live allow child", allowChild.Key, child.ID, http.StatusOK)
 
 	// Direct revoke of leaked, and ancestor revoke ending child.
-	if _, err := e.q.RevokeKey(queue.DefaultTeam, leaked.ID, e.api.cfg.Now()); err != nil {
+	if _, err := e.q.RevokeKey(queue.DefaultTeam, leaked.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.q.RevokeKey(queue.DefaultTeam, parent.ID, e.api.cfg.Now()); err != nil {
+	if _, err := e.q.RevokeKey(queue.DefaultTeam, parent.ID); err != nil {
 		t.Fatal(err)
 	}
 

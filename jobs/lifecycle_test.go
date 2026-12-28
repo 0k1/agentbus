@@ -401,7 +401,7 @@ func TestARevokedKeyTakesTheHomesBelowIt(t *testing.T) {
 	}
 	one, two := mk(l.saved.As(k.ID, nil), "One"), mk(l.saved.As(k.ID, nil), "Two")
 	beside := mk(l.saved.As("", nil), "Beside")
-	if _, err := l.q.RevokeKey(queue.DefaultTeam, k.ID, l.clock()); err != nil {
+	if _, err := l.q.RevokeKey(queue.DefaultTeam, k.ID); err != nil {
 		t.Fatal(err)
 	}
 	l.catchUp()
@@ -579,7 +579,7 @@ func TestOnlyTheKeysEndRemovesAnAgentsHome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.q.RevokeKey(queue.DefaultTeam, k.ID, l.clock()); err != nil {
+	if _, err := l.q.RevokeKey(queue.DefaultTeam, k.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := l.saved.Remove(gone.ID); err != nil {
