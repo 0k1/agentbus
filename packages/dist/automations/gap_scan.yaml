@@ -12,8 +12,10 @@ description: |
   read this automation's runs may read that evidence.
 
   Each scan lists a gap again until the Steward has said what became of it, so
-  a run that stops half way loses none. The Steward searches first, so that
-  none is filed twice.
+  a run that stops half way loses none. The Steward searches first, and
+  names an issue that is there already. Two runs at once may still file one
+  twice: the schedule never starts a second, so do not start one by hand while
+  another works.
 
   To read the drafts yourself and publish nothing, add the line forbid send to
   the key of the agent Steward (its package says how). The result then holds
@@ -53,6 +55,8 @@ steps:
         Scan the record since the cursor in this session's last scan. Then
         list every gap that is not settled: each new one, and each that this
         session's last scan listed or kept as waiting.
+        When you cannot see that scan here, read it in the record: it is a
+        turn of this session.
 
         A gap is settled only when a turn of the Steward that was given its
         draft says what became of it: filed, an issue found, left out, or only
