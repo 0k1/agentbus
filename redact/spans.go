@@ -54,6 +54,9 @@ func (sp spans) apply(s string, values map[[2]int]bool) string {
 		} else if values[p] {
 			mark = `"` + Marker + `"`
 		}
+		if values != nil {
+			p[0] = escapeStart(s, last, p[0])
+		}
 		out = append(out, s[last:p[0]]...)
 		out = append(out, mark...)
 		last = p[1]
@@ -100,4 +103,14 @@ func (sp spans) bareIn(s string) spans {
 		i = j
 	}
 	return out
+}
+
+// escapeStart is i, or the backslash before it, not before from, that makes the byte at i
+// part of an escape: what is left of one would be no JSON.
+func escapeStart(s string, from, i int) int {
+	n := 0
+	for i-n > from && s[i-n-1] == '\\' {
+		n++
+	}
+	return i - n%2
 }

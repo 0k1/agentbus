@@ -24,6 +24,8 @@ func TestTextHidesToTheEndOfAValueOfJSON(t *testing.T) {
 			`{"key":"PROJ-12","max_tokens":5,"title":"key: rotate","body":"foreign_key: users\nmore"}`},
 		{"a known shape anywhere, a key's name too", `{"a":["x ` + key + ` y"],"` + key + `":1}`, `{"a":["x [hidden] y"],"[hidden]":1}`},
 		{"JSON a string holds", `{"text":"{\"api_key\":\"abc\"}","id":1}`, `{"text":"{\"api_key\":[hidden]","id":1}`},
+		{"an escape a secret starts in", `[{"body":"Bearer \nabcdefgh1234"},{"title":"x \\npm_012345678901234567890123456789"},{"n":2}]`,
+			`[{"body":"Bearer [hidden]"},{"title":"x \\[hidden]"},{"n":2}]`},
 		{"space and escapes stay", " [ \"a\\u0041\" , 1.50 ]\n", " [ \"a\\u0041\" , 1.50 ]\n"},
 	} {
 		got := Text(c.in)
@@ -63,7 +65,8 @@ func TestTextHidesWhatRunsOverStrings(t *testing.T) {
 }
 
 func TestTextThatIsNoJSONIsAString(t *testing.T) {
-	for _, s := range []string{"", "plain", "password: a b\nc", `[{"title":"token: x"`, `"token: x"`, "{} token: x", "[a] token: x\n{}", "a {\"token\":1,\"b\":2}"} {
+	for _, s := range []string{"", "plain", "password: a b\nc", `[{"title":"token: x"`, `"token: x"`, "{} token: x", "[a] token: x\n{}", "a {\"token\":1,\"b\":2}",
+		`["password: see below"](https://ex.com) after it`, `{"msg":"password: x"} on its line`, "[\n\"password: x\"\n] on its line\nand after"} {
 		if got := Text(s); got != String(s) {
 			t.Errorf("Text(%q) = %q, String gives %q", s, got, String(s))
 		}

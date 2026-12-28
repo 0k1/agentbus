@@ -65,36 +65,44 @@ func unhidden(s string, i, j int) (int, int) {
 	return i, j
 }
 
-// documents reads each JSON object and list of s that starts a line: an answer of
-// several parts holds one a part. Those that turn out not to be JSON are read for no
-// more than the length of s in all.
+// documents reads each JSON object and list of s that starts a line and ends one: an
+// answer of several parts holds one a part. What stands beside one on its line is no
+// JSON's, so there the line is plain text. The reading that lines of plain text cost is
+// bounded; past that, what follows is plain text too.
 func (r *reach) documents() {
-	for i, spent := 0, 0; i < len(r.s) && spent <= len(r.s); {
+	for i, spent := 0, 0; i < len(r.s) && spent <= len(r.s)+1<<20; {
 		if c := r.s[i]; c == ' ' || c == '\t' || c == '\r' || c == '\n' {
 			i++
 			continue
 		}
+		line := len(r.s)
+		if n := strings.IndexByte(r.s[i:], '\n'); n >= 0 {
+			line = i + n
+		}
 		if c := r.s[i]; c == '{' || c == '[' {
+			if json.Valid([]byte(r.s[i:line])) {
+				r.document(i, line)
+				i = line
+				continue
+			}
 			var raw json.RawMessage
 			d := json.NewDecoder(strings.NewReader(r.s[i:]))
 			err := d.Decode(&raw)
 			if err == nil {
 				end := i + int(d.InputOffset())
-				r.document(i, end)
-				i = end
-				continue
-			}
-			var bad *json.SyntaxError
-			if !errors.As(err, &bad) {
+				spent += 512 + end - i
+				if after := strings.TrimLeft(r.s[end:], " \t\r"); after == "" || after[0] == '\n' {
+					r.document(i, end)
+					i, spent = end, spent-(end-i)
+					continue
+				}
+			} else if bad := (*json.SyntaxError)(nil); errors.As(err, &bad) {
+				spent += 512 + int(bad.Offset)
+			} else {
 				return // it never ends
 			}
-			spent += int(bad.Offset)
 		}
-		n := strings.IndexByte(r.s[i:], '\n')
-		if n < 0 {
-			return
-		}
-		i += n
+		i = line
 	}
 }
 
