@@ -68,8 +68,8 @@ brew trust --formula staysup/tap/agentbus
 brew install staysup/tap/agentbus
 ```
 
-**From source** (Go 1.27.5 or later). A source build has no cockpit, and none of the tools the box
-needs. `agentbus up` then prints the one command that installs the full release.
+**From source** (Go 1.27.5 or later). A source build has no cockpit, and not what the box needs
+to run. `agentbus up` then prints the one command that installs the full release.
 
 ```sh
 go install github.com/staysup/agentbus/cmd/agentbus@latest
@@ -158,7 +158,8 @@ without asking you first**. Their text says how to make them only report.
 
 **Packages** in the cockpit lists what you can add: agents, automations, tools
 and integrations. A package is a ready-made definition. Adding one runs nothing
-by itself, but an automation with a schedule starts when that is due. Claude, Codex, Antigravity and OpenCode are general agents with no
+right away. An automation with a schedule, or one that waits for a turn to end,
+then starts by itself. Claude, Codex, Antigravity and OpenCode are general agents with no
 role. Builder, Reviewer and others come with one.
 
 A tool is what an agent, or a step of an automation, calls. As a package it is a
@@ -175,13 +176,14 @@ and read the record.
 
 **The lines on its key say what an agent may do there.** A Direct agent made
 without lines may do all that the key that made it may. Made by you, that
-includes managing agents, keys, secrets and machines. A Copy agent made without
+includes managing agents, keys, secrets, integrations, automations, tools and
+machines. A Copy agent made without
 lines gets two: it may not manage those, and it may not apply. A package can
 bring its own lines.
 
 **A few rules hold whatever the lines say.** An agent sends work only to its own
-session and the ones opened below it. One that works in a copy, or with no
-folder, works only in its own copies. No agent can archive a session.
+session and the ones opened below it. One that works in a copy works only
+in its own copies, and one with no folder only in its own scratch. No agent can archive a session.
 
 An assistant outside AgentBus can use it too. Give it a key and the tool server
 (MCP), `http://127.0.0.1:8787/api/v0/mcp`, with the header `Authorization:
@@ -283,7 +285,8 @@ From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): 
 - **On an address other than this machine's, AgentBus speaks plain HTTP.** Put TLS or a tunnel in
   front of it before you join other machines.
 - **Antigravity and OpenCode do not get an agent's role yet,** only AgentBus's tools. Say in the
-  message what you want from them.
+  message what you want from them. Antigravity also keeps its own subagents on, and OpenCode makes
+  no edits when its folder is below a git repository's root.
 - **In the box, a tool that writes outside its own folders is refused.** A cache
   or state folder AgentBus does not know yet fails with a refused write. Install
   plugins and tools from your own terminal.
