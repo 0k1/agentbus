@@ -29,7 +29,13 @@ var ErrApplyBusy = errors.New("queue: an apply of this session has not ended")
 // never nothing.
 var ErrTurnNotEnded = errors.New("queue: a turn of the workspace has not ended")
 
-// notReady is ErrTurnNotEnded when a turn job of ws has not ended, else nil.
+// ErrUnrecorded: the workspace has nothing to apply in the record, but its copy
+// may hold work no turn recorded (UnrecordedWork), which is not nothing either.
+var ErrUnrecorded = errors.New("queue: " + UnrecordedWork)
+
+// notReady says why a workspace the record has nothing to apply for may still
+// have changes: ErrTurnNotEnded when a turn job of ws has not ended,
+// ErrUnrecorded when its copy holds work no turn recorded, else nil.
 // The caller holds applyMu, under which a turn's outcome and its job's end
 // are one step (Outcome), so a turn is either here or in the record.
 func (q *Queue) notReady(team string, ws ids.WorkspaceID) error {
@@ -40,6 +46,11 @@ func (q *Queue) notReady(team string, ws ids.WorkspaceID) error {
 	}
 	if n > 0 {
 		return ErrTurnNotEnded
+	}
+	if rec, err := q.appliedState(ws); err != nil {
+		return err
+	} else if len(rec.Unrecorded) > 0 {
+		return ErrUnrecorded
 	}
 	return nil
 }
@@ -208,8 +219,8 @@ func (q *Queue) ApplyWorkspace(team string, ws ids.WorkspaceID, turn string, by 
 		}
 		j, created, err := q.applyLocked(team, head, by)
 		if err == nil && !created && j.Ended != nil {
-			// Every turn in the record is applied already; one not ended
-			// may still change the copy.
+			// Every turn in the record is applied already; what the record
+			// lacks may still be there.
 			if nerr := q.notReady(team, ws); nerr != nil {
 				return Job{}, false, nerr
 			}

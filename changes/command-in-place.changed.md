@@ -9,5 +9,10 @@
   then the copy is not put away. A person's `!` line lists its changes as before.
 - **An update never drops work no turn recorded**, such as a command's or that of a
   turn whose runner was lost: it saves the copy as it stands first.
+- **An update that stops part way loses nothing.** The next update or turn finishes
+  it, and records its conflicts too. A path it cannot write, such as a nested
+  repository in the way, is left as it is and named, and an apply refuses it.
+- **An apply with nothing to apply says when a command's work is still unrecorded**
+  (409), and so does a preview. The next turn records it.
 - **One call runs a command:** `POST /api/v0/turns` with `command` in place of
   `agent` and `prompt`. `run_command` is a tool package over that call.

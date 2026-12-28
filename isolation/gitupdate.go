@@ -45,17 +45,6 @@ import (
 // update, so a stopped update leaves nothing behind.
 func (s *Space) updateTmpDir() string { return filepath.Join(s.state(), "update-tmp") }
 
-// updateFromFolder runs the three-way merge. folders resolves the copy's
-// folder references to the person's folders on this machine (the runner does,
-// never this package). base is the merge-base checkpoint ("" means Base).
-func (s *Space) updateFromFolder(ctx context.Context, base string, folders FolderPaths, merge bool) (UpdateResult, error) {
-	id, err := newUpdateID()
-	if err != nil {
-		return UpdateResult{}, err
-	}
-	return s.mergeFolder(ctx, base, folders, merge, id, false)
-}
-
 // mergeBase is the base a merge starts from, by one rule: control's base,
 // unless control has heard of nothing since the copy's newest merge, which
 // then stands for the folder as it read it (its theirs). Each merge keeps
@@ -149,23 +138,39 @@ func theirsBase(message string) (base string, ok bool) {
 	return "", false
 }
 
-// mergeFolder is every update, under a fresh id. It writes over the copy's
-// files, so it saves the copy as it stands first (UpdateResult.Ours): the merge
-// starts from that, and undoing the merge goes back to it (RollbackUpdate). So
-// what no checkpoint holds yet, a command's or a lost turn's, is not lost. A
-// copy that cannot be saved is not updated, and nothing in it changes.
+// mergeFolder is every update, under a fresh id. folders resolves the copy's
+// folder references to the person's folders on this machine (the runner does,
+// never this package). base is the merge-base checkpoint ("" means Base).
 //
-// inTurn is a running turn's own update (inturn.go): the merge's record is
-// written with its refs, and its files are then written path by path, never
-// over a change made since the copy was saved.
-func (s *Space) mergeFolder(ctx context.Context, base string, folders FolderPaths, merge bool, id string, inTurn bool) (res UpdateResult, err error) {
+// It saves the copy as it stands first (UpdateResult.Ours), and the merge starts
+// from that. So what no checkpoint holds yet, a command's or a lost turn's, is
+// not lost. A copy that cannot be saved is not updated, and nothing in it
+// changes. The merge and its record are then made in one ref transaction, and
+// its files written from the record (inturn.go, writeUpdate). Whatever stops the
+// write, the next update or turn finishes it: an update only goes forward.
+//
+// agent says a turn's agent may write in the copy meanwhile. With none, a disk
+// that cannot swap two files is written by a plain rename (updateWriter.alone),
+// and folders a turn left read-only are made writable, as a discard makes them.
+func (s *Space) mergeFolder(ctx context.Context, base string, folders FolderPaths, merge, agent bool) (res UpdateResult, err error) {
+	id, err := newUpdateID()
+	if err != nil {
+		return UpdateResult{}, err
+	}
 	unlock := lock(s)
 	defer unlock()
+	if agent {
+		// Before anything is saved or merged: where files cannot be swapped into
+		// the copy in one step there is no update, never an unsafe one.
+		if err := canSwap(s, id); err != nil {
+			return UpdateResult{}, err
+		}
+	}
 	// An update left part way is finished first, so this one starts from the
 	// copy holding that one whole. Its record goes with whatever this call
 	// answers, an error too, so the agent is told what that merge did by the
 	// call that finished it.
-	fin, err := s.finishUpdatesLocked(ctx)
+	fin, err := s.finishUpdatesLocked(ctx, !agent)
 	defer func() { res.Finished = fin }()
 	if err != nil {
 		return UpdateResult{}, err
@@ -355,15 +360,18 @@ func (s *Space) mergeFolder(ctx context.Context, base string, folders FolderPath
 		"update " + shadowRef(mergedName) + " " + mergedCommit + "\n" +
 		"update " + shadowRef(theirsName) + " " + theirsCommit + "\n"
 	rec := Update{ID: id, Ours: headName, Theirs: theirsName, Merged: mergedName, Unresolved: unresolved}
-	if inTurn {
-		// What the merge did, in the same transaction, before any file of
-		// the copy is written: every file of the merge is in git's objects
-		// now, and the record says which checkpoints and which conflicts.
-		line, err := s.saveUpdate(ctx, rec)
-		if err != nil {
+	// What the merge did, in the same transaction, before any file of the copy is
+	// written: every file of the merge is in git's objects now, and the record
+	// says which checkpoints and which conflicts.
+	line, err := s.saveUpdate(ctx, rec)
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	stdin += line
+	if !agent {
+		if err := makeTreeWritable(s.Dir); err != nil {
 			return UpdateResult{}, err
 		}
-		stdin += line
 	}
 	// The repo above the folder as theirs read it, kept for the merge and
 	// for theirs before the refs move (enclosing.go). It belongs to their
@@ -375,51 +383,12 @@ func (s *Space) mergeFolder(ctx context.Context, base string, folders FolderPath
 	if err := s.shadowGitStdin(ctx, stdin, "update-ref", "--stdin"); err != nil {
 		return UpdateResult{}, err
 	}
-	done := UpdateResult{Clean: true, Theirs: theirsName, Merged: mergedName, PriorHead: headName, Ours: ours.Name, Unresolved: unresolved}
-	if inTurn {
-		// The one write of a running turn's update. If it stops here, the
-		// record says so, and the same write finishes it later.
-		if err := s.writeUpdate(ctx, &rec); err != nil {
-			return UpdateResult{}, err
-		}
-		done.Unresolved, done.Left, done.Kept = rec.Unresolved, rec.Left, rec.Kept
-		return done, nil
-	}
-
-	// From here the copy is being advanced to the merge. Make it all-or-nothing
-	// for every error this returns: any failure resetting the work tree rolls the
-	// copy back to its prior head (ours stays reachable as the merge's first
-	// parent), so a reachable failure never leaves the copy ahead of the merge
-	// control will record. reset, clean and reconcile each either complete or
-	// leave the copy as it was, so the reset back lands on a consistent state.
-	// (A process stopped mid-advance is the one residual window, the same class
-	// as a discard interrupted mid-reset; a durable pending-update record would
-	// close it, tracked as a follow-up.)
-	advance := func() error {
-		if err := makeTreeWritable(s.Dir); err != nil {
-			return err
-		}
-		if err := s.guardRepos(ctx, mergedName); err != nil {
-			return err
-		}
-		if _, err := s.gitOnCopy(ctx, "reset", "-q", "--hard", shadowRef(mergedName), "--"); err != nil {
-			return err
-		}
-		if err := s.cleanCopy(ctx); err != nil {
-			return err
-		}
-		return s.reconcileModes(ctx, mergedName)
-	}
-	if err := advance(); err != nil {
-		// Roll the copy back to its prior head and drop the merge's refs, so the
-		// copy matches control's unchanged view. A rollback that itself fails is
-		// reported, so the caller never treats the copy as either state.
-		if rb := s.resetTo(ctx, headName); rb != nil {
-			return UpdateResult{}, errGit
-		}
+	// The one write. If it stops here, the record says so, and the same write
+	// finishes it later.
+	if err := s.writeUpdate(ctx, &rec, !agent); err != nil {
 		return UpdateResult{}, err
 	}
-	return done, nil
+	return UpdateResult{Clean: true, Theirs: theirsName, Merged: mergedName, Ours: ours.Name, Unresolved: rec.Unresolved, Left: rec.Left, Kept: rec.Kept}, nil
 }
 
 // stageResolved records each conflicting path in the trial index idx at stage

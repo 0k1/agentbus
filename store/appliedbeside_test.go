@@ -25,6 +25,8 @@ func TestAppliedKeepsACommandsWork(t *testing.T) {
 		"a turn after it":                           {"t1 c+ c- t2", nil},
 		"a turn beside it":                          {"t1 c+ t2 c-", []string{"c"}},
 		"it ended while a turn ran":                 {"t1 c+ t2+ c- t2-", []string{"c"}},
+		"it began and ended while a turn ran":       {"t1 t2+ c+ c- t2-", []string{"c"}},
+		"it began while a turn ran, and went on":    {"t1 t2+ c+ t2- c-", []string{"c"}},
 		"and another turn after":                    {"t1 c+ t2+ c- t2- t3", nil},
 		"it was lost":                               {"t1 c+ c?", []string{"c"}},
 		"it was lost, and turns after":              {"t1 c+ c? t2 t3", []string{"c"}},

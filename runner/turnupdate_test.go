@@ -740,3 +740,105 @@ func TestOnlyTurnsTellOfTheCopy(t *testing.T) {
 		t.Errorf("a person's line does not tell of the copy: %+v", res)
 	}
 }
+
+// noStore is a store that takes nothing.
+type noStore struct{ blobs.Sink }
+
+func (noStore) Missing(context.Context, []string) ([]string, error) {
+	return nil, errors.New("not reached")
+}
+
+// An update job that stops part way, or whose merge control's store did not take,
+// ends failed, and says the next one goes on. The next job tells control all the
+// copy took in since the checkpoint control knows: the first merge's conflicts
+// and the paths it left, though its own merge is clean, or meets a conflict and
+// takes nothing in. An apply planned on that writes only the session's work, and
+// refuses the files left for a look.
+func TestUpdateJobTellsWhatItFinished(t *testing.T) {
+	for name, c := range map[string]struct {
+		store     bool   // the first job's store refuses, in place of a stop
+		folder    string // b.txt in the folder before the second job
+		merge     bool   // the second job
+		conflicts []string
+	}{
+		"stopped, then clean":        {folder: "b\n"},
+		"stopped, then a conflict":   {folder: "FOLDER\n", conflicts: []string{"b.txt"}},
+		"not stored, then clean":     {store: true, folder: "b\n", merge: true},
+		"not stored, then conflicts": {store: true, folder: "FOLDER\n", conflicts: []string{"b.txt"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newUpdateWorldWith(t, func(folder string) { write(t, filepath.Join(folder, "b.txt"), "b\n") })
+			conn := connector.Jobs{Connector: &connector.Connector{Folders: w.reg, Store: w.store, State: t.TempDir()}}
+			job := func(sink blobs.Sink, merge bool) (queue.Finish, queue.Result) {
+				t.Helper()
+				r := w.runner(t, http.NotFoundHandler(), sink)
+				r.cfg.FolderSide = conn
+				at := w.attempt(r)
+				at.job.Kind, at.job.Spec.Merge, at.job.Spec.Workspace = queue.KindUpdate, merge, "ws_1"
+				at.job.Workspace = &queue.Workspace{Kind: queue.WorkspaceCopy, Space: "ws_1"}
+				f := r.updateWork(context.Background(), at)
+				res, err := queue.ReadResult(f.Result)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return f, res
+			}
+			write(t, filepath.Join(w.space.Dir, "a.txt"), "OURS\nline2\nline3\n")
+			write(t, filepath.Join(w.space.Dir, "b.txt"), "SESSION\n")
+			write(t, filepath.Join(w.folder, "a.txt"), "FOLDER\nline2\nline3\n")
+			write(t, filepath.Join(w.folder, "z.txt"), "z\n")
+			sink := blobs.Sink(w.store)
+			if c.store {
+				sink = noStore{}
+			} else {
+				defer isolation.StopWritesForTest(func(p string) error {
+					if p == "z.txt" {
+						// A file put there before the write goes on: it is left.
+						write(t, filepath.Join(w.space.Dir, "z.txt"), "mine\x00\n")
+						return errors.New("stopped")
+					}
+					return nil
+				})()
+			}
+			if f, res := job(sink, true); f.Status != queue.Failed || !strings.Contains(res.Refused, finishedLater) {
+				t.Fatalf("the first job: %s %s", f.Status, f.Result)
+			}
+			isolation.StopWritesForTest(nil)
+			write(t, filepath.Join(w.folder, "b.txt"), c.folder)
+			f, res := job(w.store, c.merge)
+			u := res.Update
+			look, left := []string{"a.txt"}, 0
+			if !c.store {
+				look, left = []string{"a.txt", "z.txt"}, 1
+			}
+			if f.Status != queue.Finished || !u.Clean() || !slices.Equal(u.Unresolved, look) || len(u.Left) != left || !slices.Equal(u.Conflicts, c.conflicts) {
+				t.Fatalf("the second job: %s %s, want %v for a look, %d left, conflicts %v", f.Status, f.Result, look, left, c.conflicts)
+			}
+			e := jobs.UpdatedOf(queue.Job{Kind: queue.KindUpdate}, res)
+			if e.Result != "merged" || !slices.Equal(e.Unresolved, look) || len(e.Left) != left || !slices.Equal(e.Conflicts, c.conflicts) {
+				t.Errorf("control records %+v", e)
+			}
+			places := []workspace.Place{{Ref: w.spec.FolderRef}}
+			p, err := conn.PreviewJob(context.Background(), places, u.From, u.To, true, u.Left...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var writes, refused []string
+			for _, f := range p.Files {
+				writes = append(writes, f.Path)
+			}
+			for _, f := range p.Conflicts {
+				refused = append(refused, f.Path)
+			}
+			// The file left is in the second merge, as the copy holds it. Without
+			// one the apply goes up to the first, which has it as the folder does.
+			want, wantRefused := append([]string{"a.txt", "b.txt"}, look[1:]...), look
+			if c.conflicts != nil {
+				want, wantRefused = []string{"a.txt", "b.txt"}, []string{"a.txt", "b.txt"}
+			}
+			if !slices.Equal(writes, want) || !slices.Equal(refused, wantRefused) {
+				t.Errorf("an apply would write %v and refuse %v, want %v and %v", writes, refused, want, wantRefused)
+			}
+		})
+	}
+}

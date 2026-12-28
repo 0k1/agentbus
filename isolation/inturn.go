@@ -1,10 +1,11 @@
 package isolation
 
-// A running turn's own update (plans/DESIGN_one_writer.md, section 1). One
-// writer per copy: while a turn runs in a copy only that turn writes there,
-// and AgentBus writes the folder's changes in only when the agent asks, at a
-// moment it waits on a model call. Processes the agent started may still
-// run then, so two rules hold for every update:
+// How an update is written into a copy, a running turn's own and one between
+// turns alike (plans/DESIGN_one_writer.md, section 1). One writer per copy:
+// while a turn runs in a copy only that turn writes there, and AgentBus writes
+// the folder's changes in only when the agent asks, at a moment it waits on a
+// model call. Processes the agent started may still run then, so two rules hold
+// for every update:
 //
 // One write, path by path, never over a change. The copy as it stands is
 // committed first (ours, O), under a fresh id each attempt. The person's
@@ -25,8 +26,8 @@ package isolation
 // they meet, under the labels an apply refuses a file for. A path the
 // merge does not change is never touched. Every step goes through an
 // os.Root of the copy and acts on names inside one open folder, so none
-// follows a link out of it. A disk without the swap gets no update
-// (ErrNoSwap). Whatever stops the write (a failure, the runner itself),
+// follows a link out of it. A disk without the swap gets no update while a
+// turn runs (ErrNoSwap). Whatever stops the write (a failure, the runner itself),
 // the same write finishes it later: it only ever goes forward.
 //
 // Two limits, accepted and stated in the tool's description. The agent
@@ -77,7 +78,7 @@ import (
 	"github.com/staysup/agentbus/workspace"
 )
 
-// updateRefs holds the records of running turns' updates, one ref each,
+// updateRefs holds the records of updates, one ref each,
 // named by the update's id and pointing at the record's JSON. keptRefs
 // hold the content an update kept (Kept), one ref each under the update's
 // id, so git never drops it.
@@ -112,7 +113,7 @@ func KeptContent(s *Space, k Kept) ([]byte, error) {
 	return s.shadowGit(context.Background(), "cat-file", "blob", k.Blob)
 }
 
-// Update is the record of one update a turn's agent asked for, as the
+// Update is the record of one update, as the
 // copy's private git keeps it.
 type Update struct {
 	// ID is the update's own id, fresh for each attempt.
@@ -150,21 +151,6 @@ func newUpdateID() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b[:]), nil
-}
-
-// updateInTurn is UpdateInTurn for a copy with a private git. base is the
-// checkpoint the folder last matched ("" for Base).
-func (s *Space) updateInTurn(ctx context.Context, base string, folders FolderPaths) (UpdateResult, error) {
-	id, err := newUpdateID()
-	if err != nil {
-		return UpdateResult{}, err
-	}
-	// Before anything is saved or merged: where files cannot be swapped into
-	// the copy in one step there is no update, never an unsafe one.
-	if err := canSwap(s, id); err != nil {
-		return UpdateResult{}, err
-	}
-	return s.mergeFolder(ctx, base, folders, true, id, true)
 }
 
 // pruneUpdates removes the record of every update whose checkpoints a
@@ -357,10 +343,10 @@ func FinishUpdates(s *Space) ([]Update, error) {
 	}
 	unlock := lock(s)
 	defer unlock()
-	return s.finishUpdatesLocked(context.Background())
+	return s.finishUpdatesLocked(context.Background(), true)
 }
 
-func (s *Space) finishUpdatesLocked(ctx context.Context) ([]Update, error) {
+func (s *Space) finishUpdatesLocked(ctx context.Context, alone bool) ([]Update, error) {
 	us, err := s.updates(ctx)
 	if err != nil {
 		return nil, err
@@ -370,7 +356,7 @@ func (s *Space) finishUpdatesLocked(ctx context.Context) ([]Update, error) {
 		if u.Written {
 			continue
 		}
-		if err := s.writeUpdate(ctx, &u); err != nil {
+		if err := s.writeUpdate(ctx, &u, alone); err != nil {
 			return done, err
 		}
 		done = append(done, u)
@@ -390,7 +376,8 @@ type treeEntry struct{ mode, sha string }
 // that it did: the one write of every update, and of every finish of one.
 // The caller holds lock(s). It may run again over its own work: a path
 // that holds what the merge has is done, and one it gave markers stays so.
-func (s *Space) writeUpdate(ctx context.Context, u *Update) error {
+// alone says no agent writes in the copy meanwhile (updateWriter.alone).
+func (s *Space) writeUpdate(ctx context.Context, u *Update, alone bool) error {
 	if testStopWrite != nil {
 		if err := testStopWrite(""); err != nil {
 			return err
@@ -460,7 +447,7 @@ func (s *Space) writeUpdate(ctx context.Context, u *Update) error {
 		return err
 	}
 	defer stageDir.Close()
-	wr := &updateWriter{s: s, ctx: ctx, root: root, stage: stage, stageDir: stageDir, u: u, id: u.ID, sha256: sha256Repo, left: map[string]bool{}}
+	wr := &updateWriter{s: s, ctx: ctx, root: root, stage: stage, stageDir: stageDir, u: u, id: u.ID, sha256: sha256Repo, alone: alone, left: map[string]bool{}}
 	oPerm, mPerm := s.loadModes(u.Ours), s.loadModes(u.Merged)
 	// What the merge removes goes first, so a name it reuses (a folder
 	// where a file was, a name spelt in another case) is free.
@@ -774,6 +761,10 @@ type updateWriter struct {
 	u        *Update // the update's record: what is kept is written into it
 	id       string
 	sha256   bool
+	// alone: no agent writes in the copy meanwhile, so on a disk with no swap a
+	// path is written by a plain rename: one step too, that a stop leaves whole,
+	// but nothing it replaces is seen again.
+	alone bool
 	// left are the paths changed since the copy was saved, never written
 	// over.
 	left map[string]bool
@@ -924,6 +915,9 @@ func (wr *updateWriter) settle(p string, o, e fileState, content []byte) error {
 				break
 			}
 			if noSwap(err) {
+				if wr.alone && renameOver(wr.stageDir, tmp, dir, base) == nil {
+					return nil
+				}
 				wr.stage.Remove(tmp)
 				return ErrNoSwap
 			}
@@ -955,6 +949,9 @@ func (wr *updateWriter) settle(p string, o, e fileState, content []byte) error {
 			}
 		}
 		err := renamePlace(dir, base, wr.stageDir, tmp)
+		if noSwap(err) && wr.alone {
+			err = renameOver(dir, base, wr.stageDir, tmp)
+		}
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}

@@ -277,6 +277,9 @@ func (a *API) runPreview(w http.ResponseWriter, r *http.Request, id string, ws i
 		// changes are not ready, which is not nothing.
 		writeError(w, http.StatusConflict, applyTurnNotEnded)
 		return
+	case errors.Is(err, queue.ErrUnrecorded):
+		writeError(w, http.StatusConflict, queue.UnrecordedWork)
+		return
 	case errors.Is(err, queue.ErrMachineOffline):
 		// The runner is offline, so a fresh preview cannot run. Serve the last
 		// stored preview rather than nothing, marked stale only when the

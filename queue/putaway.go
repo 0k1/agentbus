@@ -57,6 +57,10 @@ type PutAwaySetting func() bool
 // was queued, and that brake holds. Without it no put-away goes.
 func (q *Queue) ReadPutAwayWith(r PutAwaySetting) { q.putAwayOn = r }
 
+// UnrecordedWork says a copy holds work no turn has recorded
+// (applied.State.Unrecorded), to whoever would apply it or put it away.
+const UnrecordedWork = "the copy may hold work no turn recorded, such as a command's or a lost turn's. The next turn records it"
+
 // Why a put-away kept its copy.
 const (
 	KeptBusy      = "other work of the workspace is waiting or running"
@@ -67,7 +71,7 @@ const (
 	// KeptUnrecorded: a turn's changes could not be kept, no turn has started
 	// since a command ended, or either was lost with its runner. A lost command
 	// keeps the copy until a discard or a close, since nothing says it stopped.
-	KeptUnrecorded = "the copy may hold work no turn recorded, such as a command's or a lost turn's. The next turn records it; if the copy is kept after that too, a command was lost and may still run: discard or close the workspace"
+	KeptUnrecorded = UnrecordedWork + "; if the copy is kept after that too, a command was lost and may still run: discard or close the workspace"
 	KeptNoCopy     = "the workspace has no copy to put away"
 	KeptNoRecord   = "the record could not be read, so the copy stays"
 )

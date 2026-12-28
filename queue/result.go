@@ -219,9 +219,9 @@ type UpdateResult struct {
 	// conflict markers for the agent to resolve. The merge is still recorded
 	// (From and To set), so Clean is true.
 	Unresolved []string `json:"unresolved,omitempty"`
-	// Left, on a turn's update: the paths of Unresolved its write left as
-	// they were, each with what it held then (applied.LeftFile). An apply
-	// refuses one that still holds it, as it refuses a file with markers.
+	// Left are the paths of Unresolved its write left as they were, each with
+	// what it held then (applied.LeftFile). An apply refuses one that still
+	// holds it, as it refuses a file with markers.
 	Left []LeftFile `json:"left,omitempty"`
 	// Unmergeable, on a merge that changed nothing: the conflicting files
 	// conflict markers cannot show (binary, a link, removed on one side).
@@ -233,8 +233,9 @@ type UpdateResult struct {
 }
 
 // Clean reports whether the update merged the folder in (From and To set), as
-// against leaving the copy unchanged on a conflict.
-func (u *UpdateResult) Clean() bool { return u != nil && u.To != "" && len(u.Conflicts) == 0 }
+// against leaving the copy unchanged on a conflict. One that finished an earlier
+// update and then met a conflict is clean, with Conflicts too.
+func (u *UpdateResult) Clean() bool { return u != nil && u.To != "" }
 
 // ReadResult reads a job's result. An empty one is the zero Result.
 func ReadResult(raw json.RawMessage) (Result, error) {

@@ -2668,7 +2668,8 @@ func (r *Runner) discardWork(at *attempt) queue.Finish {
 // path), so it can read the folder for the "theirs" side; a copy and folder on
 // different machines are refused for now. A clean merge publishes the folder's
 // current state (the new apply baseline) and the merge as changesets and answers
-// them; a conflict answers the files and changes nothing. The person's folder is
+// them; a conflict answers the files and changes nothing. An earlier update
+// control has not heard of is told with it (together). The person's folder is
 // only read, never written. Control records workspace.updated from the finish.
 func (r *Runner) updateWork(ctx context.Context, at *attempt) queue.Finish {
 	ctx, stop := attemptContext(ctx, at)
@@ -2727,6 +2728,15 @@ func (r *Runner) updateWork(ctx context.Context, at *attempt) queue.Finish {
 			return refuse(folderUnknown, http.StatusBadRequest)
 		}
 	}
+	if r.cfg.BlobSink == nil {
+		return refuse("this runner has no store to save the merge, so nothing was updated", http.StatusInternalServerError)
+	}
+	// The copy as control knows it, read before the merge: every update made
+	// after it is one control has not heard of.
+	from, err := headOf(b, s, at.job)
+	if err != nil {
+		return refuse("the copy could not be read, so nothing was updated", http.StatusInternalServerError)
+	}
 	res, err := b.UpdateFrom(s, sp.Restore, paths, sp.Merge)
 	if err != nil {
 		if errors.Is(err, isolation.ErrNoUpdate) {
@@ -2735,52 +2745,31 @@ func (r *Runner) updateWork(ctx context.Context, at *attempt) queue.Finish {
 		if errors.Is(err, isolation.ErrNoFolder) {
 			return refuse(folderUnknown, http.StatusBadRequest)
 		}
-		if errors.Is(err, isolation.ErrRepoInTheWay) {
-			return refuse(err.Error(), http.StatusConflict)
-		}
-		if ctx.Err() != nil {
-			return refuse("the update was stopped; nothing was changed", http.StatusConflict)
-		}
-		return refuse("the folder could not be merged into the copy, so nothing was updated", http.StatusInternalServerError)
+		return refuse("the update did not finish. "+finishedLater, http.StatusInternalServerError)
 	}
-	if !res.Clean {
-		// A real conflict: nothing changed. Finished, with the files, so control
-		// records workspace.updated(result conflict) and the person can ask the
-		// agent to resolve them.
-		return queue.Finish{Status: queue.Finished,
-			Result: mustJSON(queue.Result{Update: &queue.UpdateResult{Conflicts: res.Conflicts, Unmergeable: res.Unmergeable}})}
-	}
-	// Publish the folder's current state (the new apply baseline) and the merge as
-	// changesets, so an apply reads them from the store by blob. UpdateFrom has
-	// already advanced the copy to the merge; if a publish fails (or the runner
-	// has no store), the merge is not recorded, so the copy must go back to its
-	// pre-update head, or a later turn would checkpoint an unrecorded merge and a
-	// later apply could write the folder's imported content wrongly.
-	undo := func(msg string) queue.Finish {
-		if res.PriorHead != "" {
-			if err := b.RollbackUpdate(s, res.PriorHead); err != nil {
-				// The copy could not be reset to its pre-update state, so it may hold
-				// the merge control is not recording. Say so rather than report a plain
-				// failure: a later turn must not reuse a copy in an unknown state.
-				return refuse("the folder could not be merged and the copy could not be reset; discard this session's changes before continuing", http.StatusInternalServerError)
-			}
-		}
-		return refuse(msg, http.StatusInternalServerError)
-	}
-	fromCS, err := r.publish(ctx, s, res.Theirs)
+	// What the copy's private git says was taken in since: this merge, and any
+	// earlier one that stopped part way or whose job's end never reached control.
+	ups, err := isolation.UpdatesBetween(s, from, "")
 	if err != nil {
-		return undo("the merge could not be saved, so nothing was updated")
+		return refuse("the update could not be read back. "+finishedLater, http.StatusInternalServerError)
 	}
-	toCS, err := r.publish(ctx, s, res.Merged)
-	if err != nil {
-		return undo("the merge could not be saved, so nothing was updated")
+	up := queue.UpdateResult{}
+	if len(ups) > 0 {
+		// Published as changesets, so an apply reads them from the store by
+		// blob. One that cannot be is in the copy still, and told later.
+		if up, err = r.publishUpdate(ctx, s, together(ups)); err != nil {
+			return refuse("the merge is in the copy but could not be saved for an apply. "+finishedLater, http.StatusInternalServerError)
+		}
 	}
-	if fromCS == "" || toCS == "" {
-		return undo("this runner has no store to save the merge, so nothing was updated")
-	}
-	return queue.Finish{Status: queue.Finished, Result: mustJSON(queue.Result{Update: &queue.UpdateResult{
-		From: fromCS, To: toCS, TheirsCheckpoint: res.Theirs, MergedCheckpoint: res.Merged, Unresolved: res.Unresolved}})}
+	// A real conflict took nothing in: control records the files, so the person
+	// can ask the agent to resolve them.
+	up.Conflicts, up.Unmergeable = res.Conflicts, res.Unmergeable
+	return queue.Finish{Status: queue.Finished, Result: mustJSON(queue.Result{Update: &up})}
 }
+
+// finishedLater ends the reason of an update that may have begun: it is never
+// undone (isolation, mergeFolder).
+const finishedLater = "What it began is finished and recorded by the next update or turn"
 
 // isolate opens a session's first job's copy with b, and its turn starts
 // from the copy's first checkpoint. The copy stops being made when ctx ends.
@@ -2896,23 +2885,32 @@ func (r *Runner) checkpointStart(at *attempt) *queue.Result {
 		r.cfg.Logf("the copy for job %s could not be mounted again: %s", at.job.ID, err)
 		return &queue.Result{Refused: "the workspace could not be read"}
 	}
-	list, err := b.Checkpoints(at.space)
-	if err != nil {
+	var err error
+	if at.start, err = headOf(b, at.space, at.job); err != nil {
 		return &queue.Result{Refused: "the workspace could not be read"}
-	}
-	at.start = isolation.Base
-	if w := at.job.Workspace; w != nil && w.DiffFrom != "" {
-		for _, c := range list {
-			if c.Name == w.DiffFrom {
-				at.start = c.Name
-			}
-		}
 	}
 	// An update a turn left part way is finished before this one starts.
 	if why := at.finishPartWay(); why != "" {
 		return &queue.Result{Refused: why}
 	}
 	return nil
+}
+
+// headOf is the checkpoint of s that control knows the copy at, as job j was
+// handed out: Base when it knows none the copy has.
+func headOf(b isolation.Backend, s *isolation.Space, j queue.Job) (string, error) {
+	list, err := b.Checkpoints(s)
+	if err != nil {
+		return "", err
+	}
+	if w := j.Workspace; w != nil && w.DiffFrom != "" {
+		for _, c := range list {
+			if c.Name == w.DiffFrom {
+				return c.Name, nil
+			}
+		}
+	}
+	return isolation.Base, nil
 }
 
 // remount mounts again the copy that holds folder, when folder is in a copy
