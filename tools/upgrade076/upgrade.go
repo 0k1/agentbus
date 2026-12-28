@@ -45,6 +45,10 @@ type upgrade struct {
 	// (frozenMark), still open, that never made a copy of their own. 0.7.6 does
 	// not read what 0.7.5 kept of that moment.
 	frozen []string
+	// failed are the open workspaces whose last update failed. An older release
+	// kept no record in the copy of a merge between turns, and could fail with one
+	// in it, so the folder's own content may show there as a session's work.
+	failed []string
 	rows   []row
 	// names are the names saved agents hold, in lower case.
 	names map[string]bool
@@ -112,9 +116,6 @@ func (u *upgrade) run() error {
 	if err := u.noneRuns(db); err != nil {
 		return err
 	}
-	if err := u.untoldUpdates(db); err != nil {
-		return err
-	}
 	if err := u.plan(db); err != nil {
 		return err
 	}
@@ -167,6 +168,17 @@ func (u *upgrade) readRecord(path string) error {
 		string(event.WorkspaceCreated), len(frozenMark), frozenMark, string(event.WorkspaceClosed)); err != nil {
 		return err
 	}
+	if err := each(db, func(scan func(...any) error) error {
+		var id string
+		err := scan(&id)
+		u.failed = append(u.failed, id)
+		return err
+	}, `SELECT DISTINCT json_extract(f.data, '$.workspace') AS ws FROM events f WHERE f.kind = ? AND json_extract(f.data, '$.failed.action') = 'update'
+		AND NOT EXISTS (SELECT 1 FROM events x WHERE x.seq > f.seq AND json_extract(x.data, '$.workspace') = json_extract(f.data, '$.workspace')
+			AND (x.kind IN (?, ?) OR (x.kind = ? AND json_extract(x.data, '$.updated.result') != 'conflict'))) ORDER BY ws`,
+		string(event.WorkspaceFailed), string(event.WorkspaceClosed), string(event.WorkspaceDiscarded), string(event.WorkspaceUpdated)); err != nil {
+		return err
+	}
 	u.sessions = map[string]bool{}
 	return each(db, func(scan func(...any) error) error {
 		var id string
@@ -203,8 +215,8 @@ func (u *upgrade) neverOpened(db *sql.DB) error {
 	}, `SELECT id FROM copies`)
 }
 
-// noneRuns refuses while a turn has been taken by a runner and has not ended:
-// the older release started it, and it would end under other rules. A command
+// noneRuns refuses while a turn or an update has been taken by a runner and has
+// not ended: the older release started it, and it would end under other rules. A command
 // may not wait either, nor a turn in one of u.frozen: it was asked for on the
 // files the older release kept for it. Any other turn that waits runs after the
 // upgrade.
@@ -220,6 +232,9 @@ func (u *upgrade) noneRuns(db *sql.DB) error {
 		if command {
 			what = "command " + id
 		}
+		if kind == queue.KindUpdate {
+			what = "the update of workspace " + workspace
+		}
 		if session != "" {
 			what += " of session " + session
 		}
@@ -230,7 +245,7 @@ func (u *upgrade) noneRuns(db *sql.DB) error {
 			what += " runs"
 		default:
 			frozen := slices.Contains(u.frozen, workspace)
-			if !command && !frozen {
+			if kind == queue.KindUpdate || !command && !frozen {
 				return nil
 			}
 			what += " waits"
@@ -242,43 +257,11 @@ func (u *upgrade) noneRuns(db *sql.DB) error {
 		return nil
 	}, `SELECT COALESCE(turn, id), kind, state, COALESCE(session, ''), COALESCE(json_extract(spec, '$.agent'), ''),
 		COALESCE(json_extract(spec, '$.workspace'), '') FROM jobs
-		WHERE kind IN (?, ?) AND ended IS NULL ORDER BY created, id`, queue.KindTurn, queue.KindExec)
+		WHERE kind IN (?, ?, ?) AND ended IS NULL ORDER BY created, id`, queue.KindTurn, queue.KindExec, queue.KindUpdate)
 	if err != nil || len(which) == 0 {
 		return err
 	}
 	return errors.New("work has not ended: " + strings.Join(which, "; ") + ". Start the release you had again, let it end or stop it, stop agentbus, then run this again. Nothing was changed")
-}
-
-// untoldUpdates refuses while the last update of a workspace may have merged the
-// folder into its copy and never said so: its runner was lost, it runs still, or
-// it could not be undone. Before 0.7.6 a copy kept no record of such a merge, so
-// 0.7.6 could take the folder's own changes for a session's work. In the older
-// release another update records the merge, and a discard or a close removes it.
-func (u *upgrade) untoldUpdates(db *sql.DB) error {
-	var which []string
-	err := each(db, func(scan func(...any) error) error {
-		var ws string
-		err := scan(&ws)
-		which = append(which, ws)
-		return err
-	}, `WITH w AS (SELECT rowid AS n, kind, state, reason, result, spec, ended,
-			COALESCE(NULLIF(json_extract(spec, '$.workspace'), ''), session) AS ws
-			FROM jobs WHERE kind IN ('update', 'discard', 'close', 'put_away', 'remove'))
-		SELECT DISTINCT ws FROM w WHERE kind = 'update' AND ws IS NOT NULL
-			AND (state IN (?, ?) OR reason = ?
-				OR (state = ? AND COALESCE(reason, '') NOT IN (?, ?))
-				OR (state = ? AND COALESCE(json_extract(result, '$.refused'), '') LIKE '%the copy could not be reset%'))
-			AND NOT EXISTS (SELECT 1 FROM w l WHERE l.ws = w.ws AND l.n > w.n AND l.ended IS NOT NULL
-				AND ((l.kind IN ('update', 'discard') AND l.state = ?)
-					OR (l.kind IN ('close', 'put_away') AND l.state = ? AND COALESCE(json_extract(l.result, '$.kept'), '') = '')
-					OR (l.kind = 'remove' AND json_extract(l.spec, '$.remove.copy') = 1 AND json_extract(l.result, '$.copy_gone') = 1)))
-		ORDER BY ws`, queue.Taken, queue.Running, queue.ReasonRunnerLost, queue.Failed, queue.ReasonSetup, queue.ReasonRevoked,
-		queue.Failed, queue.Finished, queue.Finished)
-	if err != nil || len(which) == 0 {
-		return err
-	}
-	return errors.New("an update did not finish in these workspaces, so their copies may hold changes of the folder that nothing recorded: " + strings.Join(which, ", ") +
-		". Start the release you had again, update each once more, or discard its changes or close it, stop agentbus, then run this again. Nothing was changed")
 }
 
 // exec is one write.
@@ -315,6 +298,9 @@ func (u *upgrade) write(tx *sql.Tx) (string, error) {
 	}
 	if len(u.frozen) > 0 {
 		fmt.Fprintf(&said, "These workspaces were made for commands and never made a copy of their own: %s. Nothing waits in them. A first turn there may take the source's files as they are then, not as they were at the call: it does when the source's copy keeps no history. Close them if you do not need them.\n", strings.Join(u.frozen, ", "))
+	}
+	if len(u.failed) > 0 {
+		fmt.Fprintf(&said, "The last update of these workspaces failed: %s. Their copies may hold older content of your folder that shows as a session's change. Look at the changes there before you apply them, or discard them or close the workspace.\n", strings.Join(u.failed, ", "))
 	}
 	// The last write: the folder has the new shape.
 	return said.String(), u.exec(tx, `UPDATE meta SET value = ? WHERE key = ?`, queue.Shape, queue.ShapeKey)

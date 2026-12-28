@@ -25,10 +25,10 @@
 // another name, since an agent of the person's has its own, every key's lines
 // must say the same of both names, or it stops.
 //
-// It refuses while agentbus runs on the folder, while a turn has started and not
-// ended, while a command waits, and while a turn waits in a workspace 0.7.5 made
-// for a command and never opened. It refuses too while an update of a workspace
-// has not finished. Other workspaces made for a command it names. It removes nothing. A stop at any point leaves jobs.db as it
+// It refuses while agentbus runs on the folder, while a turn or an update has
+// started and not ended, while a command waits, and while a turn waits in a workspace 0.7.5 made
+// for a command and never opened. Other
+// such workspaces it names, and those whose last update failed. It removes nothing. A stop at any point leaves jobs.db as it
 // was, and a second run changes nothing. It copies jobs.db beside itself first:
 // that is the way back. events.db is only read. It prints ids, names, lines and
 // counts, never a key's value: control keeps none.

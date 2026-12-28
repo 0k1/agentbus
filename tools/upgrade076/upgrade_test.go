@@ -471,35 +471,12 @@ func TestItRefuses(t *testing.T) {
 			t.Errorf("it says %q", said)
 		}
 	})
-	t.Run("an update that did not finish", func(t *testing.T) {
-		add := func(home, id, kind, state, reason, result string) {
-			change(t, home, `INSERT INTO jobs (id, team, request_hash, links, kind, state, reason, result, spec, created, updated, ended)
-				SELECT ?, team, request_hash, links, ?, ?, ?, NULLIF(?, ''), '{"workspace":"ws_untold"}', created, updated, updated FROM jobs LIMIT 1`, id, kind, state, reason, result)
-		}
-		const undone, stuck = `{"refused":"the folder could not be merged into the copy, so nothing was updated"}`,
-			`{"refused":"the folder could not be merged and the copy could not be reset; discard this session's changes before continuing"}`
-		for name, c := range map[string][3]string{
-			"its runner was lost": {"failed", "runner_lost", ""},
-			"it runs":             {"running", "", ""},
-			"it is still in":      {"failed", "setup", stuck},
-		} {
-			home, _ := folder075(t)
-			add(home, "j_first", "update", "finished", "", "{}")
-			add(home, "j_untold", "update", c[0], c[1], c[2])
-			if c[0] == "running" {
-				change(t, home, `UPDATE jobs SET ended = NULL WHERE id = 'j_untold'`)
-			}
-			refused(t, home, "an update did not finish in these workspaces", ": ws_untold. Start the release you had again")
-			add(home, "j_kept", "close", "finished", "", `{"kept":"it holds work"}`)
-			refused(t, home, "ws_untold")
-			if c[0] == "running" {
-				change(t, home, `UPDATE jobs SET ended = updated, state = 'failed', reason = 'runner_lost' WHERE id = 'j_untold'`)
-			}
-			add(home, "j_told", map[string]string{"its runner was lost": "update", "it runs": "discard", "it is still in": "close"}[name], "finished", "", "{}")
-			upgraded(t, home)
-		}
+	t.Run("an update that runs", func(t *testing.T) {
 		home, _ := folder075(t)
-		add(home, "j_undone", "update", "failed", "setup", undone)
+		change(t, home, `INSERT INTO jobs (id, team, request_hash, links, kind, state, spec, created, updated)
+			SELECT 'j_update', team, request_hash, links, 'update', 'running', '{"workspace":"ws_1"}', created, updated FROM jobs LIMIT 1`)
+		refused(t, home, "work has not ended: the update of workspace ws_1 runs")
+		change(t, home, `UPDATE jobs SET state = 'queued' WHERE id = 'j_update'`)
 		upgraded(t, home)
 	})
 	t.Run("agentbus runs", func(t *testing.T) {
@@ -566,6 +543,53 @@ func TestWorkspacesMadeForCommands(t *testing.T) {
 	}
 	other, _ := folder075(t)
 	if said := upgraded(t, other); strings.Contains(said, "made for commands") {
+		t.Errorf("with none it says %q", said)
+	}
+}
+
+// A workspace whose last update failed is named, whatever the reason: the older
+// release could fail with the merge in the copy (Codex and Agy, 2026-12-28). One
+// that updated, discarded or closed after it is not; an update that met a conflict
+// changes nothing.
+func TestWorkspacesWhoseUpdateFailed(t *testing.T) {
+	t.Parallel()
+	home, _ := folder075(t)
+	st, err := store.Open(filepath.Join(home, "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(ws string, e event.Event) {
+		e.ID, e.Workspace = "e_"+ws+"_"+string(e.Kind)+e.Session, ws
+		if _, _, err := st.Append(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failed := event.Event{Kind: event.WorkspaceFailed, Failed: &event.Failed{Action: "update", Error: "the runner stopped answering"}}
+	updated := func(result string) event.Event {
+		return event.Event{Kind: event.WorkspaceUpdated, Updated: &event.Updated{Result: result}}
+	}
+	for ws, after := range map[string][]event.Event{
+		"ws_a_failed":   nil,
+		"ws_b_conflict": {updated("conflict")},
+		"ws_c_updated":  {updated("updated")},
+		"ws_d_merged":   {updated("merged")},
+		"ws_e_discard":  {{Kind: event.WorkspaceDiscarded, Discarded: &event.Discarded{}}},
+		"ws_f_closed":   {{Kind: event.WorkspaceClosed}},
+	} {
+		add(ws, failed)
+		for _, e := range after {
+			add(ws, e)
+		}
+	}
+	add("ws_g_other", event.Event{Kind: event.WorkspaceFailed, Failed: &event.Failed{Action: "close", Error: "no"}})
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if said := upgraded(t, home); !strings.Contains(said, "The last update of these workspaces failed: ws_a_failed, ws_b_conflict.") {
+		t.Errorf("it says %q", said)
+	}
+	other, _ := folder075(t)
+	if said := upgraded(t, other); strings.Contains(said, "last update") {
 		t.Errorf("with none it says %q", said)
 	}
 }

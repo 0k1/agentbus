@@ -460,6 +460,11 @@ func (q *Queue) PreviewBy(team string, wsID ids.WorkspaceID, by *By) (job Job, t
 		return Job{}, "", 0, err
 	}
 	if !has {
+		if busy, err := q.jobsInFlight(team, wsID, `'discard','update','close','remove'`); err != nil {
+			return Job{}, "", 0, err
+		} else if busy {
+			return Job{}, "", 0, ErrApplyBusy
+		}
 		if err := q.notReady(team, wsID); err != nil {
 			return Job{}, "", 0, err
 		}
