@@ -34,7 +34,8 @@ OpenRouter model. It sits between them and the model vendors, and it records eve
   question, take on a task or check its work. The answer comes back into the same session. The
   map shows who asked whom, live.
 - **Talk to a busy agent.** A message reaches it while it works, at its next step. You don't wait
-  for the turn to end. Antigravity reads it at its next turn.
+  for the turn to end. Antigravity reads it at its next turn, and so does any agent when the
+  message is long.
 - **You see every model call** and what it cost: exactly what each model was sent, piece by piece,
   and what it answered.
 - **Automations do the routine work.** Write the steps once, and they run on a schedule, after
