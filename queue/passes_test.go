@@ -19,19 +19,30 @@ func TestPassesInSQL(t *testing.T) {
 		for _, name := range []string{"", "claude", harness.Shell} {
 			for _, scratch := range []ids.SessionID{"", "s_1"} {
 				for _, session := range []string{"", "s_1", "s_2"} {
-					jobs = append(jobs, Job{Kind: kind, Session: session, Spec: Spec{Harness: name, Scratch: scratch}})
+					for _, l := range []Links{{}, {Chain: &Chain{Root: "t_1"}}, {Chain: &Chain{By: "t_1"}}, {Chain: &Chain{By: "t_1"}, Step: &Step{Run: "r_1"}}} {
+						jobs = append(jobs, Job{Kind: kind, Session: session, Spec: Spec{Harness: name, Scratch: scratch}, Links: l})
+					}
 				}
 			}
 		}
 	}
 	passed := 0
-	for _, j := range jobs {
+	st, err := q.db.Prepare(`SELECT ` + passes("j", "o") + ` FROM (SELECT ? AS kind, ? AS spec, NULLIF(?, '') AS session) j,
+		(SELECT ? AS kind, ? AS spec, NULLIF(?, '') AS session, ? AS links) o`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for i, j := range jobs {
+		if i%4 != 0 {
+			continue // the rule asks nothing of the links of the one that waits
+		}
 		for _, o := range jobs {
 			js, _ := json.Marshal(j.Spec)
 			os, _ := json.Marshal(o.Spec)
+			ol, _ := json.Marshal(o.Links)
 			var got bool
-			if err := q.db.QueryRow(`SELECT `+passes("j", "o")+` FROM (SELECT ? AS kind, ? AS spec, NULLIF(?, '') AS session) j, (SELECT ? AS kind, ? AS spec, NULLIF(?, '') AS session) o`,
-				j.Kind, string(js), j.Session, o.Kind, string(os), o.Session).Scan(&got); err != nil {
+			if err := st.QueryRow(j.Kind, string(js), j.Session, o.Kind, string(os), o.Session, string(ol)).Scan(&got); err != nil {
 				t.Fatal(err)
 			}
 			if want := Passes(j, o); got != want {
@@ -161,7 +172,8 @@ func TestATurnInAScratchWaitsForACommand(t *testing.T) {
 
 // A person's "!" line keeps its place in its own session, which runs one turn at
 // a time: the turn sent after it waits, queued or running, and one sent before
-// it goes first. Another session's turn on the same files passes it.
+// it goes first. Another session's turn on the same files waits for it too: the
+// line records the copy, as any turn does.
 func TestAPersonsLineKeepsItsPlaceInItsSession(t *testing.T) {
 	q, _ := open(t)
 	rn := setAtOnce(t, q, capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA}), 8)
@@ -180,5 +192,5 @@ func TestAPersonsLineKeepsItsPlaceInItsSession(t *testing.T) {
 		t.Fatalf("took %s, want the line", j.ID)
 	}
 	waitsBehind(t, q, "the turn after it, while it runs", after, bang.ID)
-	waitsBehind(t, q, "another session's turn", laneTurn(t, q, other, Links{}), after.ID)
+	waitsBehind(t, q, "another session's turn", laneTurn(t, q, other, Links{}), bang.ID, after.ID)
 }

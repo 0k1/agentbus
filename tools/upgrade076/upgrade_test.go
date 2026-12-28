@@ -23,6 +23,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/store"
 )
 
 // fixture names what the 0.7.5 folder holds (testdata/makefixture.go.txt).
@@ -460,6 +461,16 @@ func TestItRefuses(t *testing.T) {
 		change(t, home, `UPDATE jobs SET state = 'cancelled', ended = updated WHERE turn = ?`, fx.Waiting["shell"])
 		upgraded(t, home)
 	})
+	t.Run("a turn that waits in a workspace made for a command", func(t *testing.T) {
+		home, fx := folder075(t)
+		ws := one(t, home, `SELECT json_extract(spec, '$.workspace') FROM jobs WHERE turn = ?`, fx.Waiting["claude"])
+		frozen(t, home, ws)
+		refused(t, home, "work has not ended: turn "+fx.Waiting["claude"], " waits in workspace "+ws, "let it end or stop it")
+		change(t, home, `UPDATE jobs SET state = 'cancelled', ended = updated WHERE turn = ?`, fx.Waiting["claude"])
+		if said := upgraded(t, home); !strings.Contains(said, "never made a copy of their own: "+ws+".") {
+			t.Errorf("it says %q", said)
+		}
+	})
 	t.Run("agentbus runs", func(t *testing.T) {
 		home, _ := folder075(t)
 		lock, err := os.OpenFile(filepath.Join(home, "events.db.lock"), os.O_RDWR|os.O_CREATE, 0o600)
@@ -477,4 +488,53 @@ func TestItRefuses(t *testing.T) {
 			t.Errorf("an empty folder: %v", err)
 		}
 	})
+}
+
+// frozen makes workspace ws one 0.7.5 made from a copy as it was at a command's
+// call, whose own copy was never made.
+func frozen(t *testing.T, home, ws string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(home, "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE events SET data = json_set(data, '$.made_from', json('{"workspace":"ws_0123456789abcdef","checkpoint":"cp_0123456789abcdef"}'))
+		WHERE kind = 'workspace.created' AND json_extract(data, '$.workspace') = ?`, ws); err != nil {
+		t.Fatal(err)
+	}
+	change(t, home, `DELETE FROM copies WHERE id = ?`, ws)
+}
+
+// A workspace made for a command that never made its copy, with nothing waiting
+// in it, does not stop the upgrade: it is named. One that made its copy, and one
+// that is closed, are not.
+func TestWorkspacesMadeForCommands(t *testing.T) {
+	t.Parallel()
+	home, _ := folder075(t)
+	all := rows(t, home, `SELECT id FROM copies WHERE id NOT IN (SELECT COALESCE(json_extract(spec, '$.workspace'), '') FROM jobs WHERE ended IS NULL) ORDER BY id`)
+	if len(all) < 3 {
+		t.Fatalf("the fixture has %d workspaces with nothing waiting, want 3", len(all))
+	}
+	named, made, closed := all[0], all[1], all[2]
+	frozen(t, home, named)
+	frozen(t, home, closed)
+	st, err := store.Open(filepath.Join(home, "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.Append(event.Event{ID: "e_closed", Kind: event.WorkspaceClosed, Workspace: closed}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	said := upgraded(t, home)
+	if !strings.Contains(said, "never made a copy of their own: "+named+". Nothing waits in them.") || strings.Contains(said, made) || strings.Contains(said, closed) {
+		t.Errorf("it says %q, want %s named alone", said, named)
+	}
+	other, _ := folder075(t)
+	if said := upgraded(t, other); strings.Contains(said, "made for commands") {
+		t.Errorf("with none it says %q", said)
+	}
 }

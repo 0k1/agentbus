@@ -20,7 +20,9 @@ func TestOnlyATurnPassesACommandInItsCopy(t *testing.T) {
 	of := func(kind, harness, session string) queue.Job {
 		return queue.Job{ID: "job_" + session, Kind: kind, Session: session, Spec: queue.Spec{Workspace: "ws_1", Harness: harness}}
 	}
-	old, command := of(queue.KindExec, "claude", ""), of(queue.KindTurn, harness.Shell, "s_command")
+	old, line := of(queue.KindExec, "claude", ""), of(queue.KindTurn, harness.Shell, "s_command")
+	command := line
+	command.Links.Chain = &queue.Chain{Root: "t_1", By: "t_1", BySession: "s_1"}
 	scratched, inScratch := command, of(queue.KindTurn, "claude", "s_1")
 	scratched.Spec.Scratch, inScratch.Spec.Scratch = "s_1", "s_1"
 	for _, c := range []struct {
@@ -33,6 +35,7 @@ func TestOnlyATurnPassesACommandInItsCopy(t *testing.T) {
 		{"a turn of the command's own session", command, of(queue.KindTurn, "claude", "s_command"), false},
 		{"a turn in a scratch", scratched, inScratch, false},
 		{"a second command", command, of(queue.KindTurn, harness.Shell, "s_2"), false},
+		{"a turn, a person's line", line, of(queue.KindTurn, "claude", "s_1"), false},
 		{"a second command, an old one", old, of(queue.KindTurn, harness.Shell, "s_2"), false},
 		{"an old second command", command, old, false},
 		{"a discard", command, of(queue.KindDiscard, "", ""), false},

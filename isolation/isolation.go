@@ -103,7 +103,7 @@ type Backend interface {
 	RollbackUpdate(s *Space, name string) error
 	// UpdateFrom brings the person's folders as they are now (folders finds
 	// each by its reference) into the copy by a three-way merge: base is the checkpoint the folder last
-	// matched (the last applied one, or Base), the copy's head is "ours", and a
+	// matched (the last applied one, or Base), the copy as it stands, saved first, is "ours", and a
 	// fresh snapshot of the folder is "theirs". A clean merge records the folder
 	// state and the merge as two new checkpoints (UpdateResult.Theirs and
 	// .Merged) and leaves the copy holding the merge; a real conflict changes
@@ -185,8 +185,8 @@ type UpdateResult struct {
 	// fails (publishing the changesets, say) resets the copy to PriorHead to undo
 	// the merge, so the copy matches control's unchanged view.
 	PriorHead string
-	// Ours, on UpdateInTurn: the checkpoint of the copy as it stood before
-	// the merge, the merge's first parent.
+	// Ours is the checkpoint of the copy as it stood before the merge, the
+	// merge's first parent.
 	Ours string
 	// Left, on UpdateInTurn: the files changed after the copy was saved,
 	// which the write did not write over, sorted. They are in Unresolved too.

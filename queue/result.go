@@ -57,9 +57,6 @@ type Result struct {
 	// plane's store, of what the copy holds at the turn's end that differs
 	// from its base (workspace.Changeset). An apply reads it.
 	Changeset string `json:"changeset,omitempty"`
-	// CheckpointSeq, with Changeset: the place of the turn's end checkpoint in
-	// the copy's own order, from 1 (event.Event.CheckpointSeq).
-	CheckpointSeq int `json:"checkpoint_seq,omitempty"`
 	// DeliveredTo, for a turn job that ended with ReasonDelivered: the turn
 	// of its session that was given its message as a note (notes.go).
 	DeliveredTo string `json:"delivered_to,omitempty"`
@@ -213,13 +210,11 @@ type LeftFile = applied.LeftFile
 // the reset point of a discard after this merge was applied. Changesets name
 // content by blob; these name it by checkpoint, which the copy's git needs.
 type UpdateResult struct {
-	From             string `json:"from,omitempty"`
-	To               string `json:"to,omitempty"`
-	TheirsCheckpoint string `json:"theirs_checkpoint,omitempty"`
-	MergedCheckpoint string `json:"merged_checkpoint,omitempty"`
-	// CheckpointSeq, on a turn's update: MergedCheckpoint's place, as Result's.
-	CheckpointSeq int      `json:"checkpoint_seq,omitempty"`
-	Conflicts     []string `json:"conflicts,omitempty"`
+	From             string   `json:"from,omitempty"`
+	To               string   `json:"to,omitempty"`
+	TheirsCheckpoint string   `json:"theirs_checkpoint,omitempty"`
+	MergedCheckpoint string   `json:"merged_checkpoint,omitempty"`
+	Conflicts        []string `json:"conflicts,omitempty"`
 	// Unresolved, on a merge that met a conflict: the files left holding
 	// conflict markers for the agent to resolve. The merge is still recorded
 	// (From and To set), so Clean is true.

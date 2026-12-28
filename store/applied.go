@@ -13,20 +13,22 @@ import (
 // appliedSQL reads a workspace's events for Applied, oldest first: one read
 // per kind, each through its index. A turn.changed belongs to the workspace
 // its turn's turn.started names (resolvedWorkspace). Applied needs only that
-// a turn.started is there and whether it runs a command, that a command's run
-// ended, and a few short fields of a turn.changed, so each is reduced to those
-// fields in SQLite. A turn.changed carries the turn's whole file list with diffs (up
+// a turn.started is there and whether it is a command's a turn handed over, that
+// such a command ended, and a few short fields of a turn.changed, so each is
+// reduced to those fields in SQLite. A run.ended control wrote for a lost runner
+// (unsettled) is no end here: the command may still run. A turn.changed carries the turn's whole file list with diffs (up
 // to 830 KiB each, 2026-11-28), and decoding it for every workspace on every
 // list was most of GET /api/v0/workspaces.
 const appliedSQL = `SELECT kind, time, data FROM (
 	SELECT -1 AS seq, e.kind, e.time, e.data FROM events e
 		WHERE e.kind = 'workspace.created' AND json_extract(e.data, '$.workspace') = ?1
 	UNION ALL
-	SELECT e.seq, e.kind, e.time, json_object('turn', e.turn, 'continuity', json_extract(e.data, '$.continuity')) AS data FROM events e
+	SELECT e.seq, e.kind, e.time, json_object('turn', e.turn, 'continuity', json_extract(e.data, '$.continuity'),
+			'origin', json_object('kind', json_extract(e.data, '$.origin.kind'))) AS data FROM events e
 		WHERE e.kind = 'turn.started' AND COALESCE(NULLIF(json_extract(e.data, '$.workspace'), ''), e.session) = ?1
 	UNION ALL
 	SELECT c.seq, c.kind, c.time, json_object('turn', c.turn, 'changeset', json_extract(c.data, '$.changeset'),
-			'checkpoint', json_extract(c.data, '$.checkpoint'), 'checkpoint_seq', json_extract(c.data, '$.checkpoint_seq'), 'changes', json_object('to', json_extract(c.data, '$.changes.to'),
+			'checkpoint', json_extract(c.data, '$.checkpoint'), 'changes', json_object('to', json_extract(c.data, '$.changes.to'),
 				'count', json_extract(c.data, '$.changes.count'),
 				'truncated', json(CASE WHEN json_extract(c.data, '$.changes.truncated') THEN 'true' ELSE 'false' END),
 				'partial', json(CASE WHEN json_extract(c.data, '$.changes.partial') THEN 'true' ELSE 'false' END),
@@ -39,6 +41,7 @@ const appliedSQL = `SELECT kind, time, data FROM (
 		FROM (SELECT DISTINCT ts.session, ts.turn FROM events ts
 			WHERE ts.kind = 'turn.started' AND ` + resolvedWorkspace + ` = ?1 AND json_extract(ts.data, '$.continuity') = 'none') t
 		JOIN events r ON r.kind = 'run.ended' AND r.session = t.session AND r.turn = t.turn
+			AND COALESCE(json_extract(r.data, '$.unsettled'), 0) = 0
 	UNION ALL
 	SELECT e.seq, e.kind, e.time, e.data FROM events e WHERE json_extract(e.data, '$.workspace') = ?1
 		AND e.kind IN ('workspace.applied', 'workspace.discarded', 'workspace.updated', 'workspace.snapshot', 'workspace.closed')
@@ -79,6 +82,12 @@ func (s *Store) Applied(ws ids.WorkspaceID) (applied.State, error) {
 			copy = e.Sandbox != nil && *e.Sandbox &&
 				(e.Folder != "" || e.FolderRef != "" || len(e.Folders) > 0 || e.MadeFrom != nil)
 		case event.TurnStarted:
+			// A command a turn handed over (queue.HandedOver): run.ByNone, and
+			// asked for by a turn.
+			if copy && e.Continuity == "none" && e.Origin != nil && e.Origin.Kind == event.OriginAsked {
+				f.CommandStarted(e.Turn)
+				break
+			}
 			f.Started(e.Turn)
 			if copy {
 				// The runner records the start before launching the agent.
@@ -86,11 +95,8 @@ func (s *Store) Applied(ws ids.WorkspaceID) (applied.State, error) {
 				// in the copy. Runner loss closes the run, not this obligation.
 				f.NotKept(e.Turn)
 			}
-			if e.Continuity == "none" { // run.ByNone: a command
-				f.Command(e.Turn)
-			}
 		case event.RunEnded:
-			f.Ended(e.Turn)
+			f.CommandEnded(e.Turn)
 		case event.WorkspaceClosed:
 			f.Closed(time.Unix(0, when).UTC())
 		case event.TurnChanged:
@@ -98,7 +104,7 @@ func (s *Store) Applied(ws ids.WorkspaceID) (applied.State, error) {
 			if cp == "" && e.Changes != nil {
 				cp = e.Changes.To
 			}
-			f.Changed(e.Turn, e.Changeset, cp, e.CheckpointSeq)
+			f.Changed(e.Turn, e.Changeset, cp)
 			c := e.Changes
 			if c == nil {
 				break
@@ -135,7 +141,7 @@ func (s *Store) Applied(ws ids.WorkspaceID) (applied.State, error) {
 		case event.WorkspaceUpdated:
 			if u := e.Updated; u != nil && u.To != "" { // a conflict changed nothing
 				f.Updated(applied.UpdateInForce{From: u.From, To: u.To, HeadTurn: u.HeadTurn,
-					TheirsCheckpoint: u.TheirsCheckpoint, MergedCheckpoint: u.MergedCheckpoint}, e.CheckpointSeq,
+					TheirsCheckpoint: u.TheirsCheckpoint, MergedCheckpoint: u.MergedCheckpoint},
 					u.FoldedTurns, len(u.Unresolved) > 0, u.Left)
 			}
 		}

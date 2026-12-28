@@ -56,7 +56,6 @@ var clockAllowed = map[string]int{
 	"jobs/parts.go":              1, // a part's age, PartsMaxAge (real)
 	"isolation/checkpoints.go":   2, // a checkpoint's time; a temp file's name
 	"isolation/copy.go":          3, // when a copy began, against files' change times
-	"isolation/gitupdate.go":     1, // a temp name
 	"isolation/isolation.go":     1, // the copy's time
 	"isolation/nested.go":        1, // when a snapshot was taken, against change times
 	"isolation/overlay_linux.go": 1, // when a snapshot was taken, against change times

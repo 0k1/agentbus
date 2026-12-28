@@ -11,7 +11,7 @@ import (
 // that exists only in the copy, and Discard must reset that work.
 func TestUnrecordedWorkNeedsTheCopy(t *testing.T) {
 	var f Fold
-	f.Changed("t1", "cs1", "cp1", 0)
+	f.Changed("t1", "cs1", "cp1")
 	f.NotKept("t2")
 	f.NotKept("t2")
 	f.Applied("t1", "cs1", true, nil)
@@ -38,12 +38,12 @@ func TestUnrecordedWorkNeedsTheCopy(t *testing.T) {
 	check(&restored)
 	// Re-reading an earlier successful outcome, or a failed apply, cannot
 	// erase a newer unrecorded result.
-	restored.Changed("t1", "cs1", "cp1", 0)
+	restored.Changed("t1", "cs1", "cp1")
 	restored.Applied("t1", "cs1", false, nil)
 	check(&restored)
 
 	// A new complete changeset includes t2's work, but now t3 must be applied.
-	restored.Changed("t3", "cs3", "cp3", 0)
+	restored.Changed("t3", "cs3", "cp3")
 	if s := restored.State(); len(s.Unrecorded) != 0 || s.Settled() || s.Head() != "t3" {
 		t.Fatalf("later recorded work: %+v", s)
 	}

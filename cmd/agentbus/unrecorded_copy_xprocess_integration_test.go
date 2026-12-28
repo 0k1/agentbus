@@ -442,7 +442,7 @@ func TestUnrecordedCopySurvivesPutAwayAndRestart(t *testing.T) {
 	}
 	s.restart(120000) // queue clock, not a wall-clock sleep
 	e := s.putAway(applied)
-	if e.Kind != event.WorkspaceKept || e.PutAway.Kept != queue.KeptUnapplied || s.closed() {
+	if e.Kind != event.WorkspaceKept || e.PutAway.Kept != queue.KeptUnrecorded || s.closed() {
 		t.Errorf("UNRECORDED_PUT_AWAY_LOSS: automatic cleanup did not keep unrecorded work: %+v", e)
 	}
 	s.evidence("copy_after_put_away", map[string]string{"b.txt": s.file(s.copyDir(), "b.txt")})
@@ -490,7 +490,7 @@ func TestUnrecordedCopySurvivesLegacySnapshot(t *testing.T) {
 	s.startServer(120000)
 	s.startRunner()
 	decision := s.putAway(applied)
-	if decision.Kind != event.WorkspaceKept || decision.PutAway.Kept != queue.KeptUnapplied ||
+	if decision.Kind != event.WorkspaceKept || decision.PutAway.Kept != queue.KeptUnrecorded ||
 		s.closed() || s.file(s.copyDir(), "b.txt") != "t2 work\n" {
 		t.Errorf("legacy snapshot lost the only copy of the failed turn: %+v", decision)
 	}
@@ -643,7 +643,7 @@ func TestInterruptedCopyKeepsWorkUntilDiscard(t *testing.T) {
 			if cleanup {
 				s.restart(240000)
 				decision := s.putAway(applied)
-				if decision.Kind != event.WorkspaceKept || decision.PutAway.Kept != queue.KeptUnapplied ||
+				if decision.Kind != event.WorkspaceKept || decision.PutAway.Kept != queue.KeptUnrecorded ||
 					s.closed() || s.file(s.copyDir(), "b.txt") != "interrupted work\n" {
 					t.Fatalf("INTERRUPTED_COPY_LOSS: cleanup lost b.txt: %+v, bytes %q", decision, s.file(s.copyDir(), "b.txt"))
 				}

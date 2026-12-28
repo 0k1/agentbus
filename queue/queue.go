@@ -2638,29 +2638,23 @@ func (w *Workspace) setWhere(v string) {
 // whether its copy was closed since (see workspaceOf), from its jobs: each
 // part one read of jobs_workspace. Its arguments are the team and the
 // workspace, four times.
-//
-// A command runs beside turns, so of the turns since the last job that
-// changed the copy alone (era) the newest is the one whose checkpoint is last in
-// the copy's own order (place), not the one that ended last. Turns with no place,
-// from before 0.7.6, go by when they ended.
-var workspaceHeadSQL = `SELECT checkpoint, closed FROM (SELECT *, SUM(alone) OVER (ORDER BY ended, rowid) AS era FROM (
-		SELECT ended, rowid, COALESCE(json_extract(result, '$.checkpoint'), json_extract(result, '$.changes.to'), '') AS checkpoint, 0 AS closed,
-				0 AS alone, COALESCE(json_extract(result, '$.checkpoint_seq'), 0) AS place
+var workspaceHeadSQL = `SELECT checkpoint, closed FROM (
+		SELECT ended, rowid, COALESCE(json_extract(result, '$.checkpoint'), json_extract(result, '$.changes.to'), '') AS checkpoint, 0 AS closed
 			FROM jobs WHERE team = ? AND kind = 'turn' AND ` + jobWorkspace + ` = ?
 			AND ended IS NOT NULL AND attempt IS NOT NULL AND COALESCE(json_extract(result, '$.changeset'), '') != ''
 		UNION ALL
-		SELECT ended, rowid, COALESCE(json_extract(spec, '$.restore'), '') AS checkpoint, 0 AS closed, 1 AS alone, 0 AS place
+		SELECT ended, rowid, COALESCE(json_extract(spec, '$.restore'), '') AS checkpoint, 0 AS closed
 			FROM jobs WHERE team = ? AND kind = 'discard' AND ` + jobWorkspace + ` = ?
 			AND ended IS NOT NULL AND state = 'finished'
 		UNION ALL
-		SELECT ended, rowid, json_extract(result, '$.update.merged_checkpoint') AS checkpoint, 0 AS closed, 1 AS alone, 0 AS place
+		SELECT ended, rowid, json_extract(result, '$.update.merged_checkpoint') AS checkpoint, 0 AS closed
 			FROM jobs WHERE team = ? AND kind = 'update' AND ` + jobWorkspace + ` = ?
 			AND ended IS NOT NULL AND state = 'finished' AND COALESCE(json_extract(result, '$.update.merged_checkpoint'), '') != ''
 		UNION ALL
-		SELECT ended, rowid, '' AS checkpoint, 1 AS closed, 1 AS alone, 0 AS place
+		SELECT ended, rowid, '' AS checkpoint, 1 AS closed
 			FROM jobs WHERE team = ? AND kind IN ('close', 'put_away', 'remove') AND ` + jobWorkspace + ` = ?
-			AND ended IS NOT NULL AND ` + copyGone("jobs") + `))
-		ORDER BY era DESC, place DESC, ended DESC, rowid DESC LIMIT 1`
+			AND ended IS NOT NULL AND ` + copyGone("jobs") + `)
+		ORDER BY ended DESC, rowid DESC LIMIT 1`
 
 // workspaceOf is the workspace of the job's session: the one it continues,
 // the one its finish recorded, or for a review the reviewed job's. Nil when

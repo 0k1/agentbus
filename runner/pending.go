@@ -35,7 +35,6 @@ type kept struct {
 	Space     string             `json:"space,omitempty"`
 	Changes   *workspace.Changes `json:"changes,omitempty"`
 	ChangesOK bool               `json:"changes_ok,omitempty"`
-	EndSeq    int                `json:"end_seq,omitempty"`
 	Workspace *queue.Workspace   `json:"workspace,omitempty"`
 	Session   string             `json:"session,omitempty"`
 }
@@ -51,7 +50,7 @@ func (r *Runner) keep(at *attempt, f queue.Finish) {
 	}
 	at.mu.Lock()
 	k := kept{Job: at.job, Attempt: at.a, Finish: f, Events: append([]queue.AttemptEvent(nil), at.pending...), Next: at.next,
-		Changes: at.endChanges, ChangesOK: at.endOK, EndSeq: at.endSeq, Workspace: at.ws, Session: at.session}
+		Changes: at.endChanges, ChangesOK: at.endOK, Workspace: at.ws, Session: at.session}
 	at.mu.Unlock()
 	if at.space != nil {
 		k.Space = at.space.ID
@@ -115,7 +114,7 @@ func (r *Runner) sendKept(ctx context.Context, wg *sync.WaitGroup) {
 // sendOne sends one kept end, as the runner that kept it would have.
 func (r *Runner) sendOne(ctx context.Context, k kept) {
 	at := &attempt{r: r, job: k.Job, a: k.Attempt, next: k.Next, pending: k.Events, ws: k.Workspace, session: k.Session,
-		endChanges: k.Changes, endOK: k.ChangesOK, endSeq: k.EndSeq,
+		endChanges: k.Changes, endOK: k.ChangesOK,
 		cancel: make(chan struct{}), stale: make(chan struct{})}
 	if k.Space != "" {
 		s, err := r.loadSpace(queue.Workspace{Space: k.Space})

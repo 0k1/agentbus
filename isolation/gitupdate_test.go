@@ -1,6 +1,7 @@
 package isolation
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -411,4 +412,92 @@ func TestRegularMode(t *testing.T) {
 // at finds every folder reference at path: a copy of one folder.
 func at(path string) FolderPaths {
 	return func(string) (string, bool) { return path, true }
+}
+
+// An update writes over the copy's files, so it saves the copy as it stands
+// first: work no checkpoint holds stays, a command's after a turn and a lost
+// turn's before any, and it is in what the next turn's end tells. The undo of an
+// update keeps it too. An update of a running turn is the same (inturn_test.go).
+func TestUpdateKeepsWorkNoTurnRecorded(t *testing.T) {
+	for name, turn := range map[string]bool{"a command's": true, "a lost first turn's": false} {
+		for _, undo := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, undone %v", name, undo), func(t *testing.T) {
+				src := t.TempDir()
+				fixture(t, src, map[string]string{"person.txt": "p0\n", "a.txt": "a\n"})
+				b, s := open(t, Copy, src)
+				if !s.hasShadow() {
+					t.Skip("the copy made no shadow repo on this disk")
+				}
+				from := Base
+				if turn {
+					fixture(t, s.Dir, map[string]string{"a.txt": "turn\n"})
+					c, err := b.Checkpoint(s, "t1")
+					if err != nil {
+						t.Fatal(err)
+					}
+					from = c.Name
+				}
+				work := map[string]string{"a.txt": "since\n", "new.txt": "new\n"}
+				fixture(t, s.Dir, work)
+				fixture(t, src, map[string]string{"person.txt": "p1\n"})
+				res, err := b.UpdateFrom(s, "", at(src), false)
+				if err != nil || !res.Clean {
+					t.Fatalf("update: %+v %v", res, err)
+				}
+				wantFiles(t, s.Dir, map[string]string{"person.txt": "p1\n"})
+				if undo {
+					if err := b.RollbackUpdate(s, res.PriorHead); err != nil {
+						t.Fatal(err)
+					}
+					wantFiles(t, s.Dir, map[string]string{"person.txt": "p0\n"})
+				}
+				wantFiles(t, s.Dir, work)
+				end, err := b.Checkpoint(s, "t2")
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := []string{"a.txt", "new.txt", "person.txt"}
+				if undo {
+					want = want[:2]
+				}
+				if got := diffNames(t, b, s, from, end.Name); !reflect.DeepEqual(got, want) {
+					t.Errorf("the next turn's end tells of %v, want %v", got, want)
+				}
+			})
+		}
+	}
+}
+
+// A copy that cannot be saved is not updated, and nothing in it changes.
+func TestUpdateThatCannotSaveChangesNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	src := t.TempDir()
+	fixture(t, src, map[string]string{"person.txt": "p0\n"})
+	b, s := open(t, Copy, src)
+	if !s.hasShadow() {
+		t.Skip("the copy made no shadow repo on this disk")
+	}
+	fixture(t, s.Dir, map[string]string{"new.txt": "new\n", "locked/f.txt": "f\n"})
+	locked := filepath.Join(s.Dir, "locked")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+	before, err := b.Checkpoints(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture(t, src, map[string]string{"person.txt": "p1\n"})
+	if res, err := b.UpdateFrom(s, "", at(src), false); err == nil {
+		t.Fatalf("it updated a copy it could not save: %+v", res)
+	}
+	if err := os.Chmod(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wantFiles(t, s.Dir, map[string]string{"person.txt": "p0\n", "new.txt": "new\n", "locked/f.txt": "f\n"})
+	if after, err := b.Checkpoints(s); err != nil || !reflect.DeepEqual(after, before) {
+		t.Errorf("checkpoints %v, want %v (%v)", after, before, err)
+	}
 }

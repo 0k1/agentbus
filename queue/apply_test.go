@@ -936,7 +936,7 @@ func TestAppliedStateIsTheRecords(t *testing.T) {
 	}
 
 	var f applied.Fold
-	f.Changed(t1.Turn, hexOf('9'), "cp9", 0)
+	f.Changed(t1.Turn, hexOf('9'), "cp9")
 	rec = f.State()
 	if turn, _, ok, err := q.AppliableCursor(DefaultTeam, ws); err != nil || !ok || turn != t1.Turn {
 		t.Fatalf("cursor: %q %v %v", turn, ok, err)

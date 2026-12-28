@@ -41,7 +41,11 @@ type upgrade struct {
 	owner ids.OwnerID
 	// sessions are the ids sessions name as their agent.
 	sessions map[string]bool
-	rows     []row
+	// frozen are the workspaces made from a copy as it was at a command's call
+	// (frozenMark), still open, that never made a copy of their own. 0.7.6 does
+	// not read what 0.7.5 kept of that moment.
+	frozen []string
+	rows   []row
 	// names are the names saved agents hold, in lower case.
 	names map[string]bool
 	keys  []key
@@ -60,6 +64,9 @@ type key struct {
 	ended       bool
 	spec        *policy.Spec // nil when its lines cannot be read
 }
+
+// frozenMark starts the checkpoint 0.7.5 took of a copy for a command's.
+const frozenMark = "cp_"
 
 var errStopped = errors.New("stopped by a test")
 
@@ -99,7 +106,10 @@ func (u *upgrade) run() error {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	if err := noneRuns(db); err != nil {
+	if err := u.neverOpened(db); err != nil {
+		return err
+	}
+	if err := u.noneRuns(db); err != nil {
 		return err
 	}
 	if err := u.plan(db); err != nil {
@@ -144,6 +154,16 @@ func (u *upgrade) readRecord(path string) error {
 	if err := db.QueryRow(`SELECT id FROM owner`).Scan(&u.owner); err != nil {
 		return err
 	}
+	if err := each(db, func(scan func(...any) error) error {
+		var id string
+		err := scan(&id)
+		u.frozen = append(u.frozen, id)
+		return err
+	}, `SELECT json_extract(c.data, '$.workspace') FROM events c WHERE c.kind = ? AND substr(json_extract(c.data, '$.made_from.checkpoint'), 1, ?) = ?
+		AND NOT EXISTS (SELECT 1 FROM events x WHERE x.kind = ? AND json_extract(x.data, '$.workspace') = json_extract(c.data, '$.workspace')) ORDER BY c.seq`,
+		string(event.WorkspaceCreated), len(frozenMark), frozenMark, string(event.WorkspaceClosed)); err != nil {
+		return err
+	}
 	u.sessions = map[string]bool{}
 	return each(db, func(scan func(...any) error) error {
 		var id string
@@ -170,15 +190,26 @@ func each(db interface {
 	return rows.Err()
 }
 
+// neverOpened keeps, of u.frozen, the workspaces with no copy of their own.
+func (u *upgrade) neverOpened(db *sql.DB) error {
+	return each(db, func(scan func(...any) error) error {
+		var id string
+		err := scan(&id)
+		u.frozen = slices.DeleteFunc(u.frozen, func(w string) bool { return w == id })
+		return err
+	}, `SELECT id FROM copies`)
+}
+
 // noneRuns refuses while a turn has been taken by a runner and has not ended:
 // the older release started it, and it would end under other rules. A command
-// may not wait either: it was asked for under the key and on the files the older
-// release gave it. Any other turn that waits runs after the upgrade.
-func noneRuns(db *sql.DB) error {
+// may not wait either, nor a turn in one of u.frozen: it was asked for on the
+// files the older release kept for it. Any other turn that waits runs after the
+// upgrade.
+func (u *upgrade) noneRuns(db *sql.DB) error {
 	var which []string
 	err := each(db, func(scan func(...any) error) error {
-		var id, kind, state, session, harness string
-		if err := scan(&id, &kind, &state, &session, &harness); err != nil {
+		var id, kind, state, session, harness, workspace string
+		if err := scan(&id, &kind, &state, &session, &harness, &workspace); err != nil {
 			return err
 		}
 		what := "turn " + id
@@ -195,14 +226,19 @@ func noneRuns(db *sql.DB) error {
 		case queue.Running:
 			what += " runs"
 		default:
-			if !command {
+			frozen := slices.Contains(u.frozen, workspace)
+			if !command && !frozen {
 				return nil
 			}
 			what += " waits"
+			if frozen {
+				what += " in workspace " + workspace + ", which was made for a command and has no copy yet"
+			}
 		}
 		which = append(which, what)
 		return nil
-	}, `SELECT COALESCE(turn, id), kind, state, COALESCE(session, ''), COALESCE(json_extract(spec, '$.agent'), '') FROM jobs
+	}, `SELECT COALESCE(turn, id), kind, state, COALESCE(session, ''), COALESCE(json_extract(spec, '$.agent'), ''),
+		COALESCE(json_extract(spec, '$.workspace'), '') FROM jobs
 		WHERE kind IN (?, ?) AND ended IS NULL ORDER BY created, id`, queue.KindTurn, queue.KindExec)
 	if err != nil || len(which) == 0 {
 		return err
@@ -241,6 +277,9 @@ func (u *upgrade) write(tx *sql.Tx) (string, error) {
 		if err != nil {
 			return "", err
 		}
+	}
+	if len(u.frozen) > 0 {
+		fmt.Fprintf(&said, "These workspaces were made for commands and never made a copy of their own: %s. Nothing waits in them. A first turn there may take the source's files as they are then, not as they were at the call: it does when the source's copy keeps no history. Close them if you do not need them.\n", strings.Join(u.frozen, ", "))
 	}
 	// The last write: the folder has the new shape.
 	return said.String(), u.exec(tx, `UPDATE meta SET value = ? WHERE key = ?`, queue.Shape, queue.ShapeKey)

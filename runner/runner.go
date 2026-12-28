@@ -987,7 +987,6 @@ type attempt struct {
 	// end (localChanges); endOK says the copy could be read.
 	endChanges *workspace.Changes
 	endOK      bool
-	endSeq     int // the end checkpoint's place in the copy's order, from 1
 
 	agentOn bool // counted in Agents (agentStarted), under mu
 
@@ -1556,9 +1555,14 @@ func (r *Runner) shrinkBatch(size int) {
 // addChanges puts what the job changed in its copy into f's result, and for
 // a session's first job the session and its workspace, so the session's
 // later jobs come to this runner. A turn in a folder used as it is (Direct)
-// records no changes: they went straight into the folder.
+// records no changes: they went straight into the folder. Nor does a command a
+// turn handed over (queue.HandedOver): turns run beside it, and only they write
+// down the copy.
 func (at *attempt) addChanges(ctx context.Context, f *queue.Finish) (answered bool) {
 	defer at.claim(f)
+	if queue.HandedOver(at.job) {
+		return true
+	}
 	if at.space == nil {
 		if at.spaceLost {
 			notKept(f, "its copy is gone")
@@ -1596,7 +1600,7 @@ func (at *attempt) addChanges(ctx context.Context, f *queue.Finish) (answered bo
 		case !ok:
 			// Not read at the end: failed above, with its own reason.
 		case err == nil:
-			res.Changeset, res.CheckpointSeq, res.Updates = h, at.endSeq, ups
+			res.Changeset, res.Updates = h, ups
 		case at.changesUnsent:
 			// Control answers this runner, and its store does not take them
 			// (deliver): the end goes with them not kept.
@@ -1632,7 +1636,7 @@ func (at *attempt) addChanges(ctx context.Context, f *queue.Finish) (answered bo
 // localChanges works out, once, what the job changed in its copy: on this
 // machine only, so before anything waits for control.
 func (at *attempt) localChanges() {
-	if at.space == nil || at.endChanges != nil {
+	if at.space == nil || at.endChanges != nil || queue.HandedOver(at.job) {
 		return
 	}
 	c, ok := at.changes()
@@ -1672,7 +1676,6 @@ func (at *attempt) changes() (workspace.Changes, bool) {
 		at.r.cfg.Logf("job %s: the end checkpoint failed: %s", at.job.ID, err)
 		return workspace.Changes{}, false
 	}
-	at.endSeq = end.Seq + 1
 	// Without the merges its agent asked for (turnupdate.go).
 	c, err := at.ownChanges(b, end.Name)
 	return c, err == nil

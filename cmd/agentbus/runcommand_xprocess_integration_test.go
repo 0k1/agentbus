@@ -115,7 +115,7 @@ func TestXProcRunCommandRunsInItsCallersCopy(t *testing.T) {
 		t.Fatalf("the command's turn: %+v", v)
 	}
 	// Its result comes to the asking session as a new turn.
-	var prompt string
+	var prompt, told string
 	waitFor(t, "the command's result in the asking session", func() bool {
 		code, raw := x.get("/api/v0/turns?session=" + sess.Session)
 		var list struct {
@@ -128,7 +128,7 @@ func TestXProcRunCommandRunsInItsCallersCopy(t *testing.T) {
 		}
 		for _, tn := range list.Turns {
 			if p := turnOf(tn.ID).Turn.Prompt; strings.HasPrefix(p, "[AgentBus notice: command result, from AgentBus]\n\n") {
-				prompt = p
+				prompt, told = p, tn.ID
 				return true
 			}
 		}
@@ -140,7 +140,16 @@ func TestXProcRunCommandRunsInItsCallersCopy(t *testing.T) {
 			t.Errorf("the delivered prompt lacks %q:\n%s", want, prompt)
 		}
 	}
-	// What it wrote is in the asker's copy, beside the asker's own changes.
+	// What it wrote is in the asker's copy, beside the asker's own changes: the
+	// turn that brings its result recorded it, and the command itself nothing.
+	ended(told)
+	code, raw = x.get("/api/v0/turns/" + res.Turn + "/diff")
+	var own struct {
+		Files json.RawMessage `json:"files"`
+	}
+	if code != 200 || json.Unmarshal(raw, &own) != nil || string(own.Files) != "null" {
+		t.Errorf("the command's own changes: %d %s, want none", code, raw)
+	}
 	code, raw = x.get("/api/v0/workspaces/" + ws.Workspace + "/changes?fresh=true")
 	if code != 200 || !strings.Contains(string(raw), "made-by-command.txt") || !strings.Contains(string(raw), "a.txt") {
 		t.Fatalf("the asker's changes: %d %s", code, raw)
@@ -300,6 +309,100 @@ func TestXProcTurnsRunBesideACommand(t *testing.T) {
 			}
 			if e := awaitAction(t, x.get, ws, http.StatusAccepted, closing); e.Kind != event.WorkspaceClosed {
 				t.Errorf("the close: %+v", e)
+			}
+		})
+	}
+}
+
+// A command that ends before a turn beside it starts, while that turn runs, and
+// after it ended, with control and its runner each a process of its own. The turn
+// that brings its result, or one after it, has recorded what it wrote: then the
+// turn's work and the command's are both in the folder, and no turn is applied
+// twice. An apply before that takes the turn's work alone.
+func TestXProcACommandsWorkIsAppliedOnce(t *testing.T) {
+	t.Parallel()
+	for _, ends := range []string{"before", "during", "after"} {
+		t.Run(ends, func(t *testing.T) {
+			t.Parallel()
+			folder, gates := realTemp(t), realTemp(t)
+			out, gate, hold := filepath.Join(t.TempDir(), "mcp-out"), filepath.Join(gates, "gate"), filepath.Join(gates, "hold")
+			args, _ := json.Marshal(map[string]any{"name": "run_command", "arguments": map[string]any{
+				"command": "until [ -e " + gate + " ]; do sleep 0.05; done; echo command > by-command.txt"}})
+			x := startServerEnv(t, nil, "claude")
+			x.setAgentEnv("ABTEST_FAKE_MCP_PROMPT=run it", "ABTEST_FAKE_MCP="+string(args), "ABTEST_FAKE_MCP_OUT="+out,
+				"ABTEST_FAKE_WRITE_PROMPT=talk", "ABTEST_FAKE_WRITE=by-turn.txt=turn", "ABTEST_FAKE_WAIT_PROMPT=talk", "ABTEST_FAKE_WAIT="+hold,
+				`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`)
+			x.addRunner("far", folder)
+			session, ws := sessionIn(t, x, x.folders()[0], "copy")
+			lead := saveAgentOf(t, x, "Lead", "copy")
+			open := func(path string) {
+				t.Helper()
+				if err := os.WriteFile(path, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			done := func(turn string) {
+				t.Helper()
+				if state, why := waitEndedState(t, x, turn); state != queue.TurnCompleted {
+					t.Fatalf("turn %s: %s %q", turn, state, why)
+				}
+			}
+			applied := map[string]int{}
+			apply := func() {
+				t.Helper()
+				e := x.act(ws, "apply", nil)
+				if e.Applied == nil || e.Applied.Result != "applied" {
+					t.Fatalf("apply: %+v", e.Applied)
+				}
+				for _, turn := range e.Applied.Turns {
+					applied[turn]++
+				}
+			}
+			holds := func(name, want string) {
+				t.Helper()
+				if b, _ := os.ReadFile(filepath.Join(folder, name)); string(b) != want {
+					t.Errorf("the folder's %s holds %q, want %q", name, b, want)
+				}
+			}
+			result := func(command string) {
+				t.Helper()
+				var heard []hearTurn
+				waitFor(t, "the command's result", func() bool { heard = x.heard(session, command); return len(heard) > 0 })
+				done(heard[0].ID)
+			}
+			done(startAs(t, x, x.tok, session, lead, "run it").Turn)
+			command := commandOf(t, out)
+			waitFor(t, "the command to run", func() bool { return x.turnState(command) == "working" })
+			if ends == "before" {
+				open(gate)
+				done(command)
+				result(command)
+			}
+			talk := startAs(t, x, x.tok, session, lead, "talk").Turn
+			waitFor(t, "the turn to run", func() bool { return x.turnState(talk) == "working" })
+			if ends == "during" {
+				open(gate)
+				done(command)
+			}
+			open(hold)
+			done(talk)
+			if ends == "after" {
+				apply()
+				holds("by-turn.txt", "turn")
+				holds("by-command.txt", "")
+				open(gate)
+				done(command)
+			}
+			if ends != "before" {
+				result(command)
+			}
+			apply()
+			holds("by-turn.txt", "turn")
+			holds("by-command.txt", "command\n")
+			for turn, n := range applied {
+				if n != 1 || turn == command {
+					t.Errorf("turn %s was applied %d times (the command is %s)", turn, n, command)
+				}
 			}
 		})
 	}

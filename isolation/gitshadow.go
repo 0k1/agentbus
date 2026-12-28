@@ -421,6 +421,11 @@ func (s *Space) gitCheckpoint(ctx context.Context, name string) (Checkpoint, err
 	// two concurrent checkpoints cannot both find a name absent and race.
 	unlock := lock(s)
 	defer unlock()
+	return s.gitCheckpointLocked(ctx, name)
+}
+
+// gitCheckpointLocked is gitCheckpoint with lock(s) held and a name git takes.
+func (s *Space) gitCheckpointLocked(ctx context.Context, name string) (Checkpoint, error) {
 	list, err := s.shadowCheckpoints(ctx)
 	if err != nil {
 		return Checkpoint{}, err

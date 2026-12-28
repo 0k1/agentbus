@@ -12,7 +12,7 @@ func TestSettled(t *testing.T) {
 	if !f.State().Settled() {
 		t.Fatal("a workspace with no changes is settled")
 	}
-	f.Changed("t1", "cs1", "cp1", 0)
+	f.Changed("t1", "cs1", "cp1")
 	if f.State().Settled() {
 		t.Fatal("an unapplied turn is not settled")
 	}
@@ -24,8 +24,8 @@ func TestSettled(t *testing.T) {
 	if !f.State().Settled() {
 		t.Fatal("every turn applied is settled")
 	}
-	f.Changed("t2", "cs2", "cp2", 0)
-	f.Updated(UpdateInForce{From: "theirs", To: "merged", HeadTurn: "t2"}, 0, []string{"t2"}, false, nil)
+	f.Changed("t2", "cs2", "cp2")
+	f.Updated(UpdateInForce{From: "theirs", To: "merged", HeadTurn: "t2"}, []string{"t2"}, false, nil)
 	if f.State().Settled() {
 		t.Fatal("an update in force waits on the next apply")
 	}
@@ -46,17 +46,17 @@ func TestNothingToApplyNeedsACountForEveryStartedTurn(t *testing.T) {
 	if s := f.State(); !s.Settled() || s.NothingToApply() {
 		t.Fatalf("a started turn with no turn.changed: settled %v, nothing %v, want settled and not nothing", s.Settled(), s.NothingToApply())
 	}
-	f.Changed("t1", "", "c1", 0)
+	f.Changed("t1", "", "c1")
 	f.Files("t1", 3)
 	if f.State().NothingToApply() {
 		t.Fatal("a turn with three files and no changeset reads as nothing to apply")
 	}
 	var g Fold
 	g.Started("t1")
-	g.Changed("t1", "cs1", "c1", 0)
+	g.Changed("t1", "cs1", "c1")
 	g.Files("t1", 0)
 	g.Started("t2")
-	g.Changed("t2", "cs2", "c2", 0)
+	g.Changed("t2", "cs2", "c2")
 	g.Files("t2", 0)
 	if !g.State().NothingToApply() {
 		t.Fatal("two turns of zero files read as something to apply")

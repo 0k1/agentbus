@@ -141,8 +141,6 @@ type Update struct {
 	Kept []Kept `json:"kept,omitempty"`
 	// Written: the copy holds the merge, but for Left.
 	Written bool `json:"written,omitempty"`
-	// Seq is Merged's Checkpoint.Seq, read with the record and never kept in it.
-	Seq int `json:"-"`
 }
 
 // newUpdateID is a fresh id for one attempt at an update.
@@ -155,8 +153,7 @@ func newUpdateID() (string, error) {
 }
 
 // updateInTurn is UpdateInTurn for a copy with a private git. base is the
-// checkpoint the folder last matched ("" for Base). An update left part way
-// is finished first.
+// checkpoint the folder last matched ("" for Base).
 func (s *Space) updateInTurn(ctx context.Context, base string, folders FolderPaths) (UpdateResult, error) {
 	id, err := newUpdateID()
 	if err != nil {
@@ -167,28 +164,7 @@ func (s *Space) updateInTurn(ctx context.Context, base string, folders FolderPat
 	if err := canSwap(s, id); err != nil {
 		return UpdateResult{}, err
 	}
-	// An earlier update left part way is finished first. Its record goes
-	// with whatever this call answers, an error too, so the agent is told
-	// what that merge did by the call that finished it.
-	fin, err := s.finishUpdates(ctx)
-	if err != nil {
-		return UpdateResult{Finished: fin}, err
-	}
-	// The copy as it stands, under this attempt's own name: an earlier
-	// attempt's save is never taken for it.
-	ours, err := s.gitCheckpoint(ctx, "update."+id+".ours")
-	if err != nil {
-		return UpdateResult{Finished: fin}, err
-	}
-	unlock := lock(s)
-	defer unlock()
-	res, err := s.mergeFolder(ctx, base, folders, true, id)
-	res.Finished = fin
-	if err != nil {
-		return UpdateResult{Finished: fin}, err
-	}
-	res.Ours = ours.Name
-	return res, nil
+	return s.mergeFolder(ctx, base, folders, true, id, true)
 }
 
 // pruneUpdates removes the record of every update whose checkpoints a
@@ -321,11 +297,10 @@ func (s *Space) updatesExcept(ctx context.Context, gone map[string]bool) ([]Upda
 		// A merge's commit is its own (its message names it), so the list
 		// holds it under its name.
 		if _, m := seq[u.Merged]; m && !gone[u.Merged] && active[u.Ours] && active[u.Theirs] {
-			u.Seq = seq[u.Merged]
 			us = append(us, u)
 		}
 	}
-	sort.Slice(us, func(i, j int) bool { return us[i].Seq < us[j].Seq })
+	sort.Slice(us, func(i, j int) bool { return seq[us[i].Merged] < seq[us[j].Merged] })
 	return us, nil
 }
 
@@ -380,13 +355,9 @@ func FinishUpdates(s *Space) ([]Update, error) {
 	if !s.hasShadow() {
 		return nil, nil
 	}
-	return s.finishUpdates(context.Background())
-}
-
-func (s *Space) finishUpdates(ctx context.Context) ([]Update, error) {
 	unlock := lock(s)
 	defer unlock()
-	return s.finishUpdatesLocked(ctx)
+	return s.finishUpdatesLocked(context.Background())
 }
 
 func (s *Space) finishUpdatesLocked(ctx context.Context) ([]Update, error) {

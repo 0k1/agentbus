@@ -4,5 +4,10 @@
   under it: run a gate in a copy of them, or leave them alone until it ends. A
   second command on the same files waits for the first. Its answer names the
   turn in `turn`; `command` is gone.
+- **A command keeps no list of changed files of its own.** What it wrote in a copy
+  is in the changes of the next turn, and an apply takes it from then on. Until
+  then the copy is not put away. A person's `!` line lists its changes as before.
+- **An update never drops work no turn recorded**, such as a command's or that of a
+  turn whose runner was lost: it saves the copy as it stands first.
 - **One call runs a command:** `POST /api/v0/turns` with `command` in place of
   `agent` and `prompt`. `run_command` is a tool package over that call.

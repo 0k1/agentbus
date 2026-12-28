@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/staysup/agentbus/workspace"
 )
@@ -50,14 +49,11 @@ func (s *Space) updateTmpDir() string { return filepath.Join(s.state(), "update-
 // folder references to the person's folders on this machine (the runner does,
 // never this package). base is the merge-base checkpoint ("" means Base).
 func (s *Space) updateFromFolder(ctx context.Context, base string, folders FolderPaths, merge bool) (UpdateResult, error) {
-	unlock := lock(s)
-	defer unlock()
-	// A running turn's update left part way is finished first: no turn runs
-	// now, and this merge starts from the copy holding that one whole.
-	if _, err := s.finishUpdatesLocked(ctx); err != nil {
+	id, err := newUpdateID()
+	if err != nil {
 		return UpdateResult{}, err
 	}
-	return s.mergeFolder(ctx, base, folders, merge, "")
+	return s.mergeFolder(ctx, base, folders, merge, id, false)
 }
 
 // mergeBase is the base a merge starts from, by one rule: control's base,
@@ -153,12 +149,33 @@ func theirsBase(message string) (base string, ok bool) {
 	return "", false
 }
 
-// mergeFolder is updateFromFolder's body, with lock(s) held. id, when not
-// empty, is the id of a running turn's own update (inturn.go): the merge's
-// record is written with its refs, and its files are then written path by
-// path, never over a change made since the copy was saved.
-func (s *Space) mergeFolder(ctx context.Context, base string, folders FolderPaths, merge bool, id string) (UpdateResult, error) {
-
+// mergeFolder is every update, under a fresh id. It writes over the copy's
+// files, so it saves the copy as it stands first (UpdateResult.Ours): the merge
+// starts from that, and undoing the merge goes back to it (RollbackUpdate). So
+// what no checkpoint holds yet, a command's or a lost turn's, is not lost. A
+// copy that cannot be saved is not updated, and nothing in it changes.
+//
+// inTurn is a running turn's own update (inturn.go): the merge's record is
+// written with its refs, and its files are then written path by path, never
+// over a change made since the copy was saved.
+func (s *Space) mergeFolder(ctx context.Context, base string, folders FolderPaths, merge bool, id string, inTurn bool) (res UpdateResult, err error) {
+	unlock := lock(s)
+	defer unlock()
+	// An update left part way is finished first, so this one starts from the
+	// copy holding that one whole. Its record goes with whatever this call
+	// answers, an error too, so the agent is told what that merge did by the
+	// call that finished it.
+	fin, err := s.finishUpdatesLocked(ctx)
+	defer func() { res.Finished = fin }()
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	// Under this update's own name: an earlier attempt's save is never taken
+	// for it.
+	ours, err := s.gitCheckpointLocked(ctx, "update."+id+".ours")
+	if err != nil {
+		return UpdateResult{}, err
+	}
 	list, err := s.shadowCheckpoints(ctx)
 	if err != nil {
 		return UpdateResult{}, err
@@ -270,14 +287,9 @@ func (s *Space) mergeFolder(ctx context.Context, base string, folders FolderPath
 	mergedTreeID := strings.TrimSpace(string(mergedTree))
 
 	// Two checkpoints: theirs (the new baseline the folder matches) and the
-	// merge (the copy's new head). A stamp keyed by the clock, unique under the
-	// per-workspace lane that serialises updates, names them.
-	stamp := strconv.FormatInt(time.Now().UnixNano(), 10)
-	if id != "" {
-		stamp = id
-	}
-	theirsName := "update." + stamp + ".theirs"
-	mergedName := "update." + stamp
+	// merge (the copy's new head), named by the update's id.
+	theirsName := "update." + id + ".theirs"
+	mergedName := "update." + id
 
 	// The merge commit has both sides as parents, so theirs stays reachable
 	// from HEAD and its changeset can be read for the apply baseline.
@@ -343,7 +355,7 @@ func (s *Space) mergeFolder(ctx context.Context, base string, folders FolderPath
 		"update " + shadowRef(mergedName) + " " + mergedCommit + "\n" +
 		"update " + shadowRef(theirsName) + " " + theirsCommit + "\n"
 	rec := Update{ID: id, Ours: headName, Theirs: theirsName, Merged: mergedName, Unresolved: unresolved}
-	if id != "" {
+	if inTurn {
 		// What the merge did, in the same transaction, before any file of
 		// the copy is written: every file of the merge is in git's objects
 		// now, and the record says which checkpoints and which conflicts.
@@ -363,8 +375,8 @@ func (s *Space) mergeFolder(ctx context.Context, base string, folders FolderPath
 	if err := s.shadowGitStdin(ctx, stdin, "update-ref", "--stdin"); err != nil {
 		return UpdateResult{}, err
 	}
-	done := UpdateResult{Clean: true, Theirs: theirsName, Merged: mergedName, PriorHead: headName, Unresolved: unresolved}
-	if id != "" {
+	done := UpdateResult{Clean: true, Theirs: theirsName, Merged: mergedName, PriorHead: headName, Ours: ours.Name, Unresolved: unresolved}
+	if inTurn {
 		// The one write of a running turn's update. If it stops here, the
 		// record says so, and the same write finishes it later.
 		if err := s.writeUpdate(ctx, &rec); err != nil {

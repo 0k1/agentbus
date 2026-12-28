@@ -711,7 +711,7 @@ func TestTurnUpdateKeepsWhatItLeft(t *testing.T) {
 	if err != nil || !st.Markers || !reflect.DeepEqual(st.Left, left) || st.Update == nil || st.Update.From != "blobT" {
 		t.Fatalf("the applied state: markers %v left %+v update %+v (%v), want %+v", st.Markers, st.Left, st.Update, err, left)
 	}
-	if ev, ok, err := e.st.EventByID(j.Session, j.Turn, turnUpdateID(queue.CopyKey(j.Spec.Workspace, j.Session), queue.UpdateResult{MergedCheckpoint: "u"})); err != nil || !ok || len(ev.Updated.FoldedTurns) != 1 || ev.Updated.FoldedTurns[0] != "t_earlier" {
+	if ev, ok, err := e.st.EventByID(j.Session, j.Turn, turnUpdateID(j, 0)); err != nil || !ok || len(ev.Updated.FoldedTurns) != 1 || ev.Updated.FoldedTurns[0] != "t_earlier" {
 		t.Fatalf("the update's event: %+v (%v %v), want t_earlier folded", ev.Updated, ok, err)
 	} else if b := ev.Updated.By; b == nil || b.Turn != j.Turn || b.Agent != "a_0123456789abcdef" {
 		// The turn that asked for the update (update_files) is named with

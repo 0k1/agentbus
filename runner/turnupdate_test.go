@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 	"github.com/staysup/agentbus/blobs"
 	"github.com/staysup/agentbus/connector"
 	"github.com/staysup/agentbus/folders"
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
@@ -227,19 +229,6 @@ func TestUpdateSurvivesARunnerRestart(t *testing.T) {
 	}
 	if u.From == "" || u.To == "" || u.TheirsCheckpoint != recs[0].Theirs || u.MergedCheckpoint != recs[0].Merged {
 		t.Fatalf("the update sent %+v, want the copy's %+v with both changesets", u, recs[0])
-	}
-	// Each checkpoint with its place in the copy, which the first runner read.
-	b, _ := isolation.Get(w.space.Backend)
-	list, err := b.Checkpoints(w.space)
-	if err != nil {
-		t.Fatal(err)
-	}
-	place := map[string]int{}
-	for i, c := range list {
-		place[c.Name] = i + 1
-	}
-	if u.CheckpointSeq == 0 || u.CheckpointSeq != place[u.MergedCheckpoint] || res.CheckpointSeq != place["t_1"] || res.CheckpointSeq <= u.CheckpointSeq {
-		t.Fatalf("the merge is at %d and the end at %d, want %v", u.CheckpointSeq, res.CheckpointSeq, place)
 	}
 	if missing, err := w.store.Missing(context.Background(), []string{u.From, u.To, res.Changeset}); err != nil || len(missing) != 0 {
 		t.Fatalf("control's store misses %v (%v)", missing, err)
@@ -691,4 +680,63 @@ func TestUpdateNamesOnlyTheFilesMarkersCannotShow(t *testing.T) {
 		t.Fatalf("a.txt = %q, want the copy's own", got)
 	}
 	noGit(t, told, w.workdir)
+}
+
+// A command a turn handed over tells nothing of the copy at its end, one sent by
+// the runner that starts next too. A turn that runs beside it, and ends after
+// it, holds what it wrote. A person's own line tells of the copy as any turn.
+func TestOnlyTurnsTellOfTheCopy(t *testing.T) {
+	w := newUpdateWorld(t)
+	w.spec.Harness = harness.Shell
+	end := func(at *attempt, control *finishes, restarted bool) (jobs.FinishCall, queue.Result) {
+		t.Helper()
+		f := queue.Finish{Status: queue.Finished, Result: []byte(`{"state":"completed","output":"made"}`)}
+		at.agentEnded()
+		if restarted {
+			at.localChanges()
+			at.r.keep(at, f)
+			var wg sync.WaitGroup
+			w.runner(t, control, w.store).sendKept(context.Background(), &wg)
+			wg.Wait()
+		} else {
+			at.finish(context.Background(), f)
+		}
+		return control.only(t)
+	}
+	for i, restarted := range []bool{false, true} {
+		control := &finishes{}
+		r := w.runner(t, control, w.store)
+		beside := w.attempt(r)
+		beside.job.ID, beside.job.Turn, beside.job.Spec.Harness = "job_beside", fmt.Sprintf("t_beside%d", i), "claude"
+		at := w.attempt(r)
+		at.job.Turn, at.job.Links.Chain = fmt.Sprintf("t_command%d", i), &queue.Chain{Root: "t_0", By: "t_0", BySession: "s0"}
+		name := fmt.Sprintf("by-command%d.txt", i)
+		write(t, filepath.Join(w.space.Dir, name), "x\n")
+		call, res := end(at, control, restarted)
+		if res.Changes != nil || res.Changeset != "" || res.Checkpoint != "" || res.Updates != nil || res.Output != "made" || call.Status != queue.Finished {
+			t.Errorf("sent by the next runner %v: the command's end tells of the copy: %s %s", restarted, call.Status, call.Result)
+		}
+		b, _ := isolation.Get(w.space.Backend)
+		list, err := b.Checkpoints(w.space)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range list {
+			if c.Name == at.job.Turn {
+				t.Errorf("the command took the checkpoint %s", c.Name)
+			}
+		}
+		after := &finishes{}
+		beside.r = w.runner(t, after, w.store)
+		if _, res = end(beside, after, false); res.Changeset == "" || res.Changes == nil || !slices.ContainsFunc(res.Changes.Files, func(c workspace.Change) bool { return c.Path == name }) {
+			t.Errorf("the turn beside it lacks what the command wrote: %+v", res)
+		}
+	}
+	control := &finishes{}
+	line := w.attempt(w.runner(t, control, w.store))
+	line.job.Turn = "t_line"
+	write(t, filepath.Join(w.space.Dir, "by-line.txt"), "x\n")
+	if _, res := end(line, control, false); res.Changeset == "" || res.Changes == nil {
+		t.Errorf("a person's line does not tell of the copy: %+v", res)
+	}
 }

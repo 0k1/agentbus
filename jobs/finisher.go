@@ -240,22 +240,16 @@ func endAccepted(rec Recorder, q *queue.Queue, a queue.AcceptedFinish) (queue.Jo
 				}
 			}
 		}
-		// A turn's updates fold, at the first the record does not hold yet
-		// (updateRecorded), every unapplied turn of the workspace: its merge holds their work, and the running turn's own
+		// A turn's updates fold, at the first, every unapplied turn of the
+		// workspace: its merge holds their work, and the running turn's own
 		// changes from it on are what an apply writes (queue/turnupdate.go).
 		// The folded turns go to the record (keepOutcomes) only: the finish
 		// itself stays the bytes the runner sent, whose hash its Accept
 		// holds, so End takes it as that same finish.
 		toKeep := a.Finish
 		if a.Job.Kind == queue.KindTurn {
-			ws := queue.CopyKey(a.Job.Spec.Workspace, a.Job.Session)
-			if res, err := queue.ReadResult(a.Finish.Result); err == nil && len(res.Updates) > 0 && ws != "" {
-				for i, u := range res.Updates {
-					if told, terr := updateRecorded(rec, ws, u); terr != nil {
-						return errOutcome
-					} else if told || !u.Clean() {
-						continue
-					}
+			if res, err := queue.ReadResult(a.Finish.Result); err == nil && len(res.Updates) > 0 && res.Updates[0].Folded == nil {
+				if ws := queue.CopyKey(a.Job.Spec.Workspace, a.Job.Session); ws != "" {
 					head, folded, ferr := q.UpdateFolds(a.Job.Team, ws)
 					if ferr != nil {
 						return errOutcome
@@ -263,11 +257,10 @@ func endAccepted(rec Recorder, q *queue.Queue, a queue.AcceptedFinish) (queue.Jo
 					if head != "" {
 						folded = append(folded, head)
 					}
-					res.Updates[i].Folded = append([]string{}, folded...)
+					res.Updates[0].Folded = append([]string{}, folded...)
 					if b, err := json.Marshal(res); err == nil {
 						toKeep.Result = b
 					}
-					break
 				}
 			}
 		}
