@@ -131,8 +131,7 @@ func askedOf(t *testing.T, e *env, raw string) asked {
 	return out
 }
 
-// From every place an asker works, for an agent of each mode and a command
-// line, one call makes what the two make, or is refused as they are.
+// From every place an asker works, for an agent of each mode, one call makes what the two make, or is refused as they are.
 func TestOneCallAsksAsTheTwoDo(t *testing.T) {
 	t.Parallel()
 	e, grants := askOneEnv(t)
@@ -146,25 +145,19 @@ func TestOneCallAsksAsTheTwoDo(t *testing.T) {
 		"tok_below Writer": "own", "tok_below Open": "refused",
 	}
 	for _, tok := range []string{"tok_copy", "tok_direct", "tok_two", "tok_scratch", "tok_below"} {
-		for _, name := range []string{"Writer", "Open", "shell"} {
+		for _, name := range []string{"Writer", "Open"} {
 			for _, report := range []string{"done", "every", "none"} {
 				t.Run(tok+" "+name+" "+report, func(t *testing.T) {
-					id := ids.AgentID("shell")
-					if name != "shell" {
-						id = agentIDOf(t, e, name)
-					}
+					id := agentIDOf(t, e, name)
 					twoCode, two := askTwo(t, e, tok, id, report)
 					before := leftNow(t, e)
 					code, one := callAs(t, e, tok, "POST", "/api/v0/turns", fmt.Sprintf(`{"agent":%q,"prompt":"help","report":%q}`, id, report))
 					if code != twoCode {
 						t.Fatalf("one call: %d %s\nthe two: %d %s", code, one, twoCode, two)
 					}
-					if name == "shell" && code != http.StatusForbidden {
-						t.Fatalf("a command line of a turn with no recorded limit: %d %s", code, one)
-					}
 					want := where[tok+" "+name]
 					if code != http.StatusAccepted {
-						if want != "refused" && name != "shell" {
+						if want != "refused" {
 							t.Fatalf("refused: %d %s", code, one)
 						}
 						if one != two {

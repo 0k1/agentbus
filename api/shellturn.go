@@ -8,7 +8,8 @@ package api
 //     turns like any turn, so it sees the agent's edits and what it writes is
 //     the session's work to review and apply. The session's box holds it too.
 //   - An agent's turn, by the tool run_command: it runs in a new session where
-//     the asking turn works, on the same files. The workspace's one line
+//     the asking turn works, on the same files, and names no place itself
+//     (placesCommand). The workspace's one line
 //     (queue.laneTake) is what orders it there: it starts once the asking turn
 //     has ended, never beside another command, and a turn passes it
 //     (queue.Passes). It is held to its asking turn here, before anything is
@@ -23,9 +24,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/harness"
-	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/store"
 )
 
 // A command line's time limits, in minutes.
@@ -52,9 +52,15 @@ func refuseLimit(w http.ResponseWriter, limit string) {
 	writeError(w, http.StatusForbidden, commandBeyondTurn+limit)
 }
 
-// shellNotFirst refuses an agent's shell turn in a session that already has
-// turns.
-const shellNotFirst = "a command of an agent's turn runs in a session of its own, and this session already has turns: leave session out, and it runs where your turn works"
+// commandElsewhere refuses a turn's command that names a place: it runs where
+// the turn works, on the files its caller's own box holds, and nowhere else.
+const commandElsewhere = "a command of an agent's turn runs where your turn works, always: leave out session, folder, folder_ref and on"
+
+// placesCommand says b, a turn's, is a command that names where to run. It is
+// asked for both forms a command has, command and agent shell.
+func (b *TurnRequest) placesCommand(c *caller, sentSession bool) bool {
+	return c.Turn != "" && agents.IsCommand(string(b.Agent)) && (sentSession || b.Folder != "" || b.FolderRef != "" || b.On != "")
+}
 
 // commandAlone refuses a command sent with what names an agent's work.
 const commandAlone = "send command, or agent and prompt, not both: a command names no agent and no model"
@@ -84,20 +90,9 @@ func (b *TurnRequest) readCommand() string {
 	return ""
 }
 
-// sessionHasTurns says the session has a turn, queued, running or ended, in
-// the queue or in the record.
-func (a *API) sessionHasTurns(session string) (bool, error) {
-	jobs, err := a.cfg.Queue.List(queue.DefaultTeam, queue.Filter{Session: session, Kind: queue.KindTurn}, 1)
-	if err != nil || len(jobs) > 0 {
-		return len(jobs) > 0, err
-	}
-	list, err := a.cfg.Store.Turns(store.TurnQuery{Session: session, Limit: 1})
-	return len(list.Turns) > 0, err
-}
-
 // shellTurn checks a no-model turn's prompt, its caller and its time limit,
 // and answers the limit in seconds, or false once it has answered why not.
-func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest, key queue.Asked) (int64, bool) {
+func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest) (int64, bool) {
 	if badCommandLine(body.Prompt) {
 		writeError(w, http.StatusBadRequest, commandBadLine)
 		return 0, false
@@ -118,27 +113,6 @@ func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest, key
 	if c.Session == "" {
 		writeError(w, http.StatusForbidden, commandNoStart)
 		return 0, false
-	}
-	// An agent's shell turn starts a session of its own, so its end is
-	// delivered to the asking session as any asked work's is (reportToOpener).
-	// A retry (its key already made a turn) is not a second turn: the queue
-	// answers it with the first, or 409 when its fields differ (review P2,
-	// 2026-11-28: checked first, a retry was refused by the turn it had made).
-	retry, err := a.cfg.Queue.HasAskedKey(queue.DefaultTeam, key)
-	if err != nil {
-		a.internal(w)
-		return 0, false
-	}
-	if !retry {
-		earlier, err := a.sessionHasTurns(body.Session)
-		if err != nil {
-			a.internal(w)
-			return 0, false
-		}
-		if earlier {
-			writeError(w, http.StatusConflict, shellNotFirst)
-			return 0, false
-		}
 	}
 	// It never gets more than the asking turn itself may do: the one rule is
 	// harness.CommandLimit, which the asking turn's runner decided at its

@@ -1256,6 +1256,11 @@ type AttemptCall struct {
 	// that sends none (before 13) is given no message's note: it would
 	// neither claim it nor name its sender.
 	Protocol int `json:"protocol,omitempty"`
+	// Checkpoints is what a runner of 0.7.5 answers a control of 0.7.5 that
+	// asked it for a checkpoint. One cut off with an answer not sent, whose
+	// attempt control then gave up, sends it to this control: refused, it would
+	// never hear that the attempt is over.
+	Checkpoints queue.Retired `json:"checkpoints,omitzero"`
 }
 
 // AttemptStarted is the answer to start.

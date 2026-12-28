@@ -13,20 +13,20 @@ import (
 // appliedSQL reads a workspace's events for Applied, oldest first: one read
 // per kind, each through its index. A turn.changed belongs to the workspace
 // its turn's turn.started names (resolvedWorkspace). Applied needs only that
-// a turn.started is there, and a few short fields of a turn.changed, so the
-// first is read without its data and the second reduced to those fields in
-// SQLite. A turn.changed carries the turn's whole file list with diffs (up
+// a turn.started is there and whether it runs a command, that a command's run
+// ended, and a few short fields of a turn.changed, so each is reduced to those
+// fields in SQLite. A turn.changed carries the turn's whole file list with diffs (up
 // to 830 KiB each, 2026-11-28), and decoding it for every workspace on every
 // list was most of GET /api/v0/workspaces.
 const appliedSQL = `SELECT kind, time, data FROM (
 	SELECT -1 AS seq, e.kind, e.time, e.data FROM events e
 		WHERE e.kind = 'workspace.created' AND json_extract(e.data, '$.workspace') = ?1
 	UNION ALL
-	SELECT e.seq, e.kind, e.time, json_object('turn', e.turn) AS data FROM events e
+	SELECT e.seq, e.kind, e.time, json_object('turn', e.turn, 'continuity', json_extract(e.data, '$.continuity')) AS data FROM events e
 		WHERE e.kind = 'turn.started' AND COALESCE(NULLIF(json_extract(e.data, '$.workspace'), ''), e.session) = ?1
 	UNION ALL
 	SELECT c.seq, c.kind, c.time, json_object('turn', c.turn, 'changeset', json_extract(c.data, '$.changeset'),
-			'checkpoint', json_extract(c.data, '$.checkpoint'), 'changes', json_object('to', json_extract(c.data, '$.changes.to'),
+			'checkpoint', json_extract(c.data, '$.checkpoint'), 'checkpoint_seq', json_extract(c.data, '$.checkpoint_seq'), 'changes', json_object('to', json_extract(c.data, '$.changes.to'),
 				'count', json_extract(c.data, '$.changes.count'),
 				'truncated', json(CASE WHEN json_extract(c.data, '$.changes.truncated') THEN 'true' ELSE 'false' END),
 				'partial', json(CASE WHEN json_extract(c.data, '$.changes.partial') THEN 'true' ELSE 'false' END),
@@ -34,6 +34,11 @@ const appliedSQL = `SELECT kind, time, data FROM (
 		FROM (SELECT DISTINCT ts.session, ts.turn FROM events ts
 			WHERE ts.kind = 'turn.started' AND ` + resolvedWorkspace + ` = ?1) t
 		JOIN events c ON c.kind = 'turn.changed' AND c.session = t.session AND c.turn = t.turn
+	UNION ALL
+	SELECT r.seq, r.kind, r.time, json_object('turn', r.turn) AS data
+		FROM (SELECT DISTINCT ts.session, ts.turn FROM events ts
+			WHERE ts.kind = 'turn.started' AND ` + resolvedWorkspace + ` = ?1 AND json_extract(ts.data, '$.continuity') = 'none') t
+		JOIN events r ON r.kind = 'run.ended' AND r.session = t.session AND r.turn = t.turn
 	UNION ALL
 	SELECT e.seq, e.kind, e.time, e.data FROM events e WHERE json_extract(e.data, '$.workspace') = ?1
 		AND e.kind IN ('workspace.applied', 'workspace.discarded', 'workspace.updated', 'workspace.snapshot', 'workspace.closed')
@@ -81,6 +86,11 @@ func (s *Store) Applied(ws ids.WorkspaceID) (applied.State, error) {
 				// in the copy. Runner loss closes the run, not this obligation.
 				f.NotKept(e.Turn)
 			}
+			if e.Continuity == "none" { // run.ByNone: a command
+				f.Command(e.Turn)
+			}
+		case event.RunEnded:
+			f.Ended(e.Turn)
 		case event.WorkspaceClosed:
 			f.Closed(time.Unix(0, when).UTC())
 		case event.TurnChanged:
@@ -88,7 +98,7 @@ func (s *Store) Applied(ws ids.WorkspaceID) (applied.State, error) {
 			if cp == "" && e.Changes != nil {
 				cp = e.Changes.To
 			}
-			f.Changed(e.Turn, e.Changeset, cp)
+			f.Changed(e.Turn, e.Changeset, cp, e.CheckpointSeq)
 			c := e.Changes
 			if c == nil {
 				break
@@ -125,7 +135,7 @@ func (s *Store) Applied(ws ids.WorkspaceID) (applied.State, error) {
 		case event.WorkspaceUpdated:
 			if u := e.Updated; u != nil && u.To != "" { // a conflict changed nothing
 				f.Updated(applied.UpdateInForce{From: u.From, To: u.To, HeadTurn: u.HeadTurn,
-					TheirsCheckpoint: u.TheirsCheckpoint, MergedCheckpoint: u.MergedCheckpoint},
+					TheirsCheckpoint: u.TheirsCheckpoint, MergedCheckpoint: u.MergedCheckpoint}, e.CheckpointSeq,
 					u.FoldedTurns, len(u.Unresolved) > 0, u.Left)
 			}
 		}

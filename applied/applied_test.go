@@ -2,6 +2,7 @@ package applied
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -16,9 +17,9 @@ func turnsOf(s State) []string {
 
 func TestCloseResetsTheWholeCopyState(t *testing.T) {
 	var f Fold
-	f.Changed("t1", "cs1", "cp1")
+	f.Changed("t1", "cs1", "cp1", 0)
 	f.Applied("t1", "cs1", true, nil)
-	f.Updated(UpdateInForce{From: "theirs", To: "merged", TheirsCheckpoint: "tcp", MergedCheckpoint: "mcp"}, nil, true, nil)
+	f.Updated(UpdateInForce{From: "theirs", To: "merged", TheirsCheckpoint: "tcp", MergedCheckpoint: "mcp"}, 0, nil, true, nil)
 	when := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
 	f.Closed(when)
 	s := f.State()
@@ -34,7 +35,7 @@ func TestCloseResetsTheWholeCopyState(t *testing.T) {
 	if got := restored.State(); got.ClosedAt != nil || got.Head() != "" {
 		t.Fatalf("reopened: %+v", got)
 	}
-	restored.Changed("t2", "cs2", "cp2")
+	restored.Changed("t2", "cs2", "cp2", 0)
 	if got := restored.State(); got.Head() != "t2" || got.AppliedTo != "" || got.Update != nil {
 		t.Fatalf("new copy: %+v", got)
 	}
@@ -47,9 +48,9 @@ func TestFoldAppliableAndMark(t *testing.T) {
 	if s := f.State(); s.Mark != -1 || s.Head() != "" || s.Applied {
 		t.Fatalf("empty: %+v", s)
 	}
-	f.Changed("t1", "cs1", "cp1")
-	f.Changed("t2", "", "cp2") // its changeset could not be kept
-	f.Changed("t3", "cs3", "cp3")
+	f.Changed("t1", "cs1", "cp1", 0)
+	f.Changed("t2", "", "cp2", 0) // its changeset could not be kept
+	f.Changed("t3", "cs3", "cp3", 0)
 	s := f.State()
 	if got := turnsOf(s); !reflect.DeepEqual(got, []string{"t1", "t3"}) || s.Head() != "t3" {
 		t.Fatalf("turns %v head %q", got, s.Head())
@@ -84,33 +85,14 @@ func TestFoldAppliableAndMark(t *testing.T) {
 	}
 }
 
-// An update given again, by a command that ran beside the turn that made it and
-// ended after that turn was applied, brings back neither the baseline nor the
-// markers the apply resolved.
-func TestFoldUpdateGivenAgain(t *testing.T) {
-	var f Fold
-	u := UpdateInForce{From: "theirs", To: "merged", HeadTurn: "t1", TheirsCheckpoint: "tcp", MergedCheckpoint: "mcp"}
-	f.Changed("t1", "cs1", "cp1")
-	f.Updated(u, nil, true, nil)
-	f.Changed("t2", "cs2", "cp2")
-	before := f.State().Against()
-	f.Applied("t2", "cs2", true, &before)
-	f.Updated(u, []string{"t2"}, true, nil)
-	f.Changed("command", "cs3", "cp3")
-	s := f.State()
-	if s.Update != nil || s.Markers || s.AppliedTo != "cs2" || !reflect.DeepEqual(turnsOf(s), []string{"t1", "t2", "command"}) || s.Mark != 1 {
-		t.Fatalf("update %+v markers %v applied to %s, turns %v mark %d", s.Update, s.Markers, s.AppliedTo, turnsOf(s), s.Mark)
-	}
-}
-
 // A clean update folds the unapplied turns but its head, sets the folder's
 // baseline until a successful apply or a discard, and a merge's markers last
 // until then too, through a later plain update.
 func TestFoldUpdate(t *testing.T) {
 	var f Fold
-	f.Changed("t1", "cs1", "cp1")
-	f.Changed("t2", "cs2", "cp2")
-	f.Updated(UpdateInForce{From: "theirs", To: "merged", HeadTurn: "t2", TheirsCheckpoint: "tcp", MergedCheckpoint: "mcp"}, []string{"t1"}, true, nil)
+	f.Changed("t1", "cs1", "cp1", 0)
+	f.Changed("t2", "cs2", "cp2", 0)
+	f.Updated(UpdateInForce{From: "theirs", To: "merged", HeadTurn: "t2", TheirsCheckpoint: "tcp", MergedCheckpoint: "mcp"}, 0, []string{"t1"}, true, nil)
 	s := f.State()
 	if got := turnsOf(s); !reflect.DeepEqual(got, []string{"t2"}) || s.Update == nil || s.Update.HeadTurn != "t2" || !s.Markers {
 		t.Fatalf("after update: turns %v update %+v markers %v", got, s.Update, s.Markers)
@@ -118,7 +100,7 @@ func TestFoldUpdate(t *testing.T) {
 	if s.CheckpointOf("merged") != "mcp" || s.CheckpointOf("theirs") != "tcp" || s.CheckpointOf("cs2") != "cp2" || s.CheckpointOf("") != "" {
 		t.Fatal("checkpoints")
 	}
-	f.Updated(UpdateInForce{From: "theirs2", To: "merged2", HeadTurn: "t2", TheirsCheckpoint: "tcp2", MergedCheckpoint: "mcp2"}, nil, false, nil)
+	f.Updated(UpdateInForce{From: "theirs2", To: "merged2", HeadTurn: "t2", TheirsCheckpoint: "tcp2", MergedCheckpoint: "mcp2"}, 0, nil, false, nil)
 	if s := f.State(); !s.Markers || s.Update.From != "theirs2" {
 		t.Fatalf("a later plain update: markers %v update %+v", s.Markers, s.Update)
 	}
@@ -132,16 +114,16 @@ func TestFoldUpdate(t *testing.T) {
 // answers as the fold it was taken from, and later outcomes add to it.
 func TestFoldSnapshotRoundTrip(t *testing.T) {
 	var f Fold
-	f.Changed("t1", "cs1", "cp1")
-	f.Changed("t2", "cs2", "cp2")
-	f.Changed("t3", "cs3", "cp3")
+	f.Changed("t1", "cs1", "cp1", 0)
+	f.Changed("t2", "cs2", "cp2", 0)
+	f.Changed("t3", "cs3", "cp3", 0)
 	f.Applied("t1", "cs1", true, nil)
 	f.Discarded(time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC), []string{"t3"})
-	f.Updated(UpdateInForce{From: "theirs", To: "merged", HeadTurn: "t2", TheirsCheckpoint: "tcp", MergedCheckpoint: "mcp"}, nil, true, nil)
+	f.Updated(UpdateInForce{From: "theirs", To: "merged", HeadTurn: "t2", TheirsCheckpoint: "tcp", MergedCheckpoint: "mcp"}, 0, nil, true, nil)
 	want := f.State()
 
 	var g Fold
-	g.Changed("t0", "cs0", "cp0") // replaced by the snapshot
+	g.Changed("t0", "cs0", "cp0", 0) // replaced by the snapshot
 	g.Restore(want.Snapshot())
 	got := g.State()
 	if !reflect.DeepEqual(got.Snapshot(), want.Snapshot()) || got.Index("t0") != -1 {
@@ -150,13 +132,13 @@ func TestFoldSnapshotRoundTrip(t *testing.T) {
 	if !got.Changed("t3") || got.CheckpointOf("merged") != "mcp" || got.CheckpointOf("cs3") != "cp3" || got.Mark != 0 {
 		t.Fatalf("restored lookups: changed t3 %v merged %q cs3 %q mark %d", got.Changed("t3"), got.CheckpointOf("merged"), got.CheckpointOf("cs3"), got.Mark)
 	}
-	g.Changed("t4", "cs4", "cp4")
+	g.Changed("t4", "cs4", "cp4", 0)
 	g.Applied("t4", "merged2", true, nil)
 	if s := g.State(); s.Head() != "t4" || s.Mark != 2 || s.Update != nil || s.Markers {
 		t.Fatalf("after the snapshot: head %q mark %d update %+v markers %v", s.Head(), s.Mark, s.Update, s.Markers)
 	}
 	// A turn given again is the same turn.
-	g.Changed("t4", "cs4", "cp4")
+	g.Changed("t4", "cs4", "cp4", 0)
 	if s := g.State(); len(s.Turns) != 3 {
 		t.Fatalf("turns %+v", s.Turns)
 	}
@@ -167,10 +149,10 @@ func TestFoldSnapshotRoundTrip(t *testing.T) {
 // the later update left; and a snapshot keeps them.
 func TestFoldLeft(t *testing.T) {
 	var f Fold
-	f.Changed("t1", "cs1", "cp1")
-	f.Updated(UpdateInForce{From: "theirs", To: "merged", HeadTurn: "t1", MergedCheckpoint: "u1"}, nil, true,
+	f.Changed("t1", "cs1", "cp1", 0)
+	f.Updated(UpdateInForce{From: "theirs", To: "merged", HeadTurn: "t1", MergedCheckpoint: "u1"}, 0, nil, true,
 		[]LeftFile{{Path: "cache"}, {Path: "a.txt", Hash: "h1"}})
-	f.Updated(UpdateInForce{From: "theirs2", To: "merged2", HeadTurn: "t1", MergedCheckpoint: "u2"}, nil, false,
+	f.Updated(UpdateInForce{From: "theirs2", To: "merged2", HeadTurn: "t1", MergedCheckpoint: "u2"}, 0, nil, false,
 		[]LeftFile{{Path: "a.txt", Hash: "h2"}})
 	want := []LeftFile{{Path: "cache", Update: "u1"}, {Path: "a.txt", Hash: "h2", Update: "u2"}}
 	if s := f.State(); !reflect.DeepEqual(s.Left, want) || s.Settled() {
@@ -208,10 +190,10 @@ func TestFoldLeft(t *testing.T) {
 func beforeApply(t *testing.T) (*Fold, Against) {
 	t.Helper()
 	f := &Fold{}
-	f.Changed("t1", "cs1", "cp1")
-	f.Updated(UpdateInForce{From: "theirs1", To: "merged1", HeadTurn: "t1", MergedCheckpoint: "u1"}, []string{"t1"}, true,
+	f.Changed("t1", "cs1", "cp1", 0)
+	f.Updated(UpdateInForce{From: "theirs1", To: "merged1", HeadTurn: "t1", MergedCheckpoint: "u1"}, 0, []string{"t1"}, true,
 		[]LeftFile{{Path: "a.txt", Hash: "h1"}, {Path: "b.txt", Hash: "hb"}})
-	f.Changed("t2", "cs2", "cp2")
+	f.Changed("t2", "cs2", "cp2", 0)
 	return f, f.State().Against()
 }
 
@@ -227,8 +209,8 @@ func TestFoldApplyResolvesOnlyWhatItWasPlannedAgainst(t *testing.T) {
 		// P2 of 9fbb89f's round: the apply cleared t3's left path, so the
 		// next apply wrote the copy's stale content as the session's work.
 		f, planned := beforeApply(t)
-		f.Updated(u2, []string{"t2"}, false, []LeftFile{{Path: "c.txt", Hash: "hc"}, {Path: "a.txt", Hash: "h2"}})
-		f.Changed("t3", "cs3", "cp3")
+		f.Updated(u2, 0, []string{"t2"}, false, []LeftFile{{Path: "c.txt", Hash: "hc"}, {Path: "a.txt", Hash: "h2"}})
+		f.Changed("t3", "cs3", "cp3", 0)
 		f.Applied("t2", "merged1", true, &planned)
 		want := []LeftFile{{Path: "c.txt", Hash: "hc", Update: "u2"}, {Path: "a.txt", Hash: "h2", Update: "u2"}}
 		if s := f.State(); !reflect.DeepEqual(s.Left, want) {
@@ -239,7 +221,7 @@ func TestFoldApplyResolvesOnlyWhatItWasPlannedAgainst(t *testing.T) {
 		// CodeRabbit: u2 leaves b.txt holding hb, as u1 did; the entry the
 		// apply checked was u1's, so u2's still blocks.
 		f, planned := beforeApply(t)
-		f.Updated(u2, []string{"t2"}, false, []LeftFile{{Path: "b.txt", Hash: "hb"}})
+		f.Updated(u2, 0, []string{"t2"}, false, []LeftFile{{Path: "b.txt", Hash: "hb"}})
 		f.Applied("t2", "merged1", true, &planned)
 		want := []LeftFile{{Path: "b.txt", Hash: "hb", Update: "u2"}}
 		if s := f.State(); !reflect.DeepEqual(s.Left, want) {
@@ -250,7 +232,7 @@ func TestFoldApplyResolvesOnlyWhatItWasPlannedAgainst(t *testing.T) {
 		// CodeRabbit and Fable: u2 left conflict markers; the apply cleared
 		// them, so the next apply did not check for them.
 		f, planned := beforeApply(t)
-		f.Updated(u2, []string{"t2"}, true, nil)
+		f.Updated(u2, 0, []string{"t2"}, true, nil)
 		f.Applied("t2", "merged1", true, &planned)
 		if s := f.State(); !s.Markers || s.Settled() {
 			t.Fatalf("markers %v after the apply, want u2's to stand", s.Markers)
@@ -260,8 +242,8 @@ func TestFoldApplyResolvesOnlyWhatItWasPlannedAgainst(t *testing.T) {
 		// Fable: the apply dropped u2 from force, so the next apply started
 		// from the applied changeset, not the folder as u2 read it.
 		f, planned := beforeApply(t)
-		f.Updated(u2, []string{"t2"}, false, nil)
-		f.Changed("t3", "cs3", "cp3")
+		f.Updated(u2, 0, []string{"t2"}, false, nil)
+		f.Changed("t3", "cs3", "cp3", 0)
 		f.Applied("t2", "merged1", true, &planned)
 		if s := f.State(); s.Update == nil || s.Update.ID() != "u2" {
 			t.Fatalf("update in force %+v, want u2", s.Update)
@@ -277,10 +259,101 @@ func TestFoldApplyResolvesOnlyWhatItWasPlannedAgainst(t *testing.T) {
 	t.Run("an apply recorded before 0.6.10 resolves all", func(t *testing.T) {
 		// Fable P3: its event names nothing it was planned against.
 		f, _ := beforeApply(t)
-		f.Updated(u2, []string{"t2"}, true, []LeftFile{{Path: "c.txt"}})
+		f.Updated(u2, 0, []string{"t2"}, true, []LeftFile{{Path: "c.txt"}})
 		f.Applied("t2", "merged1", true, nil)
 		if s := f.State(); s.Update != nil || s.Markers || s.Left != nil {
 			t.Fatalf("after an older apply: update %+v, markers %v, left %+v", s.Update, s.Markers, s.Left)
 		}
 	})
+}
+
+// turnIDs are the turns and the head of what f adds up to.
+func turnIDs(f *Fold) string {
+	s := f.State()
+	return strings.Join(turnsOf(s), " ") + "|" + s.Head()
+}
+
+// A command and the turns beside it leave the copy in one order, and their ends
+// may arrive in any: the copy's order says which is the newer state.
+func TestFoldTakesTheCopysOrder(t *testing.T) {
+	start := func(f *Fold) {
+		f.Changed("t1", "cs1", "cp1", 1)
+		f.Started("c")
+		f.Command("c")
+		f.Started("t2")
+	}
+	for name, c := range map[string]struct {
+		do   func(f *Fold)
+		want string
+		mark int
+	}{
+		"the command's end first": {func(f *Fold) { f.Changed("c", "csc", "cpc", 2); f.Changed("t2", "cs2", "cp2", 3) }, "t1 c t2|t2", -1},
+		"the turn's end first":    {func(f *Fold) { f.Changed("t2", "cs2", "cp2", 3); f.Changed("c", "csc", "cpc", 2) }, "t1 c t2|t2", -1},
+		"an apply between, which wrote the command's work too": {func(f *Fold) {
+			f.Changed("t2", "cs2", "cp2", 3)
+			f.Applied("t2", "cs2", true, nil)
+			f.Changed("c", "csc", "cpc", 2)
+		}, "t1 c t2|t2", 2},
+		"an apply between, and the command newer": {func(f *Fold) {
+			f.Changed("t2", "cs2", "cp2", 2)
+			f.Applied("t2", "cs2", true, nil)
+			f.Changed("c", "csc", "cpc", 3)
+		}, "t1 t2 c|c", 1},
+		// Neither changed a file since the other: one state, by when they ended.
+		"one checkpoint for both": {func(f *Fold) { f.Changed("t2", "cs2", "cp2", 3); f.Changed("c", "cs2", "cp2", 3) }, "t1 t2 c|c", -1},
+		// The merge holds the command's work, and its own checkpoint is older:
+		// applied alone it would take back what the folder gave.
+		"an update of the turn's, newer than the command": {func(f *Fold) {
+			f.Updated(UpdateInForce{From: "theirs", To: "merged", MergedCheckpoint: "m"}, 3, []string{"t1"}, false, nil)
+			f.Changed("t2", "cs2", "cp2", 4)
+			f.Changed("c", "csc", "cpc", 2)
+		}, "t2|t2", -1},
+		"an update of the turn's, older than the command": {func(f *Fold) {
+			f.Updated(UpdateInForce{From: "theirs", To: "merged", MergedCheckpoint: "m"}, 2, []string{"t1"}, false, nil)
+			f.Changed("c", "csc", "cpc", 3)
+			f.Changed("t2", "cs2", "cp2", 4)
+		}, "c t2|t2", -1},
+		// A discard takes the copy back, so its places start again there.
+		"a discard, and a turn after it": {func(f *Fold) {
+			f.Changed("t2", "cs2", "cp2", 3)
+			f.Changed("c", "csc", "cpc", 2)
+			f.Applied("t2", "cs2", true, nil)
+			f.Discarded(time.Unix(1, 0), nil)
+			f.Changed("t3", "cs3", "cp3", 2)
+		}, "t1 c t2 t3|t3", 2},
+		"a record with no places": {func(f *Fold) { f.Changed("t2", "cs2", "cp2", 0); f.Changed("c", "csc", "cpc", 0) }, "t1 t2 c|c", -1},
+	} {
+		var f Fold
+		start(&f)
+		c.do(&f)
+		if got := turnIDs(&f); got != c.want || f.State().Mark != c.mark {
+			t.Errorf("%s: %s, applied up to %d; want %s, %d", name, got, f.State().Mark, c.want, c.mark)
+		}
+	}
+}
+
+// A command's end holds the copy as it was then. A turn that still ran beside it
+// may write more, so its work stays unrecorded, and an apply does not settle the
+// copy, until a turn that started after it ended is recorded. The same with the
+// two the other way round.
+func TestUnrecordedWorkBesideACommand(t *testing.T) {
+	start := func(f *Fold, turn string) { f.Started(turn); f.NotKept(turn) }
+	for _, first := range []string{"command", "turn"} {
+		var f Fold
+		start(&f, "command")
+		f.Command("command")
+		start(&f, "turn")
+		lost := map[string]string{"command": "turn", "turn": "command"}[first]
+		f.Changed(first, "cs1", "cp1", 1)
+		f.Applied(first, "cs1", true, nil)
+		if s := f.State(); s.Settled() || !reflect.DeepEqual(s.Unrecorded, []string{lost}) {
+			t.Errorf("the %s ended: settled %v, unrecorded %v, want the %s's work", first, s.Settled(), s.Unrecorded, lost)
+		}
+		f.Ended("command") // the other's runner is lost: it records no changes
+		start(&f, "next")
+		f.Changed("next", "cs2", "cp2", 2)
+		if s := f.State(); len(s.Unrecorded) != 0 {
+			t.Errorf("the next turn's changes hold the copy whole, and %v is unrecorded", s.Unrecorded)
+		}
+	}
 }

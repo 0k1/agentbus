@@ -209,7 +209,7 @@ func (a *API) firstTurn(w http.ResponseWriter, r *http.Request, body *TurnReques
 	h, isH := harness.Get(ag.Harness)
 	shell := isH && h.Info().NoModel
 	if shell {
-		if timeLimit, ok = a.shellTurn(w, who, body, k); !ok {
+		if timeLimit, ok = a.shellTurn(w, who, body); !ok {
 			return
 		}
 	}

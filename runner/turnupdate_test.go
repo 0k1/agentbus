@@ -228,6 +228,19 @@ func TestUpdateSurvivesARunnerRestart(t *testing.T) {
 	if u.From == "" || u.To == "" || u.TheirsCheckpoint != recs[0].Theirs || u.MergedCheckpoint != recs[0].Merged {
 		t.Fatalf("the update sent %+v, want the copy's %+v with both changesets", u, recs[0])
 	}
+	// Each checkpoint with its place in the copy, which the first runner read.
+	b, _ := isolation.Get(w.space.Backend)
+	list, err := b.Checkpoints(w.space)
+	if err != nil {
+		t.Fatal(err)
+	}
+	place := map[string]int{}
+	for i, c := range list {
+		place[c.Name] = i + 1
+	}
+	if u.CheckpointSeq == 0 || u.CheckpointSeq != place[u.MergedCheckpoint] || res.CheckpointSeq != place["t_1"] || res.CheckpointSeq <= u.CheckpointSeq {
+		t.Fatalf("the merge is at %d and the end at %d, want %v", u.CheckpointSeq, res.CheckpointSeq, place)
+	}
 	if missing, err := w.store.Missing(context.Background(), []string{u.From, u.To, res.Changeset}); err != nil || len(missing) != 0 {
 		t.Fatalf("control's store misses %v (%v)", missing, err)
 	}

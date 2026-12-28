@@ -47,11 +47,10 @@ func isCommand(spec Spec) bool {
 	return ok && h.Info().NoModel
 }
 
-// CommandOf is spec, a command's asked for with links l, as it may run: on its
+// commandOf is spec, a command's asked for with links l, as it may run: on its
 // caller's key (callerKey), in its caller's box (askedBox), and in the wall that
-// follows. The one write that makes a turn uses it, and so does the one-time
-// upgrade, for the commands that wait.
-func CommandOf(tx *sql.Tx, team string, spec Spec, l Links) (Spec, error) {
+// follows.
+func commandOf(tx *sql.Tx, team string, spec Spec, l Links) (Spec, error) {
 	var err error
 	if spec.AgentKey, err = callerKey(tx, team, l); err != nil {
 		return spec, err

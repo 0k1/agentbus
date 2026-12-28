@@ -7,3 +7,5 @@
 - It stops, changing nothing, where something could do more than before: when the
   shell's own key had ended or held lines, or when a key's line would not say the
   same of a tool that needs a new name. It says what to do.
+- It also stops while a turn runs or a command waits. Let the command end or stop
+  it first.

@@ -15,20 +15,18 @@
 //     and the same key. It holds no mode and has box: asker, which is how it ran;
 //   - one never used, and the shell, which is a command now, are no agent: the
 //     row stays, marked removed, and its key ends;
-//   - a turn that waits on such a harness names the agent now, and a command that
-//     waits acts with the key of whoever asked for it, in their box.
+//   - a turn that waits on such a harness names the agent now.
 //
 // It never lets anything do more than it could before, unless the person says so.
 // The shell's key bounded every command. When that key has ended, or it or a key
 // above it holds lines that would bind a caller no more, the program stops, and
 // says what to put on the callers' keys instead; the flag acceptFlag is the
-// person's word that they have. A command that waits and that the shell's key
-// would not have started never runs, flag or not. When a harness must take
+// person's word that they have. When a harness must take
 // another name, since an agent of the person's has its own, every key's lines
 // must say the same of both names, or it stops.
 //
-// It refuses while agentbus runs on the folder, and while a turn has started
-// and not ended. It removes nothing. A stop at any point leaves jobs.db as it
+// It refuses while agentbus runs on the folder, while a turn has started and not
+// ended, and while a command waits. It removes nothing. A stop at any point leaves jobs.db as it
 // was, and a second run changes nothing. It copies jobs.db beside itself first:
 // that is the way back. events.db is only read. It prints ids, names, lines and
 // counts, never a key's value: control keeps none.

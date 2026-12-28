@@ -4,7 +4,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -374,11 +373,9 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 	e := newCommandEnvVia(t, 700*time.Millisecond)
 	line := `echo x > written-by-command.txt`
 	// try runs a turn of agent that hands line to AgentBus, over HTTP (as
-	// call_api: a turn of the agent shell in a new session of its
-	// workspace) or over MCP (the run_command tool), and returns the answer.
+	// call_api: a turn of the agent shell) or over MCP (the run_command tool), and returns the answer.
 	// mode is its workspace's: direct or copy.
 	mode := "direct"
-	tries := 0
 	try := func(agent string, mcp bool) string {
 		t.Helper()
 		out := filepath.Join(t.TempDir(), "out")
@@ -401,16 +398,7 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 			ownEnv(t).Setenv("ABTEST_FAKE_MCP_OUT", out)
 		} else {
 			ownEnv(t).Setenv("ABTEST_FAKE_MCP_PROMPT", "")
-			// The shell turn's session is one the asking turn's session
-			// opened, as call_api's two calls make it: a turn sends work
-			// only into its own branch (the tree rule, api.inBranch).
-			tries++
-			target := fmt.Sprintf("s_cmd_%d", tries)
-			if _, err := e.server.store.AppendOnce(event.Event{ID: "sc_" + target, Kind: event.SessionCreated, Session: target,
-				Workspace: ws, Time: time.Now().UTC(), Origin: &event.Origin{Kind: event.OriginAsked, Session: sess, Turn: "t_" + sess}}); err != nil {
-				t.Fatal(err)
-			}
-			b, _ := json.Marshal(map[string]any{"session": target, "agent": "shell", "prompt": line})
+			b, _ := json.Marshal(map[string]any{"agent": "shell", "prompt": line})
 			ownEnv(t).Setenv("ABTEST_FAKE_POST", "/api/v0/turns "+string(b))
 			ownEnv(t).Setenv("ABTEST_FAKE_POST_OUT", out)
 		}
@@ -576,11 +564,10 @@ func TestARunControlSawStartEndsThere(t *testing.T) {
 	}
 }
 
-// An agent's shell turn starts a session of its own: an agent asking for one
-// in a session that already has turns is refused with a plain reason (review
-// P1, 2026-11-28). The person's own "!" line, with the main token, runs in
+// An agent's shell turn runs where its turn works: an agent asking for one in a
+// session it names is refused with a plain reason. The person's own "!" line, with the main token, runs in
 // the session it is sent to: TestXProcPersonsLineRunsInTheSessionsCopy.
-func TestShellTurnNeedsANewSession(t *testing.T) {
+func TestShellTurnNamesNoSession(t *testing.T) {
 	t.Parallel()
 	e := newCommandEnv(t)
 	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": "direct"})
@@ -596,8 +583,8 @@ func TestShellTurnNeedsANewSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the agent's call left no answer: %v", err)
 	}
-	if status, body, _ := strings.Cut(string(b), " "); status != "409" || !strings.Contains(body, "runs in a session of its own") {
-		t.Fatalf("a shell turn in a session with turns: %s", b)
+	if status, body, _ := strings.Cut(string(b), " "); status != "400" || !strings.Contains(body, "runs where your turn works") {
+		t.Fatalf("a shell turn in a session it names: %s", b)
 	}
 }
 

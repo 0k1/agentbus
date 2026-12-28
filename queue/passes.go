@@ -13,7 +13,7 @@ import (
 //
 // A command, for that order, is a job that runs a command line and no model: a
 // turn with a command (isCommand), or an exec job of a build before 0.6.10
-// (KindExec), which nothing makes any more and which may still wait in a queue.
+// (KindExec), which nothing makes any more.
 // One in a scratch is not: there it is a turn like any other, as in 0.7.5, and
 // the next turn waits for it.
 

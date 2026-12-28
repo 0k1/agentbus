@@ -1637,7 +1637,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 			}
 			var f applied.Fold
 			f.Started(j.Turn)
-			f.Changed(j.Turn, cs, "cp1")
+			f.Changed(j.Turn, cs, "cp1", 0)
 			appliedByWS[ids.WorkspaceID(wsID)] = f.State()
 			return wsID, j.Turn
 		}
@@ -2054,7 +2054,7 @@ func TestGETWorkRoutesRefuseRevokedKey(t *testing.T) {
 	}
 	var pf applied.Fold
 	pf.Started(j.Turn)
-	pf.Changed(j.Turn, cs, "cp1")
+	pf.Changed(j.Turn, cs, "cp1", 0)
 	e.q.ReadAppliedWith(func(ws ids.WorkspaceID) (applied.State, error) {
 		if ws == ids.WorkspaceID(wsID) {
 			return pf.State(), nil

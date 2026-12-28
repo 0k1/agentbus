@@ -199,15 +199,29 @@ func (s State) CheckpointOf(cs string) string {
 // order. The zero Fold is ready to use.
 type Fold struct {
 	s       State
-	turns   []AppliableTurn
-	applied []string // the turns successful applies went up to
+	turns   []AppliableTurn // in the copy's own order (Changed)
+	applied []string        // the turns successful applies went up to
 	gone    map[string]bool
+	// place is each turn's checkpoint's place in its copy's order, for a turn
+	// recorded with one, and merged that of the newest update's merge.
+	place  map[string]int
+	merged int
+	// kept is how many of turns a discard kept: it took the copy back, so the
+	// places after it start again there.
+	kept int
+	// running are the commands that have started and not ended, and held, for
+	// each turn, the unrecorded work the copy held for good when it started.
+	running map[string]bool
+	held    map[string][]string
 }
 
 func (f *Fold) init() {
 	if f.gone == nil {
 		f.s.Mark = -1
 		f.gone = map[string]bool{}
+		f.place = map[string]int{}
+		f.running = map[string]bool{}
+		f.held = map[string][]string{}
 		f.s.changed = map[string]bool{}
 		f.s.files = map[string]int{}
 		f.s.turnCheckpoint = map[string]string{}
@@ -217,16 +231,39 @@ func (f *Fold) init() {
 
 // Changed is a turn that ended with changeset (its copy from base, "" when it
 // could not be kept) at checkpoint. A turn without a changeset is not
-// appliable. A turn given again is the same turn. A kept changeset is the
-// whole copy from its base, so it includes earlier unrecorded work.
-func (f *Fold) Changed(turn, changeset, checkpoint string) {
+// appliable. A turn given again is the same turn.
+//
+// A command runs beside turns, so their ends may arrive in another order than
+// they left the copy. place, the checkpoint's place in the copy's own order,
+// from 1, is what says which is newer: the newest is the head, whatever arrived
+// last. A turn older than an update's merge is in that merge, as the turns it
+// folded are. With no place (0, a record from before 0.7.6) it is the newest.
+//
+// A kept changeset is the whole copy from its base, so it holds the unrecorded
+// work of every turn that had ended when this one started. Work of one that ran
+// beside it stays unrecorded: it may be newer than this checkpoint.
+func (f *Fold) Changed(turn, changeset, checkpoint string, place int) {
 	f.init()
 	f.Opened()
 	if changeset == "" || f.s.changed[turn] {
 		return
 	}
-	f.s.Unrecorded = nil
-	f.turns = append(f.turns, AppliableTurn{Turn: turn, Changeset: changeset, Checkpoint: checkpoint})
+	if held, ok := f.held[turn]; ok {
+		f.s.Unrecorded = slices.DeleteFunc(slices.Clone(f.s.Unrecorded), func(t string) bool { return t == turn || slices.Contains(held, t) })
+	} else {
+		f.s.Unrecorded = nil
+	}
+	i := len(f.turns)
+	if place > 0 {
+		f.place[turn] = place
+		for i > f.kept && f.place[f.turns[i-1].Turn] > place {
+			i--
+		}
+		if place < f.merged {
+			f.gone[turn] = true
+		}
+	}
+	f.turns = slices.Insert(f.turns, i, AppliableTurn{Turn: turn, Changeset: changeset, Checkpoint: checkpoint})
 	f.s.turnCheckpoint[changeset] = checkpoint
 	f.s.changed[turn] = true
 }
@@ -247,7 +284,18 @@ func (f *Fold) Started(turn string) {
 	if turn != "" && !slices.Contains(f.s.started, turn) {
 		f.s.started = append(f.s.started, turn)
 	}
+	f.held[turn] = slices.DeleteFunc(slices.Clone(f.s.Unrecorded), func(t string) bool { return f.running[t] })
 }
+
+// Command records that turn, which started, runs a command: turns run beside it
+// until it ended (Ended). Any other turn has ended when the next one starts.
+func (f *Fold) Command(turn string) {
+	f.init()
+	f.running[turn] = true
+}
+
+// Ended records that the command turn runs no more, however it ended.
+func (f *Fold) Ended(turn string) { delete(f.running, turn) }
 
 // NotKept records work still in the copy but absent from any changeset. A
 // bare or Direct turn is not evidence of such work; the caller must establish
@@ -314,6 +362,7 @@ func (f *Fold) Applied(turn, to string, ok bool, against *Against) {
 func (f *Fold) Discarded(when time.Time, dropped []string) {
 	f.init()
 	f.s.DiscardedAt = &when
+	f.kept, f.merged = len(f.turns), 0
 	// A discard resets the copy to its base: no earlier turn's work is left.
 	f.s.started, f.s.startedUnknown = nil, false
 	for _, t := range dropped {
@@ -333,15 +382,11 @@ func (f *Fold) markers(by []string) {
 // Updated is a clean update u that folded the turns folded into its merge,
 // left conflict markers when markers, and left the paths left as they were
 // (a running turn's update). A path a later update left again holds what
-// that one left. A conflicting update changed nothing and is not given. An
-// update given again is the same update: a command that ran beside the turn
-// whose agent made it names it too at its own end, which may come after an
-// apply resolved it.
-func (f *Fold) Updated(u UpdateInForce, folded []string, markers bool, left []LeftFile) {
+// that one left. A conflicting update changed nothing and is not given. place is
+// its merged checkpoint's, as Changed's.
+func (f *Fold) Updated(u UpdateInForce, place int, folded []string, markers bool, left []LeftFile) {
 	f.init()
-	if cp := f.s.mergeCheckpoint[u.To]; cp != "" && cp == u.MergedCheckpoint {
-		return
-	}
+	f.merged = max(f.merged, place)
 	for _, t := range folded {
 		f.gone[t] = true
 	}

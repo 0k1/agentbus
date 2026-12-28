@@ -76,7 +76,7 @@ func TestOneCallFirstTurnShellRefusalLeavesNothing(t *testing.T) {
 	t.Parallel()
 	e, _, cs := turnTokens(t)
 	before := leftNow(t, e)
-	code, raw := callAs(t, e, "tok_copy", "POST", "/api/v0/turns", `{"agent":"shell","folder":"held","prompt":"echo hi","idempotency_key":"k-shell"}`)
+	code, raw := callAs(t, e, "tok_copy", "POST", "/api/v0/turns", `{"agent":"shell","prompt":"echo hi","idempotency_key":"k-shell"}`)
 	if code != http.StatusForbidden {
 		t.Fatalf("a shell line the turn may not send: %d %s", code, raw)
 	}
@@ -225,9 +225,6 @@ func TestOneCallFirstTurnFaultLeavesAHarmlessSession(t *testing.T) {
 	}
 	if now := leftNow(t, e); now.ons != before.ons {
 		t.Fatalf("the fault left %d ons", now.ons-before.ons)
-	}
-	if turns, err := e.api.sessionHasTurns(session); err != nil || turns {
-		t.Fatalf("the fault's session has turns (%v)", err)
 	}
 
 	fail.Store(false)

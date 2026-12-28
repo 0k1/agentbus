@@ -30,8 +30,17 @@ type fixture struct{ Agents, Sessions, Keys, Turns, Waiting map[string]string }
 
 // folder075 is a data folder 0.7.5 wrote. A session on claude has a turn, and one
 // that waits; a person's line and an agent's run_command ran on the shell, and a
-// person's command waits; codex is named by a key's line alone, agy by nothing.
+// person's command waited and was stopped; codex is named by a key's line alone,
+// agy by nothing.
 func folder075(t *testing.T) (string, fixture) {
+	t.Helper()
+	home, fx := folderWithCommand(t)
+	change(t, home, `UPDATE jobs SET state = 'cancelled', ended = updated WHERE turn = ?`, fx.Waiting["shell"])
+	return home, fx
+}
+
+// folderWithCommand is folder075 while the person's command still waits.
+func folderWithCommand(t *testing.T) (string, fixture) {
 	t.Helper()
 	home := t.TempDir()
 	f, err := os.Open("testdata/v075.tar.gz")
@@ -242,16 +251,12 @@ func TestTheUpgrade(t *testing.T) {
 			t.Errorf("%s's key: %v, want it ended", id, err)
 		}
 	}
-	// What waits: the turn names the agent, the command acts with its caller's key.
+	// The turn that waits names the agent.
 	turn, err := q.JobByTurn(queue.DefaultTeam, fx.Waiting["claude"])
 	if err != nil || turn.Spec.AgentID != "claude" || turn.Spec.AgentKey != was["claude"] || turn.Spec.AgentBox != policy.BoxNone || turn.Spec.Wall != "" {
 		t.Errorf("the turn that waits: %+v %v", turn.Spec, err)
 	}
-	command, err := q.JobByTurn(queue.DefaultTeam, fx.Waiting["shell"])
-	if err != nil || command.Spec.AgentID != "" || command.Spec.AgentKey != fx.Keys["script"] || command.Spec.AgentBox != policy.BoxNone || command.Spec.Wall != "" {
-		t.Errorf("the command that waits: %+v %v, want script's key and no box", command.Spec, err)
-	}
-	for _, want := range []string{"claude is a saved agent now", "codex is a saved agent now", "Agent::codex", "agy was never used here", "shell runs commands, and is no agent", "1 commands that wait"} {
+	for _, want := range []string{"claude is a saved agent now", "codex is a saved agent now", "Agent::codex", "agy was never used here", "shell runs commands, and is no agent"} {
 		if !strings.Contains(said, want) {
 			t.Errorf("it does not say %q:\n%s", want, said)
 		}
@@ -280,26 +285,6 @@ func TestTheUpgrade(t *testing.T) {
 	after := dump(t, home)
 	if again := upgraded(t, home); !strings.Contains(again, "upgraded already") || dump(t, home) != after {
 		t.Errorf("a second run: %q, want nothing changed", again)
-	}
-}
-
-// A command a turn in the box asked for, that waits, stays in the box and gets
-// that turn's key; one of a caller nobody knows never runs on a wider one.
-func TestACommandThatWaitsKeepsItsCallersBox(t *testing.T) {
-	t.Parallel()
-	home, fx := folder075(t)
-	lead := one(t, home, `SELECT key FROM agents WHERE id = ?`, fx.Agents["Lead"])
-	shell := one(t, home, `SELECT key FROM agents WHERE id = 'shell'`)
-	// Lead's command, as it was while it waited.
-	change(t, home, `UPDATE jobs SET ended = NULL, end_seq = NULL, state = 'queued' WHERE turn = ?`, fx.Turns["Lead's command"])
-	change(t, home, `UPDATE jobs SET links = json_object('chain', json_object('root', 'x', 'depth', 1, 'by', 't_gone')) WHERE turn = ?`, fx.Waiting["shell"])
-	said := upgraded(t, home)
-	const read = `SELECT json_extract(spec, '$.agent_key'), json_extract(spec, '$.agent_box'), json_extract(spec, '$.wall') FROM jobs WHERE turn = ?`
-	if got, want := one(t, home, read, fx.Turns["Lead's command"]), lead+"||copy"; got != want {
-		t.Errorf("Lead's command: %s, want %s", got, want)
-	}
-	if got := one(t, home, read, fx.Waiting["shell"]); !strings.HasPrefix(got, shell+"|") || !strings.Contains(said, "has no caller whose key") {
-		t.Errorf("a command of a caller nobody knows: %s, want the ended key it had, and told\n%s", got, said)
 	}
 }
 
@@ -362,58 +347,36 @@ func TestAPatternOnATakenName(t *testing.T) {
 	}
 }
 
-// waitsOnItsEndedKey says the fixture's waiting command keeps the shell's key,
-// which has ended, so the queue never starts it.
-func waitsOnItsEndedKey(t *testing.T, home string, fx fixture) {
-	t.Helper()
-	q, err := queue.Open(filepath.Join(home, "jobs.db"), nil, "own_0123456789abcdef")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer q.Close()
-	j, err := q.JobByTurn(queue.DefaultTeam, fx.Waiting["shell"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := q.Live(queue.DefaultTeam, j.Spec.AgentKey); !errors.Is(err, queue.ErrTreeRevoked) || j.Spec.AgentKey == fx.Keys["script"] {
-		t.Errorf("the waiting command acts with %s (%v), want the shell's ended key", j.Spec.AgentKey, err)
-	}
-}
-
 // The shell's key bounded every command. Where it had ended, the program stops,
-// and goes on with the person's word; the command that waits never runs.
+// and goes on with the person's word.
 func TestAShellKeyThatEnded(t *testing.T) {
 	t.Parallel()
-	home, fx := folder075(t)
+	home, _ := folder075(t)
 	change(t, home, `UPDATE api_keys SET revoked = 1 WHERE agent = 'shell'`)
 	shell := one(t, home, `SELECT id FROM api_keys WHERE agent = 'shell'`)
 	refused(t, home, shell+" has ended", "forbid runCommand and runShell", acceptFlag)
-	said := accepted(t, home)
-	waitsOnItsEndedKey(t, home, fx)
-	if !strings.Contains(said, "will not run: its key "+shell+" had ended") {
+	if said := accepted(t, home); !strings.Contains(said, "That key had ended before") {
 		t.Errorf("it says\n%s", said)
 	}
 }
 
-// Where it, or a key above it, held lines that no caller's key has, the same. A
-// command that waits still runs if those lines would have started it, and not if
-// they would have refused it.
+// Where it, or a key above it, held lines that no caller's key has, the same.
 func TestAShellKeyWithLines(t *testing.T) {
 	t.Parallel()
 	const between = `INSERT INTO api_keys (id, team, name, created, policy, made_by) SELECT 'key_between', team, 'between', created, ?, made_by FROM api_keys WHERE agent = 'shell'`
 	for _, c := range []struct {
 		name, lines string
-		above, runs bool
+		above       bool
 	}{
-		{"a forbid of the box", `{"forbid":[{"action":"box"}]}`, false, false},
-		{"a forbid of something else", `{"forbid":[{"action":"send"}]}`, false, true},
-		{"an allow of nothing", `{"allow":[]}`, false, false},
-		{"lines that cannot be read", `?`, false, false},
-		{"a key above it", `{"forbid":[{"action":"box"}]}`, true, false},
+		{"a forbid of the box", `{"forbid":[{"action":"box"}]}`, false},
+		{"a forbid of something else", `{"forbid":[{"action":"send"}]}`, false},
+		{"an allow of nothing", `{"allow":[]}`, false},
+		{"lines that cannot be read", `?`, false},
+		{"a key above it", `{"forbid":[{"action":"box"}]}`, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			home, fx := folder075(t)
+			home, _ := folder075(t)
 			holds := one(t, home, `SELECT id FROM api_keys WHERE agent = 'shell'`)
 			if c.above {
 				holds = "key_between"
@@ -423,27 +386,17 @@ func TestAShellKeyWithLines(t *testing.T) {
 				change(t, home, `UPDATE api_keys SET policy = ? WHERE agent = 'shell'`, c.lines)
 			}
 			refused(t, home, holds, c.lines, "forbid runCommand and runShell", acceptFlag)
-			said := accepted(t, home)
-			if !c.runs {
-				waitsOnItsEndedKey(t, home, fx)
-				if !strings.Contains(said, "will not run") {
-					t.Errorf("it says\n%s", said)
-				}
-			} else if got := one(t, home, `SELECT json_extract(spec, '$.agent_key') FROM jobs WHERE turn = ?`, fx.Waiting["shell"]); got != fx.Keys["script"] {
-				t.Errorf("the waiting command acts with %s, want script's key", got)
-			}
+			accepted(t, home)
 		})
 	}
 }
 
 // Lines on the root bind every caller as they bound the shell: no word is asked.
-// The command that waits is held to them all the same.
 func TestLinesAboveEveryCallerAskNothing(t *testing.T) {
 	t.Parallel()
-	home, fx := folder075(t)
+	home, _ := folder075(t)
 	change(t, home, `UPDATE api_keys SET policy = '{"forbid":[{"action":"box"}]}' WHERE made_by IS NULL`)
 	upgraded(t, home)
-	waitsOnItsEndedKey(t, home, fx)
 }
 
 func TestTheCommandLine(t *testing.T) {
@@ -498,6 +451,14 @@ func TestItRefuses(t *testing.T) {
 		home, fx := folder075(t)
 		change(t, home, `UPDATE jobs SET state = 'running' WHERE turn = ?`, fx.Waiting["claude"])
 		refused(t, home, "work has not ended: turn "+fx.Waiting["claude"])
+	})
+	t.Run("a command that waits", func(t *testing.T) {
+		home, fx := folderWithCommand(t)
+		refused(t, home, "work has not ended: command "+fx.Waiting["shell"], " waits. Start the release you had again, let it end or stop it")
+		change(t, home, `UPDATE jobs SET kind = 'exec', spec = json_remove(spec, '$.agent') WHERE turn = ?`, fx.Waiting["shell"])
+		refused(t, home, "work has not ended: command "+fx.Waiting["shell"], " waits")
+		change(t, home, `UPDATE jobs SET state = 'cancelled', ended = updated WHERE turn = ?`, fx.Waiting["shell"])
+		upgraded(t, home)
 	})
 	t.Run("agentbus runs", func(t *testing.T) {
 		home, _ := folder075(t)

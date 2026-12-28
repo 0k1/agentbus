@@ -212,6 +212,9 @@ type Recorder interface {
 	// Workspace is a workspace as control's record holds it: its folder, for
 	// a runner's turn.started and run.started (record).
 	Workspace(id ids.WorkspaceID) (store.Workspace, bool, error)
+	// WorkspaceOutcome is the outcome of the workspace with this event id
+	// (updateRecorded).
+	WorkspaceOutcome(ws, id string) (e event.Event, found bool, err error)
 	// WorkspaceUsedAfter says whether the workspace was used after a record
 	// seq, for a put-away (queue.ActivityReader).
 	WorkspaceUsedAfter(ws ids.WorkspaceID, after int64) (bool, error)

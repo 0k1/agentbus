@@ -141,6 +141,8 @@ type Update struct {
 	Kept []Kept `json:"kept,omitempty"`
 	// Written: the copy holds the merge, but for Left.
 	Written bool `json:"written,omitempty"`
+	// Seq is Merged's Checkpoint.Seq, read with the record and never kept in it.
+	Seq int `json:"-"`
 }
 
 // newUpdateID is a fresh id for one attempt at an update.
@@ -319,10 +321,11 @@ func (s *Space) updatesExcept(ctx context.Context, gone map[string]bool) ([]Upda
 		// A merge's commit is its own (its message names it), so the list
 		// holds it under its name.
 		if _, m := seq[u.Merged]; m && !gone[u.Merged] && active[u.Ours] && active[u.Theirs] {
+			u.Seq = seq[u.Merged]
 			us = append(us, u)
 		}
 	}
-	sort.Slice(us, func(i, j int) bool { return seq[us[i].Merged] < seq[us[j].Merged] })
+	sort.Slice(us, func(i, j int) bool { return us[i].Seq < us[j].Seq })
 	return us, nil
 }
 

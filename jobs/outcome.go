@@ -12,11 +12,11 @@ package jobs
 // its result, which is read as it is. Nothing older is moved or rewritten.
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"strconv"
 	"time"
 
 	"github.com/staysup/agentbus/event"
@@ -52,12 +52,20 @@ func keptID(j queue.Job) string    { return "evt_wk_" + j.ID }
 func removedID(j queue.Job) string { return "evt_rm_" + j.ID }
 func updateID(j queue.Job) string  { return "evt_wu_" + j.ID }
 
-// turnUpdateID is the id of the workspace.updated of the i-th update turn
-// job j's agent made while it ran.
-func turnUpdateID(j queue.Job, i int) string { return turnUpdatePrefix(j) + strconv.Itoa(i) }
+// turnUpdateID is the id of the workspace.updated of update u, which a turn's
+// agent made in the copy of ws while it ran. It is the merge's own, not its
+// turn's: a command that ran beside the turn reports the update too.
+func turnUpdateID(ws ids.WorkspaceID, u queue.UpdateResult) string {
+	return "evt_wu_" + string(ws) + "_" + cmp.Or(u.MergedCheckpoint, u.To)
+}
 
-// turnUpdatePrefix starts the id of each update turn job j's agent made.
-func turnUpdatePrefix(j queue.Job) string { return "evt_wu_" + j.ID + "_" }
+// updateRecorded says the record holds update u of ws, whichever turn's end told
+// of it. The finisher ends one job at a time (queue.Outcome), so nothing writes
+// it between this read and the write that follows.
+func updateRecorded(rec Recorder, ws ids.WorkspaceID, u queue.UpdateResult) (bool, error) {
+	_, found, err := rec.WorkspaceOutcome(string(ws), turnUpdateID(ws, u))
+	return found, err
+}
 
 // OutcomeID is the id the record gives the outcome of workspace job j (an
 // apply, discard, update, close or put-away), fixed by the job when it is
@@ -258,20 +266,25 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 		// its own: a later apply or preview reads them, so they are blob
 		// roots while the workspace is open (queue.BlobRoots, #248).
 		var kept []queue.UpdateResult
-		for i, u := range res.Updates {
+		ws := queue.CopyKey(j.Spec.Workspace, j.Session)
+		for _, u := range res.Updates {
 			if !u.Clean() {
 				continue
 			}
 			kept = append(kept, queue.UpdateResult{From: u.From, To: u.To})
-			ws := queue.CopyKey(j.Spec.Workspace, j.Session)
+			if told, err := updateRecorded(rec, ws, u); err != nil {
+				return nil, err
+			} else if told {
+				continue
+			}
 			up := &event.Updated{Result: "updated", From: u.From, To: u.To, FoldedTurns: u.Folded,
 				TheirsCheckpoint: u.TheirsCheckpoint, MergedCheckpoint: u.MergedCheckpoint,
 				By: &event.By{Kind: "turn", Session: session, Turn: j.Turn, Agent: j.Spec.AgentID}}
 			if len(u.Unresolved) > 0 {
 				up.Result, up.Unresolved, up.Left = "merged", u.Unresolved, u.Left
 			}
-			e := event.Event{ID: turnUpdateID(j, i), Kind: event.WorkspaceUpdated, Time: now, Workspace: string(ws),
-				Session: session, Turn: j.Turn, Updated: up}
+			e := event.Event{ID: turnUpdateID(ws, u), Kind: event.WorkspaceUpdated, Time: now, Workspace: string(ws),
+				Session: session, Turn: j.Turn, Updated: up, CheckpointSeq: u.CheckpointSeq}
 			if _, err := rec.AppendOnce(e); err != nil {
 				return nil, err
 			}
@@ -284,7 +297,7 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 			cp = res.Changes.To
 		}
 		e := event.Event{ID: changedID(j), Kind: event.TurnChanged, Time: now, Session: session, Turn: j.Turn,
-			Changes: EventChanges(res.Changes), Changeset: res.Changeset, Checkpoint: cp}
+			Changes: EventChanges(res.Changes), Changeset: res.Changeset, Checkpoint: cp, CheckpointSeq: res.CheckpointSeq}
 		if _, err := rec.AppendOnce(e); err != nil {
 			return nil, err
 		}

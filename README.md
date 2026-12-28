@@ -197,7 +197,7 @@ Your sessions and settings stay as they are. If you run runners on other
 machines, upgrade them too. Control refuses a runner that is too old. Work with
 no folder waits until a runner of 0.7.5 or later can take it.
 
-From 0.7.4 or 0.7.5: stop agentbus when no turn runs, and run
+From 0.7.4 or 0.7.5: stop agentbus when no turn runs and no command waits, and run
 `upgrade076 ~/.local/share/agentbus` once, then start again. The program comes
 with the release and copies your jobs database first. It saves an agent for each
 tool your turns named by itself, such as `claude`, so they go on as before. Read

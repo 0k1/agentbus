@@ -157,6 +157,10 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if body.placesCommand(who, sentField(data, "session")) {
+		writeError(w, http.StatusBadRequest, commandElsewhere)
+		return
+	}
 	// A first turn names no session and opens one (firstTurn). A session sent
 	// empty names no session: it is refused below, never read as left out.
 	if body.Folder != "" || body.FolderRef != "" || (body.On == "" && !sentField(data, "session")) {
@@ -211,7 +215,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	shell := false
 	if h, ok := harness.Get(named.Harness); ok && h.Info().NoModel {
 		shell = true
-		if timeLimit, ok = a.shellTurn(w, who, &body, k); !ok {
+		if timeLimit, ok = a.shellTurn(w, who, &body); !ok {
 			return
 		}
 	}

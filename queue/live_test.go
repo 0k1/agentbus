@@ -430,7 +430,7 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 	}
 	var pf applied.Fold
 	pf.Started(prevTurn.Turn)
-	pf.Changed(prevTurn.Turn, cs, "cp1")
+	pf.Changed(prevTurn.Turn, cs, "cp1", 0)
 	appliedByWS[wsPreview] = pf.State()
 
 	// Start an isolated running turn under child so AskUpdate reaches its in-tx

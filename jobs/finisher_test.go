@@ -135,7 +135,7 @@ func TestTurnUpdateFoldEndsInOnePass(t *testing.T) {
 	if err != nil || got.State != queue.Finished {
 		t.Fatalf("the first pass: %s, %v; want the job finished", got.State, err)
 	}
-	if ev, ok, err := st.EventByID(j.Session, j.Turn, turnUpdateID(j, 0)); err != nil || !ok || len(ev.Updated.FoldedTurns) != 1 || ev.Updated.FoldedTurns[0] != "t_earlier" {
+	if ev, ok, err := st.EventByID(j.Session, j.Turn, turnUpdateID(queue.CopyKey(j.Spec.Workspace, j.Session), queue.UpdateResult{MergedCheckpoint: "u"})); err != nil || !ok || len(ev.Updated.FoldedTurns) != 1 || ev.Updated.FoldedTurns[0] != "t_earlier" {
 		t.Fatalf("the update's event: %+v (%v %v), want t_earlier folded", ev.Updated, ok, err)
 	}
 }

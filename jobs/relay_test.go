@@ -43,6 +43,9 @@ func (c calls) Workspace(ids.WorkspaceID) (store.Workspace, bool, error) {
 func (c calls) TurnText(string, string) (string, string, bool, error) {
 	return "", "", false, nil
 }
+func (c calls) WorkspaceOutcome(string, string) (event.Event, bool, error) {
+	return event.Event{}, false, nil
+}
 func (c calls) EventByID(string, string, string) (event.Event, bool, error) {
 	return event.Event{}, false, nil
 }

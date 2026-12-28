@@ -170,30 +170,40 @@ func each(db interface {
 	return rows.Err()
 }
 
-// noneRuns refuses while a turn, or a command a turn handed over, has been
-// taken by a runner and has not ended: the older release started it, and it
-// would end under other rules. One no runner has taken yet runs after the
-// upgrade.
+// noneRuns refuses while a turn has been taken by a runner and has not ended:
+// the older release started it, and it would end under other rules. A command
+// may not wait either: it was asked for under the key and on the files the older
+// release gave it. Any other turn that waits runs after the upgrade.
 func noneRuns(db *sql.DB) error {
 	var which []string
 	err := each(db, func(scan func(...any) error) error {
-		var id, state, session string
-		if err := scan(&id, &state, &session); err != nil {
+		var id, kind, state, session, harness string
+		if err := scan(&id, &kind, &state, &session, &harness); err != nil {
 			return err
 		}
 		what := "turn " + id
+		command := kind == queue.KindExec || agents.IsCommand(harness)
+		if command {
+			what = "command " + id
+		}
 		if session != "" {
 			what += " of session " + session
 		}
-		if state == queue.Taken {
+		switch state {
+		case queue.Taken:
 			what += " is being set up"
-		} else {
+		case queue.Running:
 			what += " runs"
+		default:
+			if !command {
+				return nil
+			}
+			what += " waits"
 		}
 		which = append(which, what)
 		return nil
-	}, `SELECT COALESCE(turn, id), state, COALESCE(session, '') FROM jobs WHERE kind IN (?, ?) AND state IN (?, ?) ORDER BY created, id`,
-		queue.KindTurn, queue.KindExec, queue.Taken, queue.Running)
+	}, `SELECT COALESCE(turn, id), kind, state, COALESCE(session, ''), COALESCE(json_extract(spec, '$.agent'), '') FROM jobs
+		WHERE kind IN (?, ?) AND ended IS NULL ORDER BY created, id`, queue.KindTurn, queue.KindExec)
 	if err != nil || len(which) == 0 {
 		return err
 	}
@@ -222,10 +232,6 @@ func (u *upgrade) write(tx *sql.Tx) (string, error) {
 		return "", err
 	}
 	var said strings.Builder
-	// The commands that wait first, while every key is as it was.
-	if err := u.commands(tx, &said); err != nil {
-		return "", err
-	}
 	for _, r := range u.rows {
 		if r.why == "" {
 			err = u.end(tx, r, &said)
@@ -505,78 +511,4 @@ func (u *upgrade) end(tx *sql.Tx, r row, said *strings.Builder) error {
 		fmt.Fprintf(said, "  Lines that name Agent::%s, such as %s, match no agent now. runCommand and runShell are what decide a command.\n", r.id, line)
 	}
 	return nil
-}
-
-// commands gives each command that waits its caller's key and box, as one asked
-// for now gets them (queue.CommandOf). One whose caller cannot be told keeps the
-// key it had, which ends here, so it is cancelled when a runner would take it; and
-// so does one that key would not have started, since it had ended, or allows no
-// turn with no box.
-func (u *upgrade) commands(tx *sql.Tx, said *strings.Builder) error {
-	type waits struct {
-		id, team string
-		spec     queue.Spec
-		links    queue.Links
-	}
-	var all []waits
-	err := each(tx, func(scan func(...any) error) error {
-		var w waits
-		var spec string
-		var links sql.NullString
-		if err := scan(&w.id, &w.team, &spec, &links); err != nil {
-			return err
-		}
-		if json.Unmarshal([]byte(spec), &w.spec) != nil || links.String != "" && json.Unmarshal([]byte(links.String), &w.links) != nil {
-			return fmt.Errorf("the job %s cannot be read", w.id)
-		}
-		if agents.IsCommand(w.spec.Harness) {
-			all = append(all, w)
-		}
-		return nil
-	}, `SELECT id, team, spec, links FROM jobs WHERE kind = ? AND ended IS NULL ORDER BY created, id`, queue.KindTurn)
-	if err != nil {
-		return err
-	}
-	n := 0
-	for _, w := range all {
-		if why := u.wouldNotStart(w.spec); why != "" {
-			fmt.Fprintf(said, "The command that waits in job %s will not run: %s.\n", w.id, why)
-			continue
-		}
-		as, err := queue.CommandOf(tx, w.team, w.spec, w.links)
-		if errors.Is(err, queue.ErrNoAgentKey) || errors.Is(err, sql.ErrNoRows) {
-			fmt.Fprintf(said, "The command that waits in job %s has no caller whose key it could act with, so it will not run.\n", w.id)
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if err := u.exec(tx, `UPDATE jobs SET spec = json_set(spec, '$.agent_key', ?, '$.agent_box', ?, '$.wall', ?) WHERE id = ?`, as.AgentKey, as.AgentBox, as.Wall, w.id); err != nil {
-			return err
-		}
-		n++
-	}
-	if n > 0 {
-		fmt.Fprintf(said, "%d commands that wait run with their caller's key.\n", n)
-	}
-	return nil
-}
-
-// wouldNotStart is why the older release would not have started the command sp,
-// by the key it was to act with, or "".
-func (u *upgrade) wouldNotStart(sp queue.Spec) string {
-	var chain []policy.Link
-	for _, k := range u.chain(sp.AgentKey) {
-		if k.ended {
-			return "its key " + sp.AgentKey + " had ended"
-		}
-		chain = append(chain, policy.Link{Key: k.id, Spec: k.spec})
-	}
-	slices.Reverse(chain)
-	if queue.NoBox(queue.KindTurn, sp) {
-		if d := policy.Decide(chain, policy.BoxAsk()); !d.Allow {
-			return "it was asked for with no box, which its key did not allow: " + d.Rule
-		}
-	}
-	return ""
 }

@@ -143,9 +143,41 @@ func TestACommandRunsWhereItsCallerWorks(t *testing.T) {
 		if j.Session == asker.Session || j.Links.Chain == nil || j.Links.Chain.By != asker.Turn {
 			t.Errorf("%s: session %s, links %+v", place, j.Session, j.Links)
 		}
-		if code, raw := callAs(t, e, tok, "POST", "/api/v0/turns", `{"session":"`+asker.Session+`","command":"ls"}`); code != http.StatusConflict || !strings.Contains(raw, shellNotFirst) {
-			t.Errorf("%s: in its own session: %d %s", place, code, raw)
+	}
+}
+
+// A turn's command never names where it runs, in either form: not a session, its
+// own or an empty one it opened on another folder, nor a folder. Nothing is left,
+// and the key is unused: the same key then runs the command where the turn works.
+// A request of the key that made a command gets that command, whatever it named.
+func TestATurnNeverPlacesItsCommand(t *testing.T) {
+	t.Parallel()
+	e := newJobsEnv(t)
+	withAgents(t, e)
+	jobTurnTokens(e)
+	asker := commandCaller(t, e, "direct", "", "")
+	tok := "tok_" + asker.Turn
+	elsewhere := e.newSession(t, t.TempDir(), false)
+	for _, form := range []string{`"command":"ls"`, `"agent":"shell","prompt":"ls"`} {
+		for _, place := range []string{`"session":"` + elsewhere + `"`, `"session":"` + asker.Session + `"`, `"session":""`, `"folder":"held"`,
+			`"folder_ref":"fld_0123456789abcdef"`, `"folder":"held","on":"box"`, `"on":"box"`} {
+			before := leftNow(t, e)
+			code, raw := callAs(t, e, tok, "POST", "/api/v0/turns", `{`+form+`,`+place+`,"idempotency_key":"k-1"}`)
+			if want := commandElsewhere; code != http.StatusBadRequest || !strings.Contains(raw, want) && !strings.Contains(raw, commandNoFolder) {
+				t.Errorf("%s with %s: %d %s, want 400", form, place, code, raw)
+			}
+			if now := leftNow(t, e); now != before {
+				t.Errorf("%s with %s: left %+v, was %+v", form, place, now, before)
+			}
 		}
+	}
+	code, raw := callAs(t, e, tok, "POST", "/api/v0/turns", `{"agent":"shell","prompt":"ls","idempotency_key":"k-1"}`)
+	st := startedOf(t, code, raw)
+	if j := turnJob(t, e, st.Turn); j.Spec.Workspace != asker.Spec.Workspace {
+		t.Errorf("it runs in %s, want its caller's %s", j.Spec.Workspace, asker.Spec.Workspace)
+	}
+	if code, raw := callAs(t, e, tok, "POST", "/api/v0/turns", `{"agent":"shell","prompt":"ls","session":"`+elsewhere+`","idempotency_key":"k-1"}`); code != http.StatusConflict {
+		t.Errorf("the key with a session: %d %s, want 409", code, raw)
 	}
 }
 

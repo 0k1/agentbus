@@ -479,7 +479,7 @@ func (at *attempt) publishUpdates(ctx context.Context, start, end string) ([]que
 		if err != nil {
 			return nil, err
 		}
-		res := queue.UpdateResult{From: from, To: to, TheirsCheckpoint: u.Theirs, MergedCheckpoint: u.Merged, Unresolved: u.Unresolved}
+		res := queue.UpdateResult{From: from, To: to, TheirsCheckpoint: u.Theirs, MergedCheckpoint: u.Merged, CheckpointSeq: u.Seq + 1, Unresolved: u.Unresolved}
 		// Every path the write left as it was, with what it held then: an
 		// apply refuses one the copy still holds so.
 		for _, p := range u.Left {
