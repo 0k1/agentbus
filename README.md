@@ -210,10 +210,8 @@ stays.
   your first key and saves it in the data folder's `token` file. Make and remove others under
   **Keys**, **API keys**. A key may do what its lines allow. The first key may do everything, so
   keep it as you keep a password.
-- **What a key makes belongs to it:** keys, agents, automations and their work. Revoke it and they
-  end with it. A turn that is running may continue on its machine, but nothing it sends
-  through AgentBus goes out any more. Model calls on a harness's own login go from that machine to
-  the vendor, so stop the turn to end those.
+- **What a key makes belongs to it:** keys, agents and automations. Revoke it and they end with it.
+  A turn that is already running may go on, so stop it too.
 - **The sign-in link.** `agentbus up` prints a one-time link to the cockpit. For a new one, run
   `agentbus open`. It also gets you back in if you revoke every key.
 
