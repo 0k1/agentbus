@@ -204,6 +204,8 @@ func (at *attempt) merge() string {
 		return earlier + "Your folder is not where it was, so nothing was taken in." + kept
 	case errors.Is(err, isolation.ErrNoUpdate):
 		return earlier + "This workspace's copy cannot take in your folder's changes, during a turn or between turns, so nothing was taken in. Calling update_files again will not change that." + kept
+	case errors.Is(err, isolation.ErrTooManyTaken):
+		return earlier + "Nothing was taken in: " + err.Error() + "." + kept
 	case errors.Is(err, isolation.ErrNoSwap):
 		return "AgentBus cannot swap files into your copy in one step on this disk, so it cannot take in your folder's changes safely while your turn runs." + kept + " They are taken in between turns."
 	case err != nil:
@@ -328,7 +330,7 @@ const keptSaved = " when it was replaced is saved outside your files, so it neve
 // seen records each kept content the note shows whole (seen(k, true)), so
 // a later answer gives only the others.
 func leftText(left []string, kept []isolation.Kept, read func(isolation.Kept) ([]byte, error), seen func(isolation.Kept, bool) bool) string {
-	text := countFiles(len(left)) + " changed while AgentBus was taking the folder's changes in (a command of yours may still run): " +
+	text := countFiles(len(left)) + " could not be made as your folder has them: they changed while AgentBus was taking the folder's changes in (a command of yours may still run), something was in the way, or your folder no longer ignores them: " +
 		strings.Join(left, ", ") + ". Where both versions are text they are joined, with conflict markers (<<<<<<< and >>>>>>>) where they meet."
 	for _, k := range kept {
 		content, err := read(k)

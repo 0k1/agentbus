@@ -349,7 +349,7 @@ func TestKeptContentIsGivenInWords(t *testing.T) {
 	}
 	note := leftText([]string{"a.txt", "big.txt", "bin.dat", "huge.dat", "link", "lost.txt"}, kept, read, seen)
 	for _, want := range []string{
-		"6 files changed while AgentBus was taking the folder's changes in (a command of yours may still run): a.txt, big.txt, bin.dat, huge.dat, link, lost.txt.",
+		"6 files could not be made as your folder has them: they changed while AgentBus was taking the folder's changes in (a command of yours may still run), something was in the way, or your folder no longer ignores them: a.txt, big.txt, bin.dat, huge.dat, link, lost.txt.",
 		"What a.txt held when it was replaced is saved outside your files, so it never reaches the person's folder. It held:\n----- a.txt, as it was -----\nwritten at the last moment\n----- end of a.txt -----\n",
 		"What big.txt held when it was replaced is saved outside your files, so it never reaches the person's folder. Its first part:\n----- big.txt, as it was -----\n0123456789abcde\n",
 		"\n----- cut here: " + strconv.Itoa(len(long)-keptInNote) + " bytes more -----\n----- end of big.txt -----\nCall update_files again and its answer gives all of it.",

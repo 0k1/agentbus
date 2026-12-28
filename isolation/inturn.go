@@ -127,8 +127,9 @@ type Update struct {
 	// Unresolved are the files left holding conflict markers, or left as
 	// they were for a look, sorted: the merge's own conflicts, and Left.
 	Unresolved []string `json:"unresolved,omitempty"`
-	// Left, once Written: the files changed after the update saved the copy,
-	// which the write did not write over, sorted.
+	// Left, sorted: from the start, the files the folder no longer ignores
+	// (takenIn); once Written, those changed after the update saved the copy too,
+	// which the write did not write over.
 	Left []string `json:"left,omitempty"`
 	// LeftAs: for each path of Left, what it held when the write left it,
 	// saved as the write leaves it (noteLeft), so a write that stops keeps
@@ -515,8 +516,12 @@ func (s *Space) writeUpdate(ctx context.Context, u *Update, alone bool) error {
 			}
 		}
 	}
-	// The paths left for a look: those found changed, and every path whose
-	// content this write or an earlier, stopped one kept (the record has it).
+	// The paths left for a look: those the update began with, those found
+	// changed, and every path whose content this write or an earlier, stopped
+	// one kept (the record has it).
+	for _, p := range u.Left {
+		wr.left[p] = true
+	}
 	for _, k := range u.Kept {
 		wr.left[k.Path] = true
 	}

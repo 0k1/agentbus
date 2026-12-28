@@ -2,8 +2,10 @@ package isolation
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,21 +47,16 @@ import (
 // update, so a stopped update leaves nothing behind.
 func (s *Space) updateTmpDir() string { return filepath.Join(s.state(), "update-tmp") }
 
-// mergeBase is the base a merge starts from, by one rule: control's base,
-// unless control has heard of nothing since the copy's newest merge, which
-// then stands for the folder as it read it (its theirs). Each merge keeps
-// the base control gave it (theirsBaseLine), and control's base moves with
-// everything it records about the folder: an apply of any turn, older ones
-// too, and the merge itself once the turn that made it ends. So a base that
-// differs from the one the newest merge was given is the newer, whatever its
-// place in the copy's history (Fable's review, 2026-11-30: an apply of a turn
-// older than the merge, written after the merge read the folder, was taken
-// for older than the merge). A base still equal to it means control never
-// heard of the merge: a running turn's merge is told at the turn's end, and
-// one whose answer was lost (a stopped write finished later, a finish that
-// failed, a conflict that answered before the finish was told) is never
-// told. Merging from that older base would take a change the folder has
-// undone since as the session's own work. list is the copy's checkpoints.
+// mergeBase is the base a merge starts from: control's base, unless control has
+// not heard of the copy's newest merge, which then stands for the folder as it
+// read it (its theirs). Merging from control's older base would take a change
+// the folder has undone since as the session's own work. Each merge keeps the
+// base control gave it (theirsBaseLine), and control's base moves with
+// everything it records of the folder: an apply, and the merge itself. While a
+// merge may be in the copy and not in the record, control applies nothing
+// (queue, mergeWaits). So a base still equal to the one the newest merge was
+// given means control has not heard of it, and one that differs is newer. list
+// is the copy's checkpoints.
 func (s *Space) mergeBase(ctx context.Context, base string, list []Checkpoint) (string, error) {
 	have := map[string]bool{}
 	for _, c := range list {
@@ -80,36 +77,10 @@ func (s *Space) mergeBase(ctx context.Context, base string, list []Checkpoint) (
 	}
 	given, ok := theirsBase(string(out))
 	if !ok {
-		return olderMergeBase(ctx, s, base, merged, list)
+		return base, nil // made by a build before merges kept their base
 	}
 	if given != base {
 		return base, nil // control moved since
-	}
-	return merged + ".theirs", nil
-}
-
-// olderMergeBase is mergeBase for a newest merge made before merges kept
-// their base: its theirs, unless control's base came after the merge (not
-// one of its ancestors), or is the merge itself, which an apply wrote into
-// the folder. Such a merge may never have been told to control, so its
-// theirs stands unless control's base is plainly newer.
-func olderMergeBase(ctx context.Context, s *Space, base, merged string, list []Checkpoint) (string, error) {
-	if _, known := findCheckpoint(list, base); base != "" && !known {
-		return base, nil // no checkpoint of the copy: the merge refuses it
-	}
-	if base == merged {
-		// git counts a commit its own ancestor, so the test below would
-		// take it for an older one.
-		return base, nil
-	}
-	if base != "" && base != merged+".theirs" {
-		_, _, code, err := s.runGit(ctx, "merge-base", "--is-ancestor", shadowRef(base), shadowRef(merged))
-		switch {
-		case code == 1:
-			return base, nil
-		case err != nil:
-			return "", gitErr(ctx)
-		}
 	}
 	return merged + ".theirs", nil
 }
@@ -359,7 +330,11 @@ func (s *Space) mergeFolder(ctx context.Context, base string, folders FolderPath
 	stdin := "update refs/heads/main " + mergedCommit + "\n" +
 		"update " + shadowRef(mergedName) + " " + mergedCommit + "\n" +
 		"update " + shadowRef(theirsName) + " " + theirsCommit + "\n"
-	rec := Update{ID: id, Ours: headName, Theirs: theirsName, Merged: mergedName, Unresolved: unresolved}
+	taken, takenAs, err := s.takenIn(ctx, tmp, oursCommit, mergedCommit)
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	rec := Update{ID: id, Ours: headName, Theirs: theirsName, Merged: mergedName, Unresolved: sortedUnion(unresolved, taken), Left: taken, LeftAs: takenAs}
 	// What the merge did, in the same transaction, before any file of the copy is
 	// written: every file of the merge is in git's objects now, and the record
 	// says which checkpoints and which conflicts.
@@ -389,6 +364,99 @@ func (s *Space) mergeFolder(ctx context.Context, base string, folders FolderPath
 		return UpdateResult{}, err
 	}
 	return UpdateResult{Clean: true, Theirs: theirsName, Merged: mergedName, Ours: ours.Name, Unresolved: rec.Unresolved, Left: rec.Left, Kept: rec.Kept}, nil
+}
+
+// maxTaken is how many files an update may leave because the folder no longer
+// ignores them. Each is named to the agent, in the record and to every apply.
+var maxTaken = 200
+
+// ErrTooManyTaken refuses an update that would leave more: nothing is changed.
+var ErrTooManyTaken = errors.New("isolation: too many files are no longer ignored")
+
+// takenIn are the files of the copy that the merge's ignore rules no longer leave
+// out and the copy's own did, sorted, each with what it holds (LeftFile): the next
+// checkpoint takes them, and they are nobody's work to apply until somebody looks
+// at them. It is one walk of the copy by the merge's rules, whose .gitignore files
+// are read from git and whose repo above is what readEnclosing read into tmp,
+// before any file of the copy is written; and one by the copy's own when that
+// finds any, to leave out a file made since the copy was saved.
+func (s *Space) takenIn(ctx context.Context, tmp, ours, merged string) ([]string, map[string]string, error) {
+	o, err := s.treeEntries(ctx, ours)
+	if err != nil {
+		return nil, nil, err
+	}
+	m, err := s.treeEntries(ctx, merged)
+	if err != nil {
+		return nil, nil, err
+	}
+	walk := func(w *gitWork, err error) (map[string]bool, error) {
+		if err != nil {
+			return nil, err
+		}
+		defer w.close()
+		listed, _, _, err := walkTree(ctx, w.rt, w, nil, s.leaveIn(""))
+		return listed, err
+	}
+	w, err := s.copyWorkUnder(ctx, filepath.Join(tmp, "up"))
+	if err == nil {
+		w.merged = func(p string) ([]byte, bool, bool, error) {
+			e, there := m[p]
+			if o[p] == e {
+				return nil, there, false, nil
+			}
+			if !regularMode(e.mode) {
+				return nil, there, true, nil // gone, or a link, which git reads no rules from
+			}
+			b, err := s.shadowGit(ctx, "cat-file", "blob", e.sha)
+			return b, there, true, err
+		}
+	}
+	listed, err := walk(w, err)
+	if err != nil {
+		return nil, nil, err
+	}
+	var taken []string
+	for p := range listed {
+		if _, ok := o[p]; ok {
+			continue
+		}
+		if _, ok := m[p]; !ok {
+			taken = append(taken, p)
+		}
+	}
+	if len(taken) == 0 {
+		return nil, nil, nil
+	}
+	if listed, err = walk(s.copyWork(ctx)); err != nil {
+		return nil, nil, err
+	}
+	taken = slices.DeleteFunc(taken, func(p string) bool { return listed[p] })
+	sort.Strings(taken)
+	if len(taken) > maxTaken {
+		return nil, nil, &tooManyTaken{len(taken), taken[0]}
+	}
+	root, err := os.OpenRoot(s.Dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer root.Close()
+	as := map[string]string{}
+	for _, p := range taken {
+		as[p] = heldHash(root, p)
+	}
+	return taken, as, nil
+}
+
+// tooManyTaken is ErrTooManyTaken, naming one of the n files.
+type tooManyTaken struct {
+	n     int
+	first string
+}
+
+func (e *tooManyTaken) Is(err error) bool { return err == ErrTooManyTaken }
+func (e *tooManyTaken) Error() string {
+	return "your folder no longer ignores " + strconv.Itoa(e.n) + " files that the copy holds, such as " + e.first +
+		", so nothing was updated: they would be taken for the session's work. Ignore them in your folder again, or have the agent remove them from the copy, then update again"
 }
 
 // stageResolved records each conflicting path in the trial index idx at stage

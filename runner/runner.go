@@ -2737,6 +2737,14 @@ func (r *Runner) updateWork(ctx context.Context, at *attempt) queue.Finish {
 	if err != nil {
 		return refuse("the copy could not be read, so nothing was updated", http.StatusInternalServerError)
 	}
+	// begun ends an update that failed with a merge in the copy, or maybe one:
+	// not with ReasonSetup, so control applies nothing until a later update or
+	// turn has told of it (queue, mergeUnrecordedSQL).
+	begun := func(msg string) queue.Finish {
+		f := refuse(msg+finishedLater, http.StatusInternalServerError)
+		f.Reason = ""
+		return f
+	}
 	res, err := b.UpdateFrom(s, sp.Restore, paths, sp.Merge)
 	if err != nil {
 		if errors.Is(err, isolation.ErrNoUpdate) {
@@ -2745,20 +2753,31 @@ func (r *Runner) updateWork(ctx context.Context, at *attempt) queue.Finish {
 		if errors.Is(err, isolation.ErrNoFolder) {
 			return refuse(folderUnknown, http.StatusBadRequest)
 		}
-		return refuse("the update did not finish. "+finishedLater, http.StatusInternalServerError)
+		why := "the folder could not be merged into the copy, so nothing was updated"
+		if errors.Is(err, isolation.ErrTooManyTaken) {
+			why = err.Error()
+		}
+		if ups, uerr := isolation.UpdatesBetween(s, from, ""); uerr != nil {
+			return begun("the update did not finish. ")
+		} else if len(ups) > 0 && errors.Is(err, isolation.ErrTooManyTaken) {
+			return begun(why + ". An earlier update is in the copy and not recorded. ")
+		} else if len(ups) > 0 {
+			return begun("the update did not finish. ")
+		}
+		return refuse(why, http.StatusInternalServerError)
 	}
 	// What the copy's private git says was taken in since: this merge, and any
 	// earlier one that stopped part way or whose job's end never reached control.
 	ups, err := isolation.UpdatesBetween(s, from, "")
 	if err != nil {
-		return refuse("the update could not be read back. "+finishedLater, http.StatusInternalServerError)
+		return begun("the update could not be read back. ")
 	}
 	up := queue.UpdateResult{}
 	if len(ups) > 0 {
 		// Published as changesets, so an apply reads them from the store by
 		// blob. One that cannot be is in the copy still, and told later.
 		if up, err = r.publishUpdate(ctx, s, together(ups)); err != nil {
-			return refuse("the merge is in the copy but could not be saved for an apply. "+finishedLater, http.StatusInternalServerError)
+			return begun("the merge is in the copy but could not be saved for an apply. ")
 		}
 	}
 	// A real conflict took nothing in: control records the files, so the person
@@ -2769,7 +2788,7 @@ func (r *Runner) updateWork(ctx context.Context, at *attempt) queue.Finish {
 
 // finishedLater ends the reason of an update that may have begun: it is never
 // undone (isolation, mergeFolder).
-const finishedLater = "What it began is finished and recorded by the next update or turn"
+const finishedLater = "Update again or send a turn, which finishes and records it: nothing can be applied before that"
 
 // isolate opens a session's first job's copy with b, and its turn starts
 // from the copy's first checkpoint. The copy stops being made when ctx ends.

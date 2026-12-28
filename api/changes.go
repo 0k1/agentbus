@@ -195,8 +195,8 @@ func (a *API) previewStale(ws ids.WorkspaceID, p *event.Previewed) (bool, error)
 	// first and its fresh preview is not marked stale for having no turn of its
 	// own. The caller resolved the workspace (workspaceOf) and already answered
 	// 404 for an unknown session.
-	if updating, err := a.cfg.Queue.TurnUpdating(queue.DefaultTeam, ws); err != nil || updating {
-		return updating, err
+	if waits, err := a.cfg.Queue.MergeWaits(queue.DefaultTeam, ws); err != nil || waits {
+		return waits, err
 	}
 	turn, applies, ok, err := a.cfg.Queue.AppliableCursor(queue.DefaultTeam, ws)
 	if err != nil {
@@ -271,6 +271,9 @@ func (a *API) runPreview(w http.ResponseWriter, r *http.Request, id string, ws i
 		return
 	case errors.Is(err, queue.ErrUpdateInTurn):
 		writeError(w, http.StatusConflict, applyUpdateInTurn)
+		return
+	case errors.Is(err, queue.ErrUpdateUnrecorded):
+		writeError(w, http.StatusConflict, queue.UpdateUnrecorded)
 		return
 	case errors.Is(err, queue.ErrTurnNotEnded):
 		// Nothing in the record to apply, but a turn has not ended: its

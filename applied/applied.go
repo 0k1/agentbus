@@ -304,6 +304,9 @@ func (f *Fold) Closed(when time.Time) {
 // moves the folder. A successful one resolves what it was planned against
 // (against) and nothing else: an update recorded after the plan, by a turn
 // that ran meanwhile, stays in force with its markers and the paths it left.
+// A path an update left stays left too when the apply wrote that update's merge
+// itself: the merge has the path as the folder does, and the copy still holds what
+// was left there, which the next turn records.
 // A nil against is an apply recorded before 0.6.10, which resolved all.
 func (f *Fold) Applied(turn, to string, ok bool, against *Against) {
 	f.init()
@@ -330,7 +333,7 @@ func (f *Fold) Applied(turn, to string, ok bool, against *Against) {
 	f.markers(marked)
 	var left []LeftFile
 	for _, l := range f.s.Left {
-		if !slices.Contains(against.Left, l) {
+		if !slices.Contains(against.Left, l) || (l.Update != "" && l.Update == f.s.mergeCheckpoint[to]) {
 			left = append(left, l)
 		}
 	}

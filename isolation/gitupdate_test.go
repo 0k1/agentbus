@@ -1,6 +1,8 @@
 package isolation
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -668,4 +670,91 @@ func TestUpdateBetweenTurnsWrites(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A file the copy leaves out, which the folder no longer ignores (Codex's review,
+// 2026-12-28): the update leaves it and names it with what it holds, in a turn
+// and between turns, at the top and in a folder it had left out whole, whether the
+// copy's folder is a repo or sits inside one. A file the turn made, and one still
+// ignored, are not named. A stopped write tells the same once it is finished.
+func TestUpdateNamesWhatTheFolderNoLongerIgnores(t *testing.T) {
+	for _, above := range []bool{false, true} {
+		for _, inTurn := range []bool{false, true} {
+			t.Run(fmt.Sprintf("above %v, in a turn %v", above, inTurn), func(t *testing.T) {
+				repo := t.TempDir()
+				src, rules := repo, ".gitignore"
+				if above {
+					src = filepath.Join(repo, "pkg")
+				}
+				fixture(t, src, map[string]string{"a.txt": "a\n"})
+				fixture(t, repo, map[string]string{rules: "*.log\ngen/\nkeep.me\n"})
+				gitDo(t, repo, "init", "-q")
+				gitDo(t, repo, "add", ".")
+				b, s := open(t, Copy, src)
+				if !s.hasShadow() {
+					t.Skip("the copy made no shadow repo on this disk")
+				}
+				fixture(t, s.Dir, map[string]string{"cache.log": "made\n", "gen/x/y.o": "y\n", "keep.me": "k\n", "mine.txt": "mine\n"})
+				fixture(t, repo, map[string]string{rules: "keep.me\n"})
+				gitDo(t, repo, "add", ".")
+				stopWrite(t, func(p string) error { return errors.New("stopped") })
+				// Made by the turn's own process once the copy is saved.
+				testAfterEnclosingRead = func() { fixture(t, s.Dir, map[string]string{"late.txt": "late\n"}) }
+				t.Cleanup(func() { testAfterEnclosingRead = nil })
+				update := func() (UpdateResult, error) {
+					if inTurn {
+						return b.UpdateInTurn(s, "", at(src))
+					}
+					return b.UpdateFrom(s, "", at(src), true)
+				}
+				if _, err := update(); err == nil {
+					t.Fatal("the stopped write answered no error")
+				}
+				testStopWrite = nil
+				if _, err := update(); err != nil {
+					t.Fatal(err)
+				}
+				us, err := UpdatesBetween(s, Base, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := []string{"cache.log", "gen/x/y.o"}
+				u := us[0]
+				if len(us) != 2 || !slices.Equal(u.Left, want) || !slices.Equal(u.Unresolved, want) || u.LeftAs["cache.log"] != sha("made\n") || len(us[1].Left) != 0 {
+					t.Fatalf("records %+v, want the first to leave %v", us, want)
+				}
+				wantFiles(t, s.Dir, map[string]string{"cache.log": "made\n", "gen/x/y.o": "y\n"})
+			})
+		}
+	}
+}
+
+// More of them than can be named: the update is refused and nothing changes.
+func TestUpdateRefusesTooManyNoLongerIgnored(t *testing.T) {
+	src := t.TempDir()
+	fixture(t, src, map[string]string{".gitignore": "web/node_modules/\n", "a.txt": "a\n"})
+	gitDo(t, src, "init", "-q")
+	b, s := open(t, Copy, src)
+	if !s.hasShadow() {
+		t.Skip("the copy made no shadow repo on this disk")
+	}
+	many := map[string]string{}
+	for i := range maxTaken + 1 {
+		many[fmt.Sprintf("web/node_modules/m%03d/i.js", i)] = "x\n"
+	}
+	fixture(t, s.Dir, many)
+	fixture(t, src, map[string]string{".gitignore": "\n", "a.txt": "a2\n"})
+	_, err := b.UpdateFrom(s, "", at(src), true)
+	if !errors.Is(err, ErrTooManyTaken) || !strings.Contains(err.Error(), fmt.Sprintf("%d files", maxTaken+1)) || !strings.Contains(err.Error(), "web/node_modules/m000/i.js") {
+		t.Fatalf("update: %v, want it refused, naming how many and one", err)
+	}
+	wantFiles(t, s.Dir, map[string]string{"a.txt": "a\n", ".gitignore": "web/node_modules/\n"})
+	if us, err := UpdatesBetween(s, Base, ""); err != nil || len(us) != 0 {
+		t.Fatalf("records %+v %v, want none", us, err)
+	}
+}
+
+func sha(content string) string {
+	h := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(h[:])
 }

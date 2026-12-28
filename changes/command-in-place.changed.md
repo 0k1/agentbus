@@ -12,6 +12,10 @@
 - **An update that stops part way loses nothing.** The next update or turn finishes
   it, and records its conflicts too. A path it cannot write, such as a nested
   repository in the way, is left as it is and named, and an apply refuses it.
+  Until it is recorded, nothing of the workspace is applied (409).
+- **A file your folder stops ignoring is not applied by itself.** When the copy
+  holds one, such as a log, the update names it, and an apply refuses it until a
+  turn changes it. An update that would name more than 200 is refused.
 - **An apply with nothing to apply says when a command's work is still unrecorded**
   (409), and so does a preview. The next turn records it.
 - **One call runs a command:** `POST /api/v0/turns` with `command` in place of
