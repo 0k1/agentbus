@@ -26,11 +26,12 @@ leaves the box: model calls, tools, delivery.
 5. **An agent acts with its owner's authority,** narrowed only by limits the
    owner set.
 31. **Every action acts with the key that did it, and whatever it creates
-    belongs to that key.** A session is a two-party thread: one side asks, one
-    answers. The asker is a key: a person in the cockpit acts with their key,
-    an agent with its own, so a person and an agent are never told apart. Keys
-    form a tree: a key sees and controls what is below it, never above, and
-    ending a key stops everything below it.
+    belongs to that key.** A person acts with their key, an agent with its own,
+    and the two are never told apart. A key sees and controls only what is
+    below it, and ends with its parent. What is made records its owners once:
+    the key that made it and every key that key's own work belongs to. Once one
+    has ended, the work sends and starts nothing more; a turn that runs is not
+    stopped. Sessions are conversation only: they decide no authority.
 6. **People and their agents manage work, never machinery.** Where an agent runs
    (the box) and how its work is delivered are adapters the owner chooses;
    AgentBus records which ones each run used.
