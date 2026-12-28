@@ -569,7 +569,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", "")
 
 	// Body refusals, as runs.
-	const badPrompt = "prompt must be from 1 byte to 256 KiB, with no NUL byte"
+	const badPrompt = "prompt must be from 1 byte to 256 KiB, not only white space, with no NUL byte"
 	const badBody = "the body must be one JSON object with prompt, and with agent or session, and optionally folder or folder_ref (and on), model and idempotency_key, at most 2 MiB"
 	for _, tc := range []struct {
 		name string
@@ -577,6 +577,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		want string
 	}{
 		{"empty prompt", `{"prompt":""}`, badPrompt},
+		{"blank prompt", `{"prompt":" \n\t"}`, badPrompt},
 		{"no prompt", `{"model":"haiku"}`, badPrompt},
 		{"NUL", `{"prompt":"a\u0000b"}`, badPrompt},
 		{"over 256 KiB", `{"prompt":"` + strings.Repeat("a", 256<<10+1) + `"}`, badPrompt},
