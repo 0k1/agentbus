@@ -173,9 +173,11 @@ func (u *upgrade) readRecord(path string) error {
 		err := scan(&id)
 		u.failed = append(u.failed, id)
 		return err
-	}, `SELECT DISTINCT json_extract(f.data, '$.workspace') AS ws FROM events f WHERE f.kind = ? AND json_extract(f.data, '$.failed.action') = 'update'
-		AND NOT EXISTS (SELECT 1 FROM events x WHERE x.seq > f.seq AND json_extract(x.data, '$.workspace') = json_extract(f.data, '$.workspace')
-			AND (x.kind IN (?, ?) OR (x.kind = ? AND json_extract(x.data, '$.updated.result') != 'conflict'))) ORDER BY ws`,
+	}, `WITH last AS (SELECT json_extract(data, '$.workspace') AS ws, MAX(seq) AS seq FROM events
+			WHERE kind = ? AND json_extract(data, '$.failed.action') = 'update' GROUP BY ws)
+		SELECT ws FROM last f WHERE COALESCE(ws, '') != ''
+		AND NOT EXISTS (SELECT 1 FROM events x WHERE json_extract(x.data, '$.workspace') = f.ws AND x.kind IN (?, ?, ?) AND x.seq > f.seq
+			AND COALESCE(json_extract(x.data, '$.updated.result'), '') != 'conflict') ORDER BY ws`,
 		string(event.WorkspaceFailed), string(event.WorkspaceClosed), string(event.WorkspaceDiscarded), string(event.WorkspaceUpdated)); err != nil {
 		return err
 	}
@@ -216,7 +218,8 @@ func (u *upgrade) neverOpened(db *sql.DB) error {
 }
 
 // noneRuns refuses while a turn or an update has been taken by a runner and has
-// not ended: the older release started it, and it would end under other rules. A command
+// not ended: the older release started it, and it would end under other rules. So
+// does an update whose end that release has not recorded yet. A command
 // may not wait either, nor a turn in one of u.frozen: it was asked for on the
 // files the older release kept for it. Any other turn that waits runs after the
 // upgrade.
@@ -239,6 +242,8 @@ func (u *upgrade) noneRuns(db *sql.DB) error {
 			what += " of session " + session
 		}
 		switch state {
+		case queue.Failed, queue.Cancelled:
+			what += " ended and is not in the record yet"
 		case queue.Taken:
 			what += " is being set up"
 		case queue.Running:
@@ -256,8 +261,10 @@ func (u *upgrade) noneRuns(db *sql.DB) error {
 		which = append(which, what)
 		return nil
 	}, `SELECT COALESCE(turn, id), kind, state, COALESCE(session, ''), COALESCE(json_extract(spec, '$.agent'), ''),
-		COALESCE(json_extract(spec, '$.workspace'), '') FROM jobs
-		WHERE kind IN (?, ?, ?) AND ended IS NULL ORDER BY created, id`, queue.KindTurn, queue.KindExec, queue.KindUpdate)
+		COALESCE(NULLIF(json_extract(spec, '$.workspace'), ''), session, '') FROM jobs
+		WHERE kind IN (?, ?, ?) AND ended IS NULL
+			OR kind = ? AND ended IS NOT NULL AND json_extract(COALESCE(NULLIF(result, ''), '{}'), '$.outcome_due')
+		ORDER BY created, id`, queue.KindTurn, queue.KindExec, queue.KindUpdate, queue.KindUpdate)
 	if err != nil || len(which) == 0 {
 		return err
 	}
@@ -300,7 +307,7 @@ func (u *upgrade) write(tx *sql.Tx) (string, error) {
 		fmt.Fprintf(&said, "These workspaces were made for commands and never made a copy of their own: %s. Nothing waits in them. A first turn there may take the source's files as they are then, not as they were at the call: it does when the source's copy keeps no history. Close them if you do not need them.\n", strings.Join(u.frozen, ", "))
 	}
 	if len(u.failed) > 0 {
-		fmt.Fprintf(&said, "The last update of these workspaces failed: %s. Their copies may hold older content of your folder that shows as a session's change. Look at the changes there before you apply them, or discard them or close the workspace.\n", strings.Join(u.failed, ", "))
+		fmt.Fprintf(&said, "The last update of these workspaces failed: %s. A copy there may hold content your folder had then, and after its next turn that would show as the session's change, so an apply could write it back over yours. Apply what you want of the work it shows now, then close the workspace: that removes the copy with what is not applied, and the next turn starts from your folder as it is. If apply is refused there because an update is not recorded, close it too: a turn does not settle an update of the older release.\n", strings.Join(u.failed, ", "))
 	}
 	// The last write: the folder has the new shape.
 	return said.String(), u.exec(tx, `UPDATE meta SET value = ? WHERE key = ?`, queue.Shape, queue.ShapeKey)

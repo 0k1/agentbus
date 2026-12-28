@@ -476,7 +476,9 @@ func TestItRefuses(t *testing.T) {
 		change(t, home, `INSERT INTO jobs (id, team, request_hash, links, kind, state, spec, created, updated)
 			SELECT 'j_update', team, request_hash, links, 'update', 'running', '{"workspace":"ws_1"}', created, updated FROM jobs LIMIT 1`)
 		refused(t, home, "work has not ended: the update of workspace ws_1 runs")
-		change(t, home, `UPDATE jobs SET state = 'queued' WHERE id = 'j_update'`)
+		change(t, home, `UPDATE jobs SET state = 'failed', reason = 'runner_lost', ended = 1, result = '{"outcome_due":true}' WHERE id = 'j_update'`)
+		refused(t, home, "the update of workspace ws_1 ended and is not in the record yet")
+		change(t, home, `UPDATE jobs SET state = 'queued', ended = NULL, result = '' WHERE id = 'j_update'`)
 		upgraded(t, home)
 	})
 	t.Run("agentbus runs", func(t *testing.T) {
@@ -581,6 +583,10 @@ func TestWorkspacesWhoseUpdateFailed(t *testing.T) {
 			add(ws, e)
 		}
 	}
+	failed.Session = "again" // it failed twice, and only the last counts
+	add("ws_c_updated", failed)
+	add("ws_c_updated", event.Event{Kind: event.WorkspaceUpdated, Session: "again", Updated: &event.Updated{Result: "updated"}})
+	add("", failed)
 	add("ws_g_other", event.Event{Kind: event.WorkspaceFailed, Failed: &event.Failed{Action: "close", Error: "no"}})
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
