@@ -11,8 +11,9 @@ description: |
   evidence comes to you, and the Steward gets the drafts alone. Whoever may
   read this automation's runs may read that evidence.
 
-  When a run stops before its drafts are filed, the next scan lists them again.
-  The Steward searches first, so none is filed twice.
+  Each scan lists a gap again until the Steward has said what became of it, so
+  a run that stops half way loses none. The Steward searches first, so that
+  none is filed twice.
 
   To read the drafts yourself and publish nothing, add the line forbid send to
   the key of the agent Steward (its package says how). The result then holds
@@ -49,19 +50,21 @@ steps:
       agent: Scout
       session: "{inputs.scout_session}"
       prompt: |
-        Scan the record since the cursor in this session's last scan.
+        Scan the record since the cursor in this session's last scan. Then
+        list every gap that is not settled: each new one, and each that this
+        session's last scan listed or kept as waiting.
 
-        First see what came of the drafts you wrote since the last scan that
-        was filed. The Steward's turn that was given them is in the record,
-        after that scan. When there is no such turn, or it failed, was
-        stopped, or says it could not reach GitHub, those drafts are not filed:
-        list their missing features again, with their evidence. When it is
-        still at work, say so, and look at it again in the next scan. Drafts
-        it only reported, since it may not publish, are done.
+        A gap is settled only when a turn of the Steward that was given its
+        draft says what became of it: filed, an issue found, left out, or only
+        reported since it may not publish. Look for that turn, for each gap by
+        itself. No draft, no such turn, one that failed or was stopped, or one
+        that could not reach GitHub settles nothing, whatever a later run did.
 
-        Leave out all else this session already listed. Reply in three parts.
+        Reply in four parts.
         Missing features: each one, and how often it was worked around.
+        Waiting: each one whose Steward is still at work, with that turn's id.
         Blocks made on purpose: the block, how often, and the toil it costs.
+        Leave out those an earlier scan listed, when nothing is new.
         Evidence: the turn ids, with short quotes.
         End with the new cursor, and the turns you left unread, if any.
   - id: drafts
@@ -70,11 +73,11 @@ steps:
       agent: Scout
       session: "{inputs.scout_session}"
       prompt: |
-        Now write an issue draft for each missing feature of the scan below,
-        and of no other scan: a title, then the text. Another agent publishes this reply as it
-        is, so it holds the drafts alone: no evidence, no quote, no path, no
-        name, no id and no cursor. Leave out the blocks. When there is nothing
-        to file, reply with these words alone: No drafts.
+        Now write an issue draft for each one under Missing features in the
+        scan below, and for nothing else: a title, then the text. Another
+        agent publishes this reply as it is, so it holds the drafts alone: no
+        evidence, no quote, no path, no name, no id and no cursor. When there
+        is nothing to file, reply with these words alone: No drafts.
 
         The scan:
         {steps.scan.result}

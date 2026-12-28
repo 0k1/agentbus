@@ -1483,7 +1483,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, rn queue.Runn
 		return
 	}
 	writeJSON(w, http.StatusOK, AttemptBeat{LeaseUntil: until, Cancel: c, Notes: notes, Update: update,
-		LocalCalls: s.local.waiting(r.PathValue("id"))})
+		LocalCalls: s.localWaiting(rn, r.PathValue("id"), b.Protocol)})
 }
 
 // NoteClaim is the body of a notes claim, and its answer: the notes that

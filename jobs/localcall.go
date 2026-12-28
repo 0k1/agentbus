@@ -197,6 +197,23 @@ func (s *Server) LocalCall(ctx context.Context, turn string, call integration.Lo
 	}
 }
 
+// localWaiting are the calls a heartbeat of attempt names to its runner. An older
+// runner may still end the turn it held as control was updated (MinProtocol). It
+// would not ask again before each request whether the turn was stopped, or knows no
+// such call, so each ends here.
+func (s *Server) localWaiting(rn queue.Runner, attempt string, protocol int) []string {
+	ids := s.local.waiting(attempt)
+	if speaks(protocol) {
+		return ids
+	}
+	for _, id := range ids {
+		if c, ok := s.local.take(attempt, id); ok {
+			c.end <- localEnd{why: "the runner " + rn.Name + " runs an older AgentBus, which cannot call a server on its own machine safely: update AgentBus there"}
+		}
+	}
+	return nil
+}
+
 // localNumber reads the attempt's number of a GET.
 func localNumber(r *http.Request) int {
 	n, _ := strconv.Atoi(r.URL.Query().Get("number"))
