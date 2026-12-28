@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/redact"
 )
@@ -126,4 +128,24 @@ func structuredAnswer(t *testing.T, held string, remote bool) {
 		t.Fatal(err)
 	}
 	check(t, a.Text)
+}
+
+// One entry of a list with a word that says a secret follows leaves the entries after it
+// (#827), from a remote server and from one on the runner's machine, whose answer passes
+// both the runner and control.
+func TestAnAnswersListStaysWhole(t *testing.T) {
+	const list = `[{"number":1,"title":"credentials: skip two tests"},{"number":2,"title":"second"}]`
+	const want = `[{"number":1,"title":"credentials: [hidden]"},{"number":2,"title":"second"}]`
+	h := answering(map[string]any{"content": []map[string]any{{"type": "text", "text": list}}})
+	a := RunLocal(context.Background(), "t", LocalCall{Endpoint: httptestServer(t, h, false) + "/mcp", Tool: "look"})
+	if a.Text != want {
+		t.Errorf("the runner sends %q (%s)", a.Text, a.Failed)
+	}
+	if again := redact.Text(a.Text); again != want {
+		t.Errorf("control makes it %q", again)
+	}
+	res := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "2 found"}, &mcp.TextContent{Text: list}}}
+	if got := resultText(res); got != "2 found\n"+want {
+		t.Errorf("a list after a line of text: %q", got)
+	}
 }

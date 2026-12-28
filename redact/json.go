@@ -18,7 +18,27 @@ type JSONRule struct {
 	// program's data, a tool's input): every string under them is matched,
 	// keys included, whatever its name.
 	Free map[string]bool
+	// Secret says a key names a secret: every string and number under it is
+	// replaced whole. With it, every other string is matched, keys included, as
+	// under a nil rule.
+	Secret func(key string) bool
 }
+
+// Text is s, what an outside service answered, with what String hides hidden. A name
+// that says its value is a secret hides the rest of a text (String). In a JSON
+// document that would take every entry after it, so there it hides no more than the
+// string it stands in, or the value of the key it is, and the document stays valid.
+func Text(s string) string {
+	switch t := strings.TrimLeft(s, " \t\r\n"); {
+	case t == "" || (t[0] != '{' && t[0] != '['), !json.Valid([]byte(s)):
+		return String(s)
+	}
+	return string(walkStrings([]byte(s), &JSONRule{Secret: namesSecret}, func(v string) string { return String(v) }))
+}
+
+// namesSecret says String hides what follows key in a text. A bare "key" is no such
+// name: an issue's key is not a secret.
+func namesSecret(key string) bool { return named.MatchString(key + ":") }
 
 // walkStrings is b, JSON, with each string the rule matches passed through
 // f as its decoded text. A string f changes is encoded again; every other
@@ -40,9 +60,19 @@ func walkStrings(b []byte, rule *JSONRule, f func(string) string) []byte {
 		own    bool   // under an Own key: nothing in it is matched
 		key    string // an object's current key
 		ownVal bool   // the current key's value is AgentBus's own
+		secret bool   // under a key that names a secret
+		hidVal bool   // the current key names one
 	}
 	var stack []level
-	free := rule == nil
+	free := rule == nil || rule.Secret != nil
+	hide := func(string) string { return Marker }
+	// at is f, or hide where the value that comes is a secret.
+	at := func() func(string) string {
+		if top := len(stack) - 1; top >= 0 && (stack[top].secret || stack[top].hidVal) {
+			return hide
+		}
+		return f
+	}
 	out := make([]byte, 0, len(b))
 	expectKey := false
 	for i := 0; i < len(b); {
@@ -73,23 +103,25 @@ func walkStrings(b []byte, rule *JSONRule, f func(string) string) []byte {
 				if top >= 0 {
 					stack[top].key = s
 					stack[top].ownVal = !stack[top].free && rule != nil && rule.Own[s]
+					stack[top].hidVal = rule != nil && rule.Secret != nil && rule.Secret(s)
 				}
 				expectKey = false
 			case top >= 0 && stack[top].object && stack[top].ownVal:
 				out = append(out, tok...)
 			default:
-				out = appendString(out, tok, s, f)
+				out = appendString(out, tok, s, at())
 			}
 			i = j + 1
 			continue
 		case '{', '[':
-			fr, own := free, false
+			fr, own, secret := free, false, false
 			if top := len(stack) - 1; top >= 0 {
 				l := stack[top]
 				fr = l.free || (l.object && rule != nil && rule.Free[l.key])
 				own = l.own || (l.object && l.ownVal)
+				secret = l.secret || l.hidVal
 			}
-			stack = append(stack, level{object: c == '{', free: fr, own: own})
+			stack = append(stack, level{object: c == '{', free: fr, own: own, secret: secret})
 			expectKey = c == '{'
 		case '}', ']':
 			stack = stack[:len(stack)-1]
@@ -109,7 +141,7 @@ func walkStrings(b []byte, rule *JSONRule, f func(string) string) []byte {
 						(l.free || (l.object && rule != nil && rule.Free[l.key]))
 				}
 				if anyJSON {
-					out = appendNumber(out, num, f)
+					out = appendNumber(out, num, at())
 				} else {
 					out = append(out, num...)
 				}

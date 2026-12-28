@@ -592,7 +592,7 @@ func (e *Edge) CallTool(ctx context.Context, rec Record, tool string, args map[s
 	}
 	if rec.Local() {
 		ans, err := e.callLocal(ctx, rec, tool, args)
-		return Answer{Text: redact.String(ans.Text), IsError: ans.IsError, Status: ans.Status, Bytes: ans.Bytes}, err
+		return Answer{Text: redact.Text(ans.Text), IsError: ans.IsError, Status: ans.Status, Bytes: ans.Bytes}, err
 	}
 	c, err := e.mcpCarrier(rec)
 	if err != nil {
@@ -617,21 +617,21 @@ func (e *Edge) CallTool(ctx context.Context, rec Record, tool string, args map[s
 	}
 	a := answer()
 	a.IsError = res.IsError
-	a.Text = redact.String(resultText(res))
+	a.Text = resultText(res)
 	return a, nil
 }
 
 // resultText is a tool result as text: its text parts, then its structured
-// content when it has no text. A part of another kind is named, not kept.
+// content when it has no text, each with its secrets hidden (redact.Text). A part of another kind is named, not kept.
 func resultText(res *mcp.CallToolResult) string {
 	var parts []string
 	for _, c := range res.Content {
 		switch v := c.(type) {
 		case *mcp.TextContent:
-			parts = append(parts, v.Text)
+			parts = append(parts, redact.Text(v.Text))
 		case *mcp.EmbeddedResource:
 			if v.Resource != nil && v.Resource.Text != "" {
-				parts = append(parts, v.Resource.Text)
+				parts = append(parts, redact.Text(v.Resource.Text))
 			} else {
 				parts = append(parts, "[a resource the integration answered is left out]")
 			}
@@ -641,7 +641,7 @@ func resultText(res *mcp.CallToolResult) string {
 	}
 	if len(parts) == 0 && res.StructuredContent != nil {
 		if b, err := json.Marshal(res.StructuredContent); err == nil {
-			parts = append(parts, string(b))
+			parts = append(parts, redact.Text(string(b)))
 		}
 	}
 	return strings.Join(parts, "\n")

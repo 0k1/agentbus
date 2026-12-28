@@ -548,9 +548,11 @@ A name counts when its last word is `key`, `apikey`, `token`, `secret`,
 `password`, `passwd`, `passphrase`, `authorization`, `credential`, `cookie` or
 `signature`.
 
-**Keys it never handled are hidden only in error text,** by their look: the
+**Keys it never handled are hidden in error text,** by their look: the
 known prefixes of common vendors, a private key block, a password in a URL, and
 what follows a label such as `password:`, a flag such as `--token`, or `Bearer`.
+The same holds for what an integration answers. In an answer that is JSON, a
+label hides at most the string it stands in, so the rest of a list stays.
 Ordinary ids, hashes and blockchain addresses are left as they are.
 
 What this does not cover:

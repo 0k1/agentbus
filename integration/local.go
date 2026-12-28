@@ -217,7 +217,7 @@ func RunLocal(ctx context.Context, version string, call LocalCall) LocalAnswer {
 	if err != nil {
 		return ended(LocalAnswer{}, err)
 	}
-	return ended(LocalAnswer{Text: redact.String(resultText(res)), IsError: res.IsError}, nil)
+	return ended(LocalAnswer{Text: resultText(res), IsError: res.IsError}, nil)
 }
 
 // localFailure is why a local call failed, from what the carrier saw. c.mu is held.
