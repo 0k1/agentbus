@@ -334,8 +334,8 @@ func hide(s string, rest func(text string, i int) (int, int), values map[[2]int]
 				sp.add(m[0], m[1])
 			}
 		}
-		// What follows a label, a flag or a header name is hidden to the end
-		// of the text: a value may run on over any number of lines.
+		// What follows a label, a flag or a header name is hidden as far as
+		// rest says: a value may run on over any number of lines.
 		namedSpans(named, text, rest, sp.add)
 		for _, m := range headerLine.FindAllStringSubmatchIndex(text, -1) {
 			if SecretName(text[m[2]:m[3]]) {
