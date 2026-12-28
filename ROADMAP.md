@@ -2,12 +2,13 @@
 
 The basic direction. Not a dated plan. Each issue sits in a milestone, so you can see what comes first.
 
-## Done: one developer, many agents (up to 0.7.4)
+## Done: one developer, many agents (up to 0.7.5)
 
 - **Any agent, any model.** Claude Code, Codex, Antigravity and OpenCode, and any model through OpenRouter.
 - **Agents work together.** One agent asks another, from any vendor, to answer, build or check its work.
 - **Each agent has a mode.** Direct works in your folder; Copy works in its own copy, and your code changes only when
   you Apply.
+- **Start with an agent and a prompt.** No folder is needed, and archiving a session takes all it started with it.
 - **Talk to a busy agent.** A message reaches it while it works.
 - **See everything.** Every model call, a live map of who asked whom, and what each agent, key, session and turn cost.
 - **One permission system.** Each agent has its own key, and the key's lines say what it may do, with integrations too.
@@ -16,13 +17,14 @@ The basic direction. Not a dated plan. Each issue sits in a milestone, so you ca
 
 ## Now: simpler, one release at a time
 
-- **0.7.5, simpler sessions:** start one without a folder, archive one with all it started, and one guide for agents
-  and assistants.
-- **0.7.6, schedules and programs:** agents that start on a timer, and ready-made workflows you can install.
-- **0.7.7, agents work in your folders directly:** Copy and Apply are retired.
-- **0.7.8, work runs anywhere:** agents in containers, each turn sent to a machine that has what it needs, and sessions
+- **0.7.6, tools and automations:** a tool is one action an agent can take, such as asking another agent, and you can add
+  your own. An automation runs several in order: on a timer, after an event or when asked.
+- **0.7.7, notes and research:** two more integrations, so any agent can search a folder of markdown notes, or a
+  collection of research papers grouped by topic.
+- **0.7.8, agents work in your folders directly:** Copy and Apply are retired.
+- **0.7.9, work runs anywhere:** agents in containers, each turn sent to a machine that has what it needs, and sessions
   that move to another machine.
-- **0.7.9, folders by rule:** choose which folders each agent may read, write or not see at all.
+- **0.7.10, folders by rule:** choose which folders each agent may read, write or not see at all.
 
 ## Then
 

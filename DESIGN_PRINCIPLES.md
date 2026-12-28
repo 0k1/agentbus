@@ -53,14 +53,18 @@ leaves the box: model calls, tools, delivery.
 ## How the core is built
 
 9. **No custom rulings in core.** One rule for every vendor, route and flow. A
-   special case goes outside the core, as a program that is visible and
-   replaceable. Per-vendor facts live in the harness registry as data, never as
-   `if vendor == ...` in core code.
+   special case goes outside the core, as a package (a tool, an agent or an
+   automation) that is visible and replaceable. Per-vendor facts live in the
+   harness registry as data, never as `if vendor == ...` in core code.
 10. **Extend the primitive one step; never build a parallel system.**
 11. **One owner for each fact,** enforced by the compiler or the schema
     (distinct types, one record), not by people remembering.
 12. **Async by default.** A call returns as soon as its work is recorded.
     Results arrive later, as an event or by reading the record.
+29. **Safe to repeat.** Anything that starts work (a turn, a session, a tool
+    call, an automation step) carries an idempotency key, and a resend with the
+    same key returns the same result, never a second one. The turn is the
+    durable unit; a restart repeats nothing.
 13. **Parts talk only through the event log or the public API.** None reaches
     into another's internals.
 14. **The API describes itself.** The OpenAPI document at `/api/v0/openapi.json`
@@ -111,6 +115,15 @@ leaves the box: model calls, tools, delivery.
 24. **If a design can't be said in a few lines, it isn't understood yet.**
     Simplify it before building. A design that needs long explanations is
     usually mixing two things that should be designed apart.
+30. **Until 1.0, no migration code.** Write no code that moves, converts or
+    repairs data or settings from older releases, and keep no compatibility path
+    for old shapes. The release notes say what changed and how to upgrade;
+    issues and usage reports tell us if someone struggles. The wall, Apply, keys
+    and tokens, and the record stay protected. At 1.0 we decide which upgrades
+    AgentBus promises. An upgrade that changes stored data ships a one-time
+    script outside the core, like `upgrade073` and `upgrade074`; upgrades and
+    restarts need no special handling, because running turns survive a restart
+    of `up`.
 25. **Each document has one reader.** The README is for the person: what
     AgentBus does for them and how to start, in the fewest true words.
     `llms.txt` is for an agent, inside a turn or outside with a key. The API description
