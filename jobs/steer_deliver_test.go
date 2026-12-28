@@ -80,7 +80,7 @@ func TestSteerDeliversToAnAskerOnlyAsATurn(t *testing.T) {
 				t.Fatalf("message: steer %q %v, want offered", b.Links.Steer, err)
 			}
 			if delivered {
-				notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true)
+				notes, err := q.AttemptNotes(r.ID, at.ID, at.Number)
 				if err != nil || len(notes) != 1 {
 					t.Fatalf("notes %+v %v", notes, err)
 				}

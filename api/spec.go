@@ -918,7 +918,7 @@ const runnerIntro = "How a runner, the one program of each machine, talks to con
 	"`register` is for the built-in runner of `agentbus up` alone, with an enrollment token that `up` makes at each start, keeps in memory and never writes. " +
 	"A removed runner's token works no more; `agentbus join` on that machine asks to join again. The cockpit never calls these routes. " +
 	"A runner pulls work and is never called, so it works behind NAT.\n\n" +
-	"**Versions.** The protocol version is 6. Register, login and every take carry `protocol`, and a runner of another version is refused with 400, so a runner already running when control is upgraded stops at its next take. " +
+	"**Versions.** Register, login and every take carry `protocol`. A runner that speaks an older one than control takes is refused with 400 and gets no work until AgentBus is updated there; so is a newer one. " +
 	"A runner also refuses a control older than itself. A route added without a version change is additive: an older runner never calls it (the decision read, 0.6.1). " +
 	"Run the same agentbus release on both sides.\n\n" +
 	"**Attempts and leases.** Every call after take names its attempt id and number. A call for an attempt that is not current gets 409 with `stale: true`, and the runner stops that turn. " +

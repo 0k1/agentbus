@@ -674,7 +674,7 @@ func TestAHeldNoteIsHeldToTheAgentsKey(t *testing.T) {
 			}
 			a, at, r := running(t, q)
 			held := message(t, q, a.Session, steerSpec("", "and the docs"), Links{KeyID: k.ID, KeyName: k.Name})
-			notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true)
+			notes, err := q.AttemptNotes(r.ID, at.ID, at.Number)
 			if err != nil || len(notes) != 1 {
 				t.Fatalf("notes %+v %v, want the message's", notes, err)
 			}
@@ -686,7 +686,7 @@ func TestAHeldNoteIsHeldToTheAgentsKey(t *testing.T) {
 			if _, err := q.RevokeKey(DefaultTeam, ends); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := q.AttemptNotes(r.ID, at.ID, at.Number, true); err != nil || len(got) != want {
+			if got, err := q.AttemptNotes(r.ID, at.ID, at.Number); err != nil || len(got) != want {
 				t.Errorf("notes offered after the revoke: %+v %v, want %d", got, err, want)
 			}
 			if got := claim(t, q, r, at, notes[0].ID); len(got) != want {

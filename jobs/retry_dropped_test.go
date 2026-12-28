@@ -171,7 +171,7 @@ func TestContinueMadeWhenTheWaitingMessageWasGivenAsANote(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.send(t, j.Session, "and test it")
-	notes, err := e.q.AttemptNotes(e.r.ID, a.ID, a.Number, true)
+	notes, err := e.q.AttemptNotes(e.r.ID, a.ID, a.Number)
 	if err != nil || len(notes) != 1 {
 		t.Fatalf("notes %+v %v, want the message", notes, err)
 	}

@@ -165,7 +165,7 @@ func TestAStopReachesAClaimedMessage(t *testing.T) {
 	at := x.begin(r, busy)
 	held := message(t, x.q, busy.Session, steerSpec("", "and the docs"), askedBy(step))
 	rest := x.must(askedBy(step))
-	notes, err := x.q.AttemptNotes(r.ID, at.ID, at.Number, true)
+	notes, err := x.q.AttemptNotes(r.ID, at.ID, at.Number)
 	if err != nil || len(notes) != 1 {
 		t.Fatalf("notes %v %v", notes, err)
 	}

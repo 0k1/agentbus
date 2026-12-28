@@ -216,10 +216,10 @@ func TestXProcAJobThatSaysNothingIsBoxed(t *testing.T) {
 	}
 }
 
-// A runner of protocol 19, which runs every turn in the folder as it is with no
-// wall: control never hands it one that has the box. It gets the turn with no
-// box, asked for after it.
-func TestXProcAnOlderRunnerNeverGetsABoxedTurn(t *testing.T) {
+// A runner that does not say it can put the box around a turn in the folder as it
+// is: control never hands it one that has the box. It gets the turn with no box,
+// asked for after it.
+func TestXProcARunnerWithNoBoxInPlaceNeverGetsABoxedTurn(t *testing.T) {
 	t.Parallel()
 	x := startServerEnv(t, nil, "claude")
 	const machine, ref = "con_00000000000000aa", "fld_00000000000000aa"
@@ -244,14 +244,14 @@ func TestXProcAnOlderRunnerNeverGetsABoxedTurn(t *testing.T) {
 	caps := &queue.Capabilities{OS: "linux", Machine: machine, Folders: []queue.FolderInfo{{Ref: ref, Name: "code"}},
 		Wall: &queue.WallReport{Engine: "srt", Levels: []string{"copy", "sandbox"}}}
 	var in jobs.LoginStarted
-	if code := call("POST", "/api/v0/runner/login", "", jobs.EnrollRequest{Name: "old", Protocol: 19, Capabilities: &queue.Capabilities{Machine: machine}}, &in); code != 201 {
-		t.Fatalf("the older runner's sign-in: %d", code)
+	if code := call("POST", "/api/v0/runner/login", "", jobs.EnrollRequest{Name: "old", Protocol: jobs.ProtocolVersion, Capabilities: &queue.Capabilities{Machine: machine}}, &in); code != 201 {
+		t.Fatalf("the runner's sign-in: %d", code)
 	}
 	if code, raw := x.post("/api/v0/runners/pending/"+in.Login+"/approve", map[string]string{"code": in.Code}); code/100 != 2 {
 		t.Fatalf("approve: %d %s", code, raw)
 	}
 	var beat jobs.RunnerBeatReply
-	if code := call("POST", "/api/v0/runner/heartbeat", in.Token, jobs.RunnerBeat{Protocol: 19, Generation: 1, Probed: true, Capabilities: caps}, &beat); code != 200 {
+	if code := call("POST", "/api/v0/runner/heartbeat", in.Token, jobs.RunnerBeat{Protocol: jobs.ProtocolVersion, Generation: 1, Probed: true, Capabilities: caps}, &beat); code != 200 {
 		t.Fatalf("its report: %d", code)
 	}
 	start := func(name, box string) string {
@@ -263,16 +263,16 @@ func TestXProcAnOlderRunnerNeverGetsABoxedTurn(t *testing.T) {
 	take := func() jobs.TakenWork {
 		t.Helper()
 		var w jobs.TakenWork
-		if code := call("POST", "/api/v0/runner/take", in.Token, jobs.TakeRequest{Protocol: 19, Lane: queue.LaneInteractive}, &w); code != 200 && code != 204 {
+		if code := call("POST", "/api/v0/runner/take", in.Token, jobs.TakeRequest{Protocol: jobs.ProtocolVersion, Lane: queue.LaneInteractive}, &w); code != 200 && code != 204 {
 			t.Fatalf("take: %d", code)
 		}
 		return w
 	}
 	if w := take(); w.Job == nil || w.Job.Turn != open {
-		t.Fatalf("the older runner took %+v, want the turn with no box", w.Job)
+		t.Fatalf("the runner took %+v, want the turn with no box", w.Job)
 	}
 	if w := take(); w.Job != nil {
-		t.Fatalf("the older runner was handed turn %s, wall %q", w.Job.Turn, w.Job.Spec.Wall)
+		t.Fatalf("it was handed turn %s, wall %q", w.Job.Turn, w.Job.Spec.Wall)
 	}
 	if st := x.turnState(boxed); st != "submitted" {
 		t.Errorf("the boxed turn is %s, want it waiting", st)

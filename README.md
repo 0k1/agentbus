@@ -194,8 +194,8 @@ Install again the way you installed, then restart `agentbus up`:
 - **Homebrew:** `brew upgrade staysup/tap/agentbus`.
 
 Your sessions and settings stay as they are. If you run runners on other
-machines, upgrade them too. Control refuses a runner that is too old. Work with
-no folder waits until a runner of 0.7.5 or later can take it.
+machines, upgrade them too: from 0.7.6, control gives no work to a runner of an
+older release, and the machine's row says so.
 
 From 0.7.4 or 0.7.5: stop agentbus when no turn runs and no command waits, and run
 `upgrade076 ~/.local/share/agentbus` once, then start again. The program comes

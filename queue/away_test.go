@@ -144,7 +144,7 @@ func TestControlAwayPastTheLeaseFirstCall(t *testing.T) {
 			}
 		}},
 		{"notes, three hours", 3 * time.Hour, func(t *testing.T, q *Queue, r, other Runner, a Attempt) {
-			if _, err := q.AttemptNotes(r.ID, a.ID, 1, true); err != nil {
+			if _, err := q.AttemptNotes(r.ID, a.ID, 1); err != nil {
 				t.Fatalf("the first notes: %v", err)
 			}
 			if _, err := q.ClaimNotes(r.ID, a.ID, 1, nil); err != nil {
@@ -512,7 +512,7 @@ func TestControlAwayInsideOneTransactionJudgesOneInstant(t *testing.T) {
 			return err
 		}},
 		{"notes", func(q *Queue, r Runner, a Attempt) error {
-			_, err := q.AttemptNotes(r.ID, a.ID, 1, true)
+			_, err := q.AttemptNotes(r.ID, a.ID, 1)
 			return err
 		}},
 		{"claim of notes", func(q *Queue, r Runner, a Attempt) error {

@@ -3,7 +3,7 @@ package jobs
 // A call of an integration's local server (integration/local.go): its server is
 // on the machine where the turn runs, so the turn's runner makes the call. A
 // runner calls control and never the reverse, so the call rides what the runner
-// sends already, as a checkpoint ask does (queue/checkpoints.go):
+// sends already:
 //
 //   - the answer to the attempt's next heartbeat names it (AttemptBeat.LocalCalls),
 //     within Heartbeat, 2 seconds;
@@ -33,10 +33,6 @@ import (
 	"github.com/staysup/agentbus/integration"
 	"github.com/staysup/agentbus/queue"
 )
-
-// localProtocol is the first runner protocol whose runners read a local call from
-// control again before each request, so one whose turn was stopped sends no more.
-const localProtocol = 22
 
 // MaxLocalAnswer bounds the body of a local call's answer: a text of
 // integration.MaxMCPAnswer, 4 MiB, each byte of which JSON may write as six.
@@ -199,21 +195,6 @@ func (s *Server) LocalCall(ctx context.Context, turn string, call integration.Lo
 			return refuse(sent, why)
 		}
 	}
-}
-
-// localWaiting are the calls a heartbeat of attempt names to its runner. A runner
-// too old to make one never would, so each ends here.
-func (s *Server) localWaiting(rn queue.Runner, attempt string, protocol int) []string {
-	ids := s.local.waiting(attempt)
-	if protocol >= localProtocol {
-		return ids
-	}
-	for _, id := range ids {
-		if c, ok := s.local.take(attempt, id); ok {
-			c.end <- localEnd{why: "the runner " + rn.Name + " runs an older AgentBus, which cannot call a server on its own machine safely: update AgentBus there"}
-		}
-	}
-	return nil
 }
 
 // localNumber reads the attempt's number of a GET.

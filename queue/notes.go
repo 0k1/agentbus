@@ -504,10 +504,8 @@ func deliverNotes(tx *sql.Tx, team, session, turn string, ids []int64, now int64
 }
 
 // AttemptNotes are the notes the current attempt's turn may be given and has
-// not been (pendingNotes), for its start and heartbeat answers. messages
-// false leaves out messages' notes: a runner of a protocol before 13 neither
-// claims them nor names their sender (Codex review t_fce357b6dda49306, P2).
-func (q *Queue) AttemptNotes(runnerID, attemptID string, number int, messages bool) ([]Note, error) {
+// not been (pendingNotes), for its start and heartbeat answers.
+func (q *Queue) AttemptNotes(runnerID, attemptID string, number int) ([]Note, error) {
 	var out []Note
 	err := q.tx(func(tx *sql.Tx) error {
 		now := q.txNow()
@@ -515,12 +513,7 @@ func (q *Queue) AttemptNotes(runnerID, attemptID string, number int, messages bo
 		if err != nil {
 			return err
 		}
-		all, err := pendingNotes(tx, j, nanos(now))
-		for _, n := range all {
-			if messages || n.Message == "" {
-				out = append(out, n)
-			}
-		}
+		out, err = pendingNotes(tx, j, nanos(now))
 		return err
 	})
 	return out, err

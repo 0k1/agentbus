@@ -795,7 +795,7 @@ func TestDoneIsNotHeldByAMessageDeliveredAsANote(t *testing.T) {
 	if msg.Links.Steer != SteerOffered {
 		t.Fatalf("the message went in as %q, want a note", msg.Links.Steer)
 	}
-	notes, err := x.q.AttemptNotes(x.r.ID, ra.ID, ra.Number, true)
+	notes, err := x.q.AttemptNotes(x.r.ID, ra.ID, ra.Number)
 	if err != nil || len(notes) != 1 {
 		t.Fatalf("notes %+v %v", notes, err)
 	}

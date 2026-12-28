@@ -273,7 +273,7 @@ func TestAMessageOfAnotherRunIsATurnOfItsOwn(t *testing.T) {
 		// A turn of the message's runs waits too, so its note is written, and
 		// still never the working turn's.
 		message(t, x.q, busy.Session, steerSpec("", "more"), Links{From: Cause{Runs: c.message}})
-		notes, err := x.q.AttemptNotes(r.ID, at.ID, at.Number, true)
+		notes, err := x.q.AttemptNotes(r.ID, at.ID, at.Number)
 		if err != nil || (len(notes) > 0) != c.note {
 			t.Errorf("%s: the turn is given %d notes %v", c.name, len(notes), err)
 		}

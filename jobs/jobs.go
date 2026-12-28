@@ -265,13 +265,15 @@ const (
 // call of a server on its own machine from control again before each request
 // (localcall.go), so none leaves once its turn was stopped. One of 20 or 21 reads
 // it once, so control hands it no such call: its next heartbeat ends the call,
-// with why. Control still takes runners of 13 to 21, for everything else.
+// with why. Control takes no runner before 22 (MinProtocol): since 0.7.6 the runner
+// says what of a copy is recorded and what an update left there, and one of 21
+// does neither, so an apply could miss work or bring older content back.
 const ProtocolVersion = 22
 
-// MinProtocol is the oldest runner protocol control takes. A runner of
-// MinProtocol to ProtocolVersion speaks the same routes and fields; only
-// what a body piece holds differs, and control reads both.
-const MinProtocol = 13
+// MinProtocol is the oldest runner protocol control gives work. An older runner is
+// refused at its take and its sign-in, and its row says to update AgentBus there
+// (refuseProtocol). What it took before control was updated it may still end.
+const MinProtocol = 22
 
 // speaks says control takes a runner of protocol p.
 func speaks(p int) bool { return p >= MinProtocol && p <= ProtocolVersion }
@@ -1252,9 +1254,7 @@ func (s *Server) take(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 // AttemptCall is the body of start and heartbeat: the attempt's number.
 type AttemptCall struct {
 	Number int `json:"number"`
-	// Protocol: the runner protocol the runner speaks, from 13. A runner
-	// that sends none (before 13) is given no message's note: it would
-	// neither claim it nor name its sender.
+	// Protocol: the runner protocol the runner speaks.
 	Protocol int `json:"protocol,omitempty"`
 	// Checkpoints is what a runner of 0.7.5 answers a control of 0.7.5 that
 	// asked it for a checkpoint. One cut off with an answer not sent, whose
@@ -1387,7 +1387,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 			default:
 				st.Settings = rules
 			}
-			if st.Notes, err = s.cfg.Queue.AttemptNotes(rn.ID, a.ID, a.Number, b.Protocol >= 13); err != nil {
+			if st.Notes, err = s.cfg.Queue.AttemptNotes(rn.ID, a.ID, a.Number); err != nil {
 				s.queueError(w, err)
 				return
 			}
@@ -1472,7 +1472,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, rn queue.Runn
 		s.queueError(w, err)
 		return
 	}
-	notes, err := s.cfg.Queue.AttemptNotes(rn.ID, r.PathValue("id"), b.Number, b.Protocol >= 13)
+	notes, err := s.cfg.Queue.AttemptNotes(rn.ID, r.PathValue("id"), b.Number)
 	if err != nil {
 		s.queueError(w, err)
 		return
@@ -1483,7 +1483,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, rn queue.Runn
 		return
 	}
 	writeJSON(w, http.StatusOK, AttemptBeat{LeaseUntil: until, Cancel: c, Notes: notes, Update: update,
-		LocalCalls: s.localWaiting(rn, r.PathValue("id"), b.Protocol)})
+		LocalCalls: s.local.waiting(r.PathValue("id"))})
 }
 
 // NoteClaim is the body of a notes claim, and its answer: the notes that

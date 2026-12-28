@@ -353,7 +353,7 @@ func TestHiddenMessageIsAskedOnlyOnceItShows(t *testing.T) {
 			fin := queue.Finish{Status: queue.Finished, Session: a.Session, Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: a.ID}}
 			switch how {
 			case "taken in":
-				notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true)
+				notes, err := q.AttemptNotes(r.ID, at.ID, at.Number)
 				if err != nil || len(notes) != 1 {
 					t.Fatalf("notes %+v %v", notes, err)
 				}

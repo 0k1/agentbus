@@ -111,20 +111,12 @@ func refusedWhy(t *testing.T, g localGot) *integration.Refused {
 	return ref
 }
 
-// A call never waits for a runner that cannot make it: one too old says so by its
-// next heartbeat, and a turn that ends, or has no runner, ends it.
+// A call never waits for a runner that cannot make it: a turn that ends, or has no
+// runner, ends it.
 func TestALocalCallNeverHangs(t *testing.T) {
 	w := newLocalWorld(t)
-	done := w.ask(context.Background())
-	if ids := w.beat(localProtocol - 1); ids != nil {
-		t.Fatalf("an older runner is named %v", ids)
-	}
-	if r := refusedWhy(t, testwait.Recv(t, "an older runner's end", done)); !r.NotSent || !strings.Contains(r.Why, "runs an older AgentBus") {
-		t.Fatalf("%+v", r)
-	}
-
 	ctx, cancel := context.WithCancel(context.Background())
-	done = w.ask(ctx)
+	done := w.ask(ctx)
 	cancel()
 	if r := refusedWhy(t, testwait.Recv(t, "the agent's own end", done)); !r.NotSent {
 		t.Fatalf("%+v", r)

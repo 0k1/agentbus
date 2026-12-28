@@ -3,9 +3,7 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,13 +11,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/staysup/agentbus/integration"
-	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -93,11 +89,10 @@ func newDeskServer(t *testing.T) *deskServer {
 }
 
 // deskProxy is what stands between the runner and control: it can hold the
-// runner's read of a call, and make its heartbeats those of an older runner.
+// runner's read of a call.
 type deskProxy struct {
 	srv  *httptest.Server
 	hold atomic.Pointer[chan struct{}]
-	old  atomic.Bool
 	read chan struct{} // the runner asked for a call that is held
 	// beats, when set, holds every heartbeat until it is closed; beating has the
 	// path of each that is held.
@@ -122,12 +117,6 @@ func newDeskProxy(t *testing.T, base string) *deskProxy {
 		if h := p.beats.Load(); h != nil && attempt && strings.HasSuffix(r.URL.Path, "/heartbeat") {
 			p.beating <- r.URL.Path
 			<-*h
-		}
-		if p.old.Load() && attempt && strings.HasSuffix(r.URL.Path, "/heartbeat") {
-			b, _ := io.ReadAll(r.Body)
-			b = bytes.Replace(b, fmt.Appendf(nil, `"protocol":%d`, jobs.ProtocolVersion), []byte(`"protocol":21`), 1)
-			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(b)), int64(len(b))
-			r.Header.Set("Content-Length", strconv.Itoa(len(b)))
 		}
 		rp.ServeHTTP(w, r)
 	}))
@@ -203,7 +192,7 @@ func deskCall(t *testing.T, base, tok, tool string) (string, bool) {
 // A local server is called by the runner of the turn, never by control: with the
 // runner's read of a call held, nothing reaches the server. Nobody asks it
 // anything before a turn lists its tools. A refused level reaches no runner. An
-// answer over the limit, an older runner and a server that has stopped each end the
+// answer over the limit and a server that has stopped each end the
 // call with why, and the record has it.
 func TestXProcALocalServerIsCalledByTheTurnsRunner(t *testing.T) {
 	t.Parallel()
@@ -263,13 +252,6 @@ func TestXProcALocalServerIsCalledByTheTurnsRunner(t *testing.T) {
 		}
 	}
 	refused("an answer over the limit", "big", "the answer of "+where+" is larger than AgentBus takes (4 MiB)")
-	p.old.Store(true)
-	was = d.got.Load()
-	refused("an older runner", "look", "the runner far runs an older AgentBus")
-	if d.got.Load() != was {
-		t.Error("an older runner made the call")
-	}
-	p.old.Store(false)
 	f.endTurn(t, st)
 
 	// A key that only reads lists only the reading tools, and its call of another
