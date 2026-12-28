@@ -2891,14 +2891,13 @@ func revokedJob(tx *sql.Tx, team, id string, now time.Time) (bool, error) {
 	if !errors.Is(err, ErrTreeRevoked) {
 		return false, err
 	}
-	return true, endRefused(tx, id, err, now)
+	return true, endRefused(tx, id, now)
 }
 
-// endRefused ends queued job id as cancelled, reason revoked: ended, an
-// ErrTreeRevoked, says which key had ended, and its result names it. The
-// one-time upgrade ends what 0.7.2 had refused with it too.
-func endRefused(tx *sql.Tx, id string, ended error, now time.Time) error {
-	res, _ := json.Marshal(Result{Refused: endedWhy(ended), Status: 403})
+// endRefused ends queued job id as cancelled, reason revoked, as a key it needs
+// has ended.
+func endRefused(tx *sql.Tx, id string, now time.Time) error {
+	res, _ := json.Marshal(Result{Refused: keyEnded, Status: 403})
 	if _, err := tx.Exec(`UPDATE jobs SET state = ?, cancel = 1, reason = ?, result = ?, updated = ?, ended = ? WHERE id = ?`,
 		Cancelled, ReasonRevoked, string(res), nanos(now), nanos(now), id); err != nil {
 		return fmt.Errorf("queue: write job: %w", err)
@@ -4006,6 +4005,10 @@ func (q *Queue) CancelBy(team, id, by string) (Job, error) {
 	return out, nil
 }
 
+// noteHeldSQL says whether a working turn holds the note of a job, by the index of
+// those that are held: the end of a key asks it of every job it stops.
+const noteHeldSQL = `SELECT EXISTS(SELECT 1 FROM notes WHERE team = ? AND job = ? AND claimed IS NOT NULL AND delivered IS NULL)`
+
 // cancelTx is Cancel inside tx, at now: a queued job ends cancelled, a taken
 // or running one is marked for its runner to stop, an ended one is left as
 // it is. A queued message whose note a working turn claimed is ErrClaimed:
@@ -4023,7 +4026,7 @@ func cancelTx(tx *sql.Tx, team, id string, now int64) error {
 	switch state {
 	case Queued:
 		var held bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM notes WHERE team = ? AND job = ? AND claimed IS NOT NULL AND delivered IS NULL)`, team, id).Scan(&held); err != nil {
+		if err := tx.QueryRow(noteHeldSQL, team, id).Scan(&held); err != nil {
 			return fmt.Errorf("queue: read notes: %w", err)
 		}
 		if held {

@@ -4,4 +4,5 @@
   leaves out its maker alike. So it is with the key an automation belongs to
   (`key`, and `key_id` on its events), the key a run acts with, and the key an
   on asks with, a timer's too: each is named to whoever acts with it and to who
-  may read it. A refusal because a key has ended names that key alike.
+  may read it. A refusal because a key has ended names
+  that key alike; one that is kept, as a turn's error, names none.

@@ -1313,7 +1313,7 @@ type failingWithLive struct {
 	err error
 }
 
-func (f *failingWithLive) WithLive(string, string, func() error) error { return f.err }
+func (f *failingWithLive) WithLive(string, []string, func() error) error { return f.err }
 
 // TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry walks every non-GET,
 // non-public, non-self route in routes. For each route it sends a valid write

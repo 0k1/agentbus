@@ -606,8 +606,11 @@ func TestTheEndOfAKeyStopsItsWork(t *testing.T) {
 			t.Errorf("%s is made below it: %v", what, err)
 		}
 	}
-	if why, err := x.q.DeliverRun(DefaultTeam, RunResult{Automation: "b", Run: "ar_3", Maker: Maker{Session: step.Session, Turn: step.Turn}, Prompt: "p"}, nil, nil); err != nil || !strings.Contains(why, "has ended") {
-		t.Errorf("a result is delivered below it: %q %v", why, err)
+	if why, err := x.q.DeliverRun(DefaultTeam, RunResult{Automation: "b", Run: "ar_3", Maker: Maker{Session: step.Session, Turn: step.Turn}, Prompt: "p"}, nil, nil); err != nil || why != keyEnded+", so the result was not delivered" {
+		t.Errorf("a result is delivered below it, or why not names the key: %q %v", why, err)
+	}
+	if why, err := x.q.onMayStart(DefaultTeam, Maker{Key: above.ID}, Spec{AgentID: "claude"}); err != nil || why != keyEnded+", so the result was not delivered" {
+		t.Errorf("an on of the ended key: %q %v", why, err)
 	}
 	held(beside)
 	if _, err := x.below(askedBy(other)); err != nil {

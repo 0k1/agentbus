@@ -444,7 +444,7 @@ func (a *API) mendStarts() error {
 		}
 		half := false
 		// In the hold of the queue's lock, so an add under way is over.
-		err := a.cfg.Queue.WithLive(queue.DefaultTeam, "control", func() error {
+		err := a.cfg.Queue.WithLive(queue.DefaultTeam, nil, func() error {
 			ons, err := a.cfg.Queue.AutomationOns(queue.DefaultTeam, []string{m.ID})
 			half = len(ons) == 0
 			return err

@@ -773,22 +773,28 @@ func TestNoTurnOfARunStartsOnceItsKeyEnded(t *testing.T) {
 
 // endsKey ends key id by the hand of the environment's own key, in the queue alone: the
 // record and the reactor have not heard of it.
-func (x *autoEnv) endsKey(t *testing.T, id string) {
+func (x *autoEnv) endsKey(t *testing.T, id string) { x.endsKeyBy(t, id, x.keyID(t)) }
+
+// endsKeyBy is endsKey by the hand of key who.
+func (x *autoEnv) endsKeyBy(t *testing.T, id, who string) {
 	t.Helper()
-	by := json.RawMessage(`{"kind":"person","key_id":"` + x.keyID(t) + `"}`)
+	by := json.RawMessage(`{"kind":"person","key_id":"` + who + `"}`)
 	if _, err := x.q.RevokeKeyBy(queue.DefaultTeam, id, "", by, x.at); err != nil {
 		t.Fatal(err)
 	}
 }
 
 // stoppedByEnd says run was stopped by who ended its key.
-func (x *autoEnv) stoppedByEnd(t *testing.T, run string) {
+func (x *autoEnv) stoppedByEnd(t *testing.T, run string) { x.stoppedByEndOf(t, run, x.keyID(t)) }
+
+// stoppedByEndOf is stoppedByEnd, by the hand of key who.
+func (x *autoEnv) stoppedByEndOf(t *testing.T, run, who string) {
 	t.Helper()
 	if v := x.view(t, run); v.State != "canceled" || v.Error != stepKeyEnded {
 		t.Errorf("the run is %s, %q", v.State, v.Error)
 	}
-	if evs, err := x.store.EventsByID(runEndedID(run)); err != nil || len(evs) != 1 || evs[0].By == nil || evs[0].By.KeyID != x.keyID(t) {
-		t.Errorf("stopped by %+v %v", evs, err)
+	if evs, err := x.store.EventsByID(runEndedID(run)); err != nil || len(evs) != 1 || evs[0].By == nil || evs[0].By.KeyID != who {
+		t.Errorf("stopped by %+v %v, want %s", evs, err, who)
 	}
 }
 
@@ -864,6 +870,109 @@ func TestARunWaitsForWhoEndedItsKey(t *testing.T) {
 	}
 	x.loop(t)
 	x.stoppedByEnd(t, run)
+}
+
+// A key ends once the reactor has chosen how its run ends, and before that is written:
+// the run ends as stopped, by who ended the key, however it would have ended, and
+// stays so when control starts again. It is the same for the key of a run above it.
+func TestAKeyThatEndsAsItsRunDoesIsTheRunsEnd(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"completed", "failed"} {
+		for _, above := range []bool{false, true} {
+			x := newAutoEnv(t)
+			key := makeKeyWith(t, x, token, `{}`)
+			x.add(t, gapScan)
+			var up, run string
+			if above {
+				x.added(t, key.Key, runsAnother("upper", "gap_scan"), nil)
+				up = x.run(t, token, "upper", `{}`)
+				run = x.nRuns(t, "gap_scan", 1)[0].ID
+			} else {
+				run = x.run(t, key.Key, "gap_scan", `{}`)
+			}
+			ends := 0
+			x.r.stopAt = func(point, _ string) bool {
+				if point == pointEnds {
+					if ends++; ends == 1 {
+						x.endsKey(t, key.ID)
+					}
+				}
+				return false
+			}
+			if state == "completed" {
+				x.finish(t, x.theTurn(t, run, "scan"), "a reply", "")
+				x.finish(t, x.theTurn(t, run, "file"), "filed", "")
+			} else {
+				x.finish(t, x.theTurn(t, run, "scan"), "", "it broke")
+			}
+			if ends != 1 {
+				t.Fatalf("%s: the reactor chose an end %d times", state, ends)
+			}
+			x.restart(t, nil)
+			x.loop(t)
+			x.stoppedByEnd(t, run)
+			if above {
+				x.stoppedByEnd(t, up)
+			}
+		}
+	}
+}
+
+// Of two keys of a run that have ended, the first that did is the cause, whichever is
+// asked first: two of its own, or two in the chain of one. While the record holds the
+// later end alone the run waits, and a person's stop does not take its place.
+func TestTheFirstKeyToEndIsTheCause(t *testing.T) {
+	t.Parallel()
+	for _, chain := range []bool{false, true} {
+		x := newAutoEnv(t)
+		first := makeKeyWith(t, x, token, `{}`)
+		later, adds := makeKeyWith(t, x, token, `{}`), first.Key
+		if chain {
+			later, adds = makeKeyWith(t, x, first.Key, `{}`), token
+		}
+		x.added(t, adds, gapScan, nil)
+		run := x.run(t, later.Key, "gap_scan", `{}`)
+		x.endsKeyBy(t, first.ID, "key_first")
+		x.at = x.at.Add(time.Second)
+		x.endsKeyBy(t, later.ID, "key_later")
+		if _, err := x.store.AppendOnce(event.Event{ID: "evt_kr_" + later.ID, Kind: event.KeyRevoked, Time: x.at, KeyID: later.ID, By: &event.By{Kind: "person", KeyID: "key_later"}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := x.r.advance(run); err != nil {
+			t.Fatal(err)
+		}
+		if code, raw := with(t, x.env, token, "POST", "/api/v0/automations/runs/"+run+"/stop", ""); code != http.StatusConflict {
+			t.Errorf("chain %v: a stop once the key ended: %d %s", chain, code, raw)
+		}
+		if evs, err := x.store.EventsByID(runEndedID(run)); err != nil || len(evs) != 0 {
+			t.Errorf("chain %v: the run ended before its cause was in the record: %+v %v", chain, evs, err)
+		}
+		x.loop(t)
+		x.stoppedByEndOf(t, run, "key_first")
+	}
+}
+
+// What is stored names no key that ended, as who reads it may not read the key: here
+// the error of a turn that never started.
+func TestAStoredRefusalNamesNoKey(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	parent := makeKeyAs(t, x.env, token, "parent")
+	if code, raw := with(t, x.env, parent.Key, "POST", "/api/v0/agents", `{"name":"Below","harness":"claude","access":"subscription","mode":"copy"}`); code != http.StatusCreated {
+		t.Fatalf("save an agent: %d %s", code, raw)
+	}
+	x.finish(t, turnJob(t, x.env, x.session(t, "Writer").Turn), "ready", "") // the runner is there
+	waits := x.session(t, "Below")
+	x.endsKey(t, parent.ID)
+	for _, lane := range []queue.Lane{queue.LaneInteractive, queue.LaneDelegated} {
+		if j, _, ok, _, err := x.q.Take(x.runner, time.Minute, lane); err != nil || ok {
+			t.Fatalf("took %s %v", j.Turn, err)
+		}
+	}
+	code, raw := with(t, x.env, token, "GET", "/api/v0/turns/"+waits.Turn, "")
+	if code != http.StatusOK || !strings.Contains(raw, "a key this needs has ended") || strings.Contains(raw, "(parent)") || strings.Contains(raw, parent.ID) {
+		t.Errorf("the turn: %d %s", code, raw)
+	}
 }
 
 // A runner's take asks nothing of control's record: when that cannot be read, a turn

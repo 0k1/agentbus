@@ -195,6 +195,7 @@ func TestStopReadsUseTheirIndexes(t *testing.T) {
 		{openWorkSQL, []any{carryRun, `["ar_x"]`, DefaultTeam}, "carries_name (kind=? AND name=?)"},
 		{stopOnsSQL, []any{1, OnRunStopped, carryRun, `["ar_x"]`, DefaultTeam}, "carries_name (kind=? AND name=?)"},
 		{turnCarriesSQL, []any{"t_x", DefaultTeam}, "jobs_turn (turn=?)"},
+		{noteHeldSQL, []any{DefaultTeam, "job_x"}, "notes_held (team=? AND job=?)"},
 		{turnStoppedSQL, []any{"t_x", DefaultTeam}, "jobs_turn (turn=?)"},
 		{onCarriesSQL, []any{"on_x", DefaultTeam}, "SEARCH c USING PRIMARY KEY (id=?)"},
 	} {
@@ -214,7 +215,9 @@ func TestStopReadsUseTheirIndexes(t *testing.T) {
 		if err := closeRows(rows); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(strings.Join(plan, "|"), c.want) || slices.ContainsFunc(plan, func(d string) bool { return strings.HasPrefix(d, "SCAN") && !strings.HasPrefix(d, "SCAN json_each") }) {
+		if !strings.Contains(strings.Join(plan, "|"), c.want) || slices.ContainsFunc(plan, func(d string) bool {
+			return strings.HasPrefix(d, "SCAN") && !strings.HasPrefix(d, "SCAN json_each") && d != "SCAN CONSTANT ROW"
+		}) {
 			t.Errorf("%s: %q", c.query, plan)
 		}
 	}

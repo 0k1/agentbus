@@ -364,7 +364,7 @@ agent makes no keys, unless you take `forbid permissions` off its key.
 Revoking a key ends it and every key and agent made below it, from their next use.
 `GET /api/v0/keys/{id}/made` lists them first. Apart from them it lists the turns that key asked for,
 which go on, for you to stop. An agent whose key ended, or that you removed, takes no new turn: the
-refusal names the key.
+refusal names the key to a caller that may read it.
 
 An assistant outside uses the same key with the tool server, `POST /api/v0/mcp`
 (MCP over HTTP), and the header `Authorization: Bearer <key>`. It lists

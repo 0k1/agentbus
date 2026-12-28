@@ -237,7 +237,7 @@ func (q *Queue) CreateKeyBy(team, name string, signIn bool, spec policy.Spec, ma
 			return err
 		}
 		if err := live(tx, team, []string{madeBy, maker}); errors.Is(err, ErrTreeRevoked) {
-			return fmt.Errorf("%w: %w", ErrMakerRevoked, err) // it names the key that ended
+			return fmt.Errorf("%w: %w", ErrMakerRevoked, err) // it holds the key that ended
 		} else if err != nil {
 			return err
 		}

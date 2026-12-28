@@ -253,7 +253,7 @@ func agentKeyOf(t *testing.T, x *xproc, agent string) string {
 // their agents' keys. The running turn finishes, its own call after the revoke
 // works and so does its ask, and the waiting turn runs. The key the turn made is
 // below its agent's key, so it works until that agent is removed. That ends a
-// waiting turn of the agent, naming the key, while its running one finishes.
+// waiting turn of the agent, and says why, naming no key, while its running one finishes.
 func TestXProcRevokedKeysTurnsFinish(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -315,12 +315,16 @@ func TestXProcRevokedKeysTurnsFinish(t *testing.T) {
 			t.Errorf("the %s turn: %s, want %s", name, s, want)
 		}
 	}
-	// keyNamed says turn st's record names the key that ended it.
-	keyNamed := func(name string, st turnStart, key string) {
+	// saysWhy says turn st's record says that a key ended it, and not which.
+	saysWhy := func(name string, st turnStart, key string) {
 		t.Helper()
 		waitFor(t, "the "+name+" turn's end in the record", func() bool {
 			_, raw := x.get("/api/v0/turns/" + st.Turn)
-			return strings.Contains(string(raw), key)
+			var v struct{ Turn struct{ Error string } }
+			if json.Unmarshal(raw, &v) == nil && strings.Contains(v.Turn.Error, key) {
+				t.Errorf("the %s turn's error names the key: %s", name, v.Turn.Error)
+			}
+			return strings.Contains(v.Turn.Error, "a key this needs has ended")
 		})
 	}
 
@@ -386,7 +390,7 @@ func TestXProcRevokedKeysTurnsFinish(t *testing.T) {
 	}
 	ended("removed agent's running", byBelow, queue.TurnCompleted)
 	ended("removed agent's waiting", queued, queue.TurnCanceled)
-	keyNamed("removed agent's waiting", queued, leadKey)
+	saysWhy("removed agent's waiting", queued, leadKey)
 	if _, err := os.Stat(out("never2")); err == nil {
 		t.Error("the removed agent's waiting turn ran")
 	}

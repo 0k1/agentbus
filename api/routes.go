@@ -161,7 +161,7 @@ var (
 	stopping    = fail(http.StatusServiceUnavailable, "The service is stopping.")
 	badRequest  = fail(http.StatusBadRequest, "The request is refused; error says why.")
 	// A folder job a turn asks for (writeJobKeyEnded).
-	jobKeyEnded = fail(http.StatusForbidden, "The key of the agent whose turn asks, or one above it, has ended: error names it. Nothing was done.")
+	jobKeyEnded = fail(http.StatusForbidden, "The key of the agent whose turn asks, or one above it, has ended: error names that key to a caller that may read it (getKey). Nothing was done.")
 	noSession   = fail(http.StatusNotFound, "No such session.")
 	mismatch    = ok(http.StatusConflict, StoreMismatch{}, "The cursor belongs to another store. Start over from the snapshot.")
 
@@ -271,7 +271,7 @@ var routes = slices.Concat([]route{
 		// was removed in 0.6.8 (410): no shortcuts in the API.
 		wrappable: true,
 		replies: []reply{ok(202, Started{}, "The turn: working, or submitted and waiting behind jobs in its workspace's lane (ahead says how many), or, for delegated work, for a place."), turnRefused,
-			fail(403, "A turn token's request is refused: error says why, such as a cap on asked work. Or a key the turn needs has ended: the agent's own, one above it, or the asking turn's; error names the key. Or the agent was removed."),
+			fail(403, "A turn token's request is refused: error says why, such as a cap on asked work. Or a key the turn needs has ended: the agent's own, one above it, or the asking turn's; error names that key to a caller that may read it (getKey). Or the agent was removed."),
 			fail(404, "This service keeps no queue, or the session sent has no events."),
 			fail(409, "A folder name names two or more folders, or with folder_ref a machine name names two or more machines: error names each, and nothing is made. Or the session sent is closed, it already has turns and an agent's turn token sent agent shell, its machine was removed, or the idempotency key names another turn; or the agent's mode gives it less room than the session's workspace (a copy agent in a direct workspace), when error names the agent, both modes and how to change the agent's mode. A session whose turn is working is not refused: the new turn waits in the workspace lane (submitted)."),
 			fail(http.StatusGone, "The body sent delivery, removed in 0.6.8: register an on over the session (POST /api/v0/ons) instead."),
@@ -445,7 +445,7 @@ var routes = slices.Concat([]route{
 			"The reply waits up to 15 seconds for that machine. The answer is kept nowhere: each request asks the machine again.",
 		query: []param{{name: "session", doc: turnSessionDoc}},
 		replies: []reply{ok(200, TurnProcesses{}, "The processes the turn started that run now."), badRequest,
-			fail(403, "The caller's key may not read this turn's session. Or the asking turn's agent's key, or one above it, has ended: error names it."),
+			fail(403, "The caller's key may not read this turn's session. Or the asking turn's agent's key, or one above it, has ended: error names that key to a caller that may read it (getKey)."),
 			fail(404, "No such turn."),
 			fail(409, "The machine's runner could not list its processes, or it runs a build of AgentBus before this route; error says why."),
 			tooMany, fail(503, "The machine that ran the turn is offline: its runner has not been seen for a minute."),
@@ -653,7 +653,7 @@ var routes = slices.Concat([]route{
 			"It is an on over the session (GET /api/v0/ons lists it, by the opening turn), as POST /api/v0/ons would make it, and that turn may remove it with DELETE /api/v0/ons/{id}. A retry with idempotency_key makes no second one. A session an API key opens reports to no session.",
 		body: SessionRequest{},
 		replies: createReplies(ok(201, CreateSessionResponse{}, "The session."), ok(202, MachineAction{}, "A session made from a typed folder: its check (kind folder.check) is queued, and its machine's runner has not registered the folder yet. Send the same request again."), fail(404, "No such workspace (none made, and no folder check of this service makes it), or this service keeps no queue."),
-			fail(403, "A turn token with no workspace to create a session in, or, for a turn that works in a copy, a workspace that is not its own or one its session made, or a folder that is not its workspace's. Or the asking turn's agent's key, or one above it, has ended: error names it."), tooMany,
+			fail(403, "A turn token with no workspace to create a session in, or, for a turn that works in a copy, a workspace that is not its own or one its session made, or a folder that is not its workspace's. Or the asking turn's agent's key, or one above it, has ended: error names that key to a caller that may read it (getKey)."), tooMany,
 			fail(503, "A typed folder's machine (the one named, or every machine) is offline: error says which. Send it again once the machine's runner runs.")),
 		// The handler checks the named workspace exists (404).
 		serve: plain((*API).createSession)},
@@ -791,7 +791,7 @@ var routes = slices.Concat([]route{
 			"The agent records once what it was made from: the reply and every later read carry from {package, version}, read-only, and the create's settings.changed event carries the same under package {package, version}. " +
 			"Nothing compares it with a newer package, or updates the agent or its key from it; a newer package is a new agent to make.",
 		body:    NewAgent{},
-		replies: []reply{ok(201, SavedAgent{}, "Saved."), badRequest, fail(403, "The caller's policy refuses createAgent, or a key above does not cover a line of policy, or of the package's needs.policy: rule names it. Or the caller is a turn whose agent's key has ended: error names the key."), fail(404, "This service keeps no saved agents."), fail(409, "Too many agents."), storeFailed},
+		replies: []reply{ok(201, SavedAgent{}, "Saved."), badRequest, fail(403, "The caller's policy refuses createAgent, or a key above does not cover a line of policy, or of the package's needs.policy: rule names it. Or the caller is a turn whose agent's key has ended: error names that key to a caller that may read it (getKey)."), fail(404, "This service keeps no saved agents."), fail(409, "Too many agents."), storeFailed},
 		serve:   plain((*API).createSaved)},
 	{method: "GET", path: "/api/v0/agents/{id}", op: "getAgent", level: policy.Read, in: inNone, res: policy.Agent,
 		idDoc:   "A saved agent's id. Another shape gets 404.",
@@ -958,7 +958,7 @@ var routes = slices.Concat([]route{
 		doc:     machineActionsDoc(),
 		body:    MachineActionRequest{},
 		replies: []reply{ok(202, MachineAction{}, "The action, queued."), badRequest,
-			fail(403, "The token's grant does not hold the kind's class, or a turn that works in a copy asked, which has no machine but its own copy. Or the asking turn's agent's key, or one above it, has ended: error names it."),
+			fail(403, "The token's grant does not hold the kind's class, or a turn that works in a copy asked, which has no machine but its own copy. Or the asking turn's agent's key, or one above it, has ended: error names that key to a caller that may read it (getKey)."),
 			fail(404, "This service keeps no queue."), fail(409, "idempotency_key already asked for another action, or on another machine."),
 			tooMany, fail(503, "The machine named, or every machine, is offline."), storeFailed},
 		serve: plain((*API).startMachineAction)},

@@ -410,7 +410,7 @@ func (q *Queue) deliver(team, toSession string, maker Maker, d delivery, to func
 	case err == nil:
 		return made.ID, "", nil
 	case errors.Is(err, ErrTreeRevoked):
-		return "", endedWhy(err) + ", so the result was not delivered", nil
+		return "", keyEnded + ", so the result was not delivered", nil
 	case errors.Is(err, ErrNoAgentKey):
 		return "", "the session's agent is not a saved agent, so the result was not delivered", nil
 	case errors.Is(err, ErrRunEnded):

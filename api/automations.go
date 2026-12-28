@@ -419,10 +419,10 @@ func (a *API) getAutomation(w http.ResponseWriter, r *http.Request, name string)
 }
 
 // endAutomation is the whole removal of the automation of, as its add recorded
-// it, asked by ref, a key or a turn, or "" for control: its ons end,
-// the record holds that it is removed, and its open runs end stopped, all in one
-// hold of the queue's lock, with the queue's commit last; then what is below those
-// runs is stopped. No run of it starts once the record holds its removal.
+// it, asked by ref, a key or a turn, or "" for control: its ons end and the record
+// holds that it is removed, in one hold of the queue's lock, with the queue's commit
+// last; then its open runs end stopped, and what is below them is stopped. No run of
+// it starts once the record holds its removal.
 //
 // Each part is safe to repeat, and does nothing the second time. So it is the one
 // way an automation is removed: the reactor does it again from the record for each
@@ -434,26 +434,26 @@ func (a *API) endAutomation(of *event.Automation, ref, why string, by *event.By)
 			Automation: &event.Automation{ID: of.ID, Name: of.Name}}); err != nil {
 			return err
 		}
-		if err := a.removalWrote(); err != nil {
-			return err
-		}
-		open, err := a.cfg.Store.OpenRunsBelow(of.ID)
-		if err != nil {
-			return err
-		}
-		for _, run := range open {
-			if _, err := a.cancelRun(run.Automation, automationGone, by); err != nil {
-				return err
-			}
-			ended = append(ended, run.Automation.Run)
-		}
-		return nil
+		return a.removalWrote()
 	})
 	if err == nil {
 		err = a.removalWrote()
 	}
 	if err != nil {
 		return err
+	}
+	open, err := a.cfg.Store.OpenRunsBelow(of.ID)
+	if err != nil {
+		return err
+	}
+	for _, run := range open {
+		stopped, err := a.cancelRun(run.Automation, automationGone, by, "")
+		if err != nil {
+			return err
+		}
+		if stopped {
+			ended = append(ended, run.Automation.Run)
+		}
 	}
 	for _, run := range ended {
 		_ = a.cfg.Queue.StopRun(queue.DefaultTeam, run) // the reactor does it again from the run's end

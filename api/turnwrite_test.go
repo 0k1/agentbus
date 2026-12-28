@@ -68,7 +68,7 @@ func TestTurnRouteDoesNotWaitForAWrite(t *testing.T) {
 	}
 	entered, release, held := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	go func() {
-		held <- e.q.WithLive(queue.DefaultTeam, holder.ID, func() error {
+		held <- e.q.WithLive(queue.DefaultTeam, []string{holder.ID}, func() error {
 			close(entered)
 			<-release
 			return nil

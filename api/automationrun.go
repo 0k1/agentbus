@@ -138,10 +138,9 @@ func (a *API) keysOf(of *event.Automation) ([]string, error) {
 	return []string{of.KeyID, added[0].Automation.KeyID}, nil
 }
 
-// stopIfKeyEnded ends the run of once a key it belongs to has ended, by who ended
-// that key. over says that one has: its work is stopped already (queue/carries.go),
-// and nothing else ends the run. While the record does not hold the key's end the
-// run waits for it: that event leads here again (reactor.keyEnded).
+// stopIfKeyEnded ends the run of once a key it belongs to has ended. over says that
+// one has: its work is stopped already (queue/carries.go), and nothing else ends the
+// run (endRun).
 func (a *API) stopIfKeyEnded(of *event.Automation) (over bool, err error) {
 	keys, err := a.runKeys(append([]string{of.Run}, of.Runs...))
 	for _, key := range keys {
@@ -149,18 +148,11 @@ func (a *API) stopIfKeyEnded(of *event.Automation) (over bool, err error) {
 			err = a.cfg.Queue.Live(queue.DefaultTeam, key)
 		}
 	}
-	var ended *queue.KeyEnded
-	if !errors.As(err, &ended) {
+	if !errors.Is(err, queue.ErrTreeRevoked) {
 		return false, err
 	}
-	evs, err := a.cfg.Store.EventsByID("evt_kr_" + ended.ID)
-	if err != nil || len(evs) == 0 {
-		return true, err
-	}
-	return true, a.cfg.Queue.WithLive(queue.DefaultTeam, "control", func() error {
-		_, err := a.cancelRun(of, stepKeyEnded, evs[0].By)
-		return err
-	})
+	_, err = a.cancelRun(of, stepKeyEnded, nil, "")
+	return true, err
 }
 
 // runStopped is queue.RunStopped, from the record.
@@ -187,18 +179,45 @@ func (w reason) author() *event.ErrorOf {
 	return &w.of
 }
 
-// endRun writes the end of the run of, once: stored is false when it had ended.
-func (a *API) endRun(of *event.Automation, state, step string, why reason, outputs json.RawMessage, by *event.By) (stored bool, err error) {
-	return a.cfg.Store.AppendOnce(event.Event{ID: runEndedID(of.Run), Kind: event.AutomationRunEnded, Time: a.cfg.Now().UTC(), State: state, Error: why.text, ErrorOf: why.author(), By: by,
-		Automation: &event.Automation{ID: of.ID, Name: of.Name, Run: of.Run, Step: step, Outputs: outputs}})
+// endRun writes the end of the run of, once, and nothing else writes one: in a hold
+// of the queue's lock in which every key the run belongs to lives, and ref, the key or
+// turn that asks, "" for control (else a queue.ErrTreeRevoked). Once one of the run's
+// has ended, that is its end, whatever was asked for: the first that ended, by who
+// ended it. While the record does not hold that key's end the run waits for it: the
+// event leads here again (reactor.keyEnded).
+func (a *API) endRun(of *event.Automation, state, step string, why reason, outputs json.RawMessage, by *event.By, ref string) error {
+	keys, err := a.runKeys(append([]string{of.Run}, of.Runs...))
+	if err != nil {
+		return err
+	}
+	write := func() error {
+		_, err := a.cfg.Store.AppendOnce(event.Event{ID: runEndedID(of.Run), Kind: event.AutomationRunEnded, Time: a.cfg.Now().UTC(), State: state, Error: why.text, ErrorOf: why.author(), By: by,
+			Automation: &event.Automation{ID: of.ID, Name: of.Name, Run: of.Run, Step: step, Outputs: outputs}})
+		return err
+	}
+	err = a.cfg.Queue.WithLive(queue.DefaultTeam, append(keys, ref), write)
+	var ended *queue.KeyEnded
+	if !errors.As(err, &ended) {
+		return err
+	}
+	if err := a.cfg.Queue.Live(queue.DefaultTeam, ref); errors.Is(err, queue.ErrTreeRevoked) {
+		return err
+	}
+	evs, err := a.cfg.Store.EventsByID("evt_kr_" + ended.ID)
+	if err != nil || len(evs) == 0 {
+		return err
+	}
+	state, step, why, outputs, by = queue.TurnCanceled, "", because(event.WhyStopped, stepKeyEnded), nil, evs[0].By
+	return a.cfg.Queue.WithLive(queue.DefaultTeam, nil, write)
 }
 
-// cancelRun ends the run of stopped, and with it the open runs below it, by the
-// runs each has carried since it started. One that ended by itself stays so:
-// stopped is false, and nothing is written. No run starts below it after this
-// (queue.RunsFor), in the hold of the queue's lock or once its end is recorded.
-func (a *API) cancelRun(of *event.Automation, why string, by *event.By) (stopped bool, err error) {
-	if _, err := a.endRun(of, queue.TurnCanceled, "", because(event.WhyStopped, why), nil, by); err != nil {
+// cancelRun ends the run of stopped, asked by ref (endRun), and then the open runs
+// below it, by the runs each has carried since it started. One that ended by itself
+// stays so, and one that waits for its key's end is left to it: stopped is false. No
+// run starts below it once its end is recorded (queue.RunsFor), so none is missed; one
+// that control stops in is finished by the reactor, from that end.
+func (a *API) cancelRun(of *event.Automation, why string, by *event.By, ref string) (stopped bool, err error) {
+	if err := a.endRun(of, queue.TurnCanceled, "", because(event.WhyStopped, why), nil, by, ref); err != nil {
 		return false, err
 	}
 	if err := a.removalWrote(); err != nil {
@@ -210,7 +229,7 @@ func (a *API) cancelRun(of *event.Automation, why string, by *event.By) (stopped
 	open, err := a.cfg.Store.OpenRunsBelow(of.Run)
 	for _, e := range open {
 		if err == nil {
-			if _, err = a.endRun(e.Automation, queue.TurnCanceled, "", because(event.WhyStopped, "a run it was started below was stopped"), nil, by); err == nil {
+			if err = a.endRun(e.Automation, queue.TurnCanceled, "", because(event.WhyStopped, "a run it was started below was stopped"), nil, by, ""); err == nil {
 				err = a.removalWrote()
 			}
 		}
@@ -603,11 +622,7 @@ func (a *API) stopRun(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, noRun)
 		return
 	}
-	stopped := false
-	err = a.withLive(r, func() (err error) {
-		stopped, err = a.cancelRun(evs[0].Automation, "the run was stopped", jobs.EventBy(callerOf(r).actor()))
-		return err
-	})
+	stopped, err := a.cancelRun(evs[0].Automation, "the run was stopped", jobs.EventBy(callerOf(r).actor()), callerRef(r))
 	if writeRevoked(w, err) {
 		return
 	}

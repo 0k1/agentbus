@@ -595,6 +595,9 @@ func addColumns(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS ons_watched ON ons(team, (` + watchedSession + `)) WHERE subject = '' AND off IS NULL`); err != nil {
 		return fmt.Errorf("queue: index ons by watched session: %w", err)
 	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS notes_held ON notes(team, job) WHERE claimed IS NOT NULL AND delivered IS NULL`); err != nil {
+		return fmt.Errorf("queue: index the notes that are held: %w", err)
+	}
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS ons_held ON ons(team, created) WHERE held IS NOT NULL AND off IS NULL`); err != nil {
 		return fmt.Errorf("queue: index ons holding a result: %w", err)
 	}

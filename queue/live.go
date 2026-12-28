@@ -44,6 +44,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -51,33 +52,29 @@ import (
 )
 
 // ErrTreeRevoked: the key, or one above it, is revoked. The error that says
-// so names the key: KeyEnded.
-var ErrTreeRevoked = errors.New("queue: a key this work needs has ended")
+// so holds the key: KeyEnded.
+var ErrTreeRevoked = errors.New("queue: " + keyEnded)
+
+// keyEnded is why work was refused, in words fit for the person. It names no key:
+// it is stored, with a job or a delivery, for readers nobody checked.
+const keyEnded = "a key this needs has ended"
 
 // KeyEnded is ErrTreeRevoked with the key that ended: the revoked one, which
-// may be above the key that was used.
+// may be above the key that was used, and of several the first that ended.
 type KeyEnded struct {
 	ID, Name string
+	at       int64
 }
 
-func (e *KeyEnded) Error() string { return "queue: " + e.Why() }
+func (e *KeyEnded) Error() string { return ErrTreeRevoked.Error() }
 
-// Why says it in words fit for the person.
+// Why names the key: only for an answer to a caller that may read it (the API's
+// endedWhy), never for a text that is kept.
 func (e *KeyEnded) Why() string {
 	if e.Name == "" {
 		return "the key " + e.ID + " has ended"
 	}
 	return "the key " + e.ID + " (" + e.Name + ") has ended"
-}
-
-// endedWhy is why err, an ErrTreeRevoked, refused work, in words fit for the
-// person: it names the key that ended.
-func endedWhy(err error) string {
-	var e *KeyEnded
-	if errors.As(err, &e) {
-		return e.Why()
-	}
-	return "the key this work acts with has ended"
 }
 
 // Is says a KeyEnded is ErrTreeRevoked.
@@ -121,36 +118,44 @@ func (q *Queue) Live(team, ref string) error {
 
 const turnStoppedSQL = `SELECT cancel FROM jobs WHERE turn = ? AND team = ?`
 
-// WithLive runs fn while holding the queue's write transaction, only if key ref
-// is live (empty, or a turn's id, always passes). Because the queue's
+// WithLive runs fn while holding the queue's write transaction, only if each key
+// of refs is live (an empty one, or a turn's id, always passes). Because the queue's
 // transactions take the immediate write lock on its one connection, no revoke
 // can commit between the check and fn returning, so a write to another store
 // inside fn is atomic against revocation. Keep fn short (it shares the queue's
 // single writer connection with other calls) and never call back into the
 // queue from fn.
-func (q *Queue) WithLive(team, ref string, fn func() error) error {
-	if ref == "" {
-		return fn()
-	}
+func (q *Queue) WithLive(team string, refs []string, fn func() error) error {
 	return q.tx(func(tx *sql.Tx) error {
-		if err := live(tx, team, []string{ref}); err != nil {
+		if err := live(tx, team, refs); err != nil {
 			return err
 		}
 		return fn()
 	})
 }
 
-// live walks up from the keys in refs, and says KeyEnded at the first revoked
-// one. A key no row holds has ended too. A ref that is no key, a running
-// turn's id, is passed over.
+// live walks up from the keys in refs, and says KeyEnded when one is revoked: of
+// several, the one that ended first, which is the cause. A key no row holds has
+// ended too. A ref that is no key, a running turn's id, is passed over.
 func live(db rowReader, team string, refs []string) error {
-	seen := map[string]bool{}
+	seen, first := map[string]bool{}, error(nil)
 	for _, ref := range refs {
-		if _, err := walkUp(db, team, ref, seen); err != nil {
+		_, err := walkUp(db, team, ref, seen)
+		if err != nil && !errors.Is(err, ErrTreeRevoked) {
 			return err
 		}
+		first = endedFirst(first, err)
 	}
-	return nil
+	return first
+}
+
+// endedFirst is which of a and b, a KeyEnded or nil, ended first.
+func endedFirst(a, b error) error {
+	var x, y *KeyEnded
+	if !errors.As(a, &x) || errors.As(b, &y) && y.at < x.at {
+		return b
+	}
+	return a
 }
 
 // isKey says ref is a key's id, and not a turn's.
@@ -158,30 +163,34 @@ func isKey(ref string) bool { return strings.HasPrefix(ref, "key_") }
 
 // walkUp is the one walk up a key's makers: live asks it, and chainOf reads
 // each key's lines from it, so what says a key works and what says what it may
-// do are the same read. It gives the links it read, key's own first, and stops
-// at one in seen.
+// do are the same read. It gives the links it read, key's own first, or the
+// KeyEnded of the one that ended first, and stops at one in seen.
 func walkUp(db rowReader, team, key string, seen map[string]bool) (up []policy.Link, err error) {
+	var ended error
 	for isKey(key) && !seen[key] {
 		seen[key] = true
-		var revoked bool
+		var revoked sql.NullInt64
 		var name, col string
 		var madeBy sql.NullString
 		err := db.QueryRow(liveKeySQL, team, key).Scan(&revoked, &name, &madeBy, &col)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			return nil, &KeyEnded{ID: key}
+			return nil, endedFirst(ended, &KeyEnded{ID: key, at: math.MaxInt64})
 		case err != nil:
 			return nil, fmt.Errorf("queue: read key: %w", err)
-		case revoked:
-			return nil, &KeyEnded{ID: key, Name: name}
+		case revoked.Valid:
+			ended = endedFirst(ended, &KeyEnded{ID: key, Name: name, at: revoked.Int64})
 		}
 		up = append(up, policy.Link{Key: key, Spec: specOfColumn(col)})
 		key = madeBy.String
 	}
+	if ended != nil {
+		return nil, ended
+	}
 	return up, nil
 }
 
-const liveKeySQL = `SELECT revoked IS NOT NULL, name, made_by, policy FROM api_keys WHERE team = ? AND id = ?`
+const liveKeySQL = `SELECT revoked, name, made_by, policy FROM api_keys WHERE team = ? AND id = ?`
 
 // chainOf is key's policy chain as it is now, the root first; a KeyEnded when
 // it, or a key above it, is revoked. No key is no chain, which policy.Decide
@@ -270,7 +279,7 @@ func (q *Queue) onMayStart(team string, maker Maker, spec Spec) (string, error) 
 	}
 	chain, err := chainOf(q.rd, team, key)
 	if errors.Is(err, ErrTreeRevoked) {
-		return endedWhy(err) + ", so the result was not delivered", nil
+		return keyEnded + ", so the result was not delivered", nil
 	}
 	if err != nil {
 		return "", err

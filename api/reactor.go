@@ -113,6 +113,7 @@ const (
 	pointStarted  = "started" // step.started is written, the call not made
 	pointCalled   = "called"  // the call is made, its end not written
 	pointBetween  = "between" // a step has ended, the next not started
+	pointEnds     = "ends"    // the run's end is chosen, and not written
 	stepUnknown   = "unknown: control stopped while this step's call was made, so whether it was done is not known, and it cannot be made twice safely"
 	stepKeyEnded  = "a key the run belongs to has ended"
 	stepCanceled  = "its turn was stopped"
@@ -331,8 +332,7 @@ func (r *reactor) next(run string) error {
 		if failed.ended.ErrorOf != nil {
 			why.of = *failed.ended.ErrorOf
 		}
-		_, err := r.a.endRun(st.start.Automation, queue.TurnFailed, failed.def.ID, why, nil, nil)
-		return err
+		return r.endRun(st, queue.TurnFailed, failed.def.ID, why, nil)
 	}
 	waits := false
 	for i, s := range st.steps {
@@ -353,11 +353,17 @@ func (r *reactor) next(run string) error {
 	}
 	outputs, why := st.outputs()
 	if why != "" {
-		_, err = r.a.endRun(st.start.Automation, queue.TurnFailed, "", because(event.WhyFailed, why), nil, nil)
-		return err
+		return r.endRun(st, queue.TurnFailed, "", because(event.WhyFailed, why), nil)
 	}
-	_, err = r.a.endRun(st.start.Automation, queue.TurnCompleted, "", reason{}, outputs, nil)
-	return err
+	return r.endRun(st, queue.TurnCompleted, "", reason{}, outputs)
+}
+
+// endRun ends run st by itself: with what its steps came to.
+func (r *reactor) endRun(st *runState, state, step string, why reason, outputs json.RawMessage) error {
+	if r.stops(pointEnds, step) {
+		return nil
+	}
+	return r.a.endRun(st.start.Automation, state, step, why, outputs, nil, "")
 }
 
 // late ends the steps of run st, which has ended, that ended by themselves and
@@ -1024,7 +1030,7 @@ func (r *reactor) ended(e event.Event) error {
 	delete(r.under, e.Automation.Run)
 	r.mu.Unlock()
 	if e.State == queue.TurnCanceled {
-		if _, err := r.a.cancelRun(e.Automation, e.Error, e.By); err != nil {
+		if _, err := r.a.cancelRun(e.Automation, e.Error, e.By, ""); err != nil {
 			return err
 		}
 		if err := r.a.cfg.Queue.StopRun(queue.DefaultTeam, e.Automation.Run); err != nil {

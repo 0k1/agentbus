@@ -106,7 +106,7 @@ func TestATurnNeedsItsAgentsKey(t *testing.T) {
 
 // A turn that waits acts with its agent's key, so it is refused when a runner
 // would take it once that key has ended: by a revoke of it, of one above it, or
-// by the agent's removal. Its result names the key. The end of the key that asked
+// by the agent's removal. Its result says so and names no key. The end of the key that asked
 // for it changes nothing.
 func TestAWaitingTurnIsHeldToItsAgentsKeyAtTheTake(t *testing.T) {
 	for _, c := range []struct {
@@ -160,8 +160,8 @@ func TestAWaitingTurnIsHeldToItsAgentsKeyAtTheTake(t *testing.T) {
 				return
 			}
 			got = get(t, q, j.ID)
-			if res, _ := ReadResult(got.Result); got.State != Cancelled || got.Reason != ReasonRevoked || !strings.Contains(res.Refused, ended) || res.Status != 403 {
-				t.Errorf("the waiting turn: %s %q %+v, want cancelled, revoked, naming %s", got.State, got.Reason, res, ended)
+			if res, _ := ReadResult(got.Result); got.State != Cancelled || got.Reason != ReasonRevoked || res.Refused != keyEnded || res.Status != 403 {
+				t.Errorf("the waiting turn: %s %q %+v, want cancelled, revoked, naming no key", got.State, got.Reason, res)
 			}
 		})
 	}

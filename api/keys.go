@@ -89,9 +89,9 @@ type KeyStore interface {
 	// error (queue.Chain): the door reads a turn's chain with it.
 	Chain(team, ref string) ([]policy.Link, error)
 	// WithLive runs fn while holding the key store's write lock, only if
-	// ref is live (queue.WithLive), so a write outside the queue cannot
+	// each of refs is live (queue.WithLive), so a write outside the queue cannot
 	// land after a revocation commits.
-	WithLive(team, ref string, fn func() error) error
+	WithLive(team string, refs []string, fn func() error) error
 }
 
 // HashOf is the hex SHA-256 of a key: all control keeps of it.
@@ -225,7 +225,7 @@ var apiKeyRoutes = []route{
 			"The caller's policy must allow createKey on Key::<name>. If the record cannot be written the key is not made: 500. An agent's own key is made with the agent (POST /api/v0/agents), never here.",
 		body: KeyRequest{},
 		replies: []reply{ok(201, MadeKey{}, "Made. key is its value, this once."), badRequest,
-			fail(403, "The caller's policy refuses createKey, or a key above the new one does not cover a line of its policy: rule names it. Or the caller is a turn whose agent's key has ended: error names the key."),
+			fail(403, "The caller's policy refuses createKey, or a key above the new one does not cover a line of its policy: rule names it. Or the caller is a turn whose agent's key has ended: error names that key to a caller that may read it."),
 			fail(409, "There are too many keys: 200 keys work. Revoke one first; a key below a revoked key counts for nothing."), noKeys, storeFailed},
 		serve: plain((*API).createKey)},
 	{method: "GET", path: "/api/v0/keys", op: "listKeys", level: policy.Permissions, in: inNone, res: policy.KeyType,
@@ -810,7 +810,7 @@ func (a *API) withLive(r *http.Request, write func() error) error {
 	if a.cfg.Keys == nil || ref == "" {
 		return write()
 	}
-	return a.cfg.Keys.WithLive(queue.DefaultTeam, ref, write)
+	return a.cfg.Keys.WithLive(queue.DefaultTeam, []string{ref}, write)
 }
 
 // writeRevoked writes 401 when err is queue.ErrTreeRevoked, and 409 when it is

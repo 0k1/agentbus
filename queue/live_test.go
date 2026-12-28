@@ -321,7 +321,7 @@ func TestWithLiveSerializesAgainstRevoke(t *testing.T) {
 	release := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- q1.WithLive(DefaultTeam, child.ID, func() error {
+		done <- q1.WithLive(DefaultTeam, []string{child.ID}, func() error {
 			close(entered)
 			<-release
 			return nil
@@ -349,14 +349,14 @@ func TestWithLiveSerializesAgainstRevoke(t *testing.T) {
 		t.Fatalf("RevokeKey after WithLive: %v", err)
 	}
 	ran := false
-	if err := q1.WithLive(DefaultTeam, child.ID, func() error { ran = true; return nil }); !errors.Is(err, ErrTreeRevoked) {
+	if err := q1.WithLive(DefaultTeam, []string{child.ID}, func() error { ran = true; return nil }); !errors.Is(err, ErrTreeRevoked) {
 		t.Fatalf("WithLive after revoke: %v, want ErrTreeRevoked", err)
 	}
 	if ran {
 		t.Fatal("WithLive callback ran after ancestor key was revoked")
 	}
 	// Empty ref always runs without checking a key.
-	if err := q1.WithLive(DefaultTeam, "", func() error { ran = true; return nil }); err != nil || !ran {
+	if err := q1.WithLive(DefaultTeam, []string{""}, func() error { ran = true; return nil }); err != nil || !ran {
 		t.Fatalf("WithLive empty ref: err=%v ran=%v", err, ran)
 	}
 }

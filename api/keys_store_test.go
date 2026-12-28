@@ -256,14 +256,13 @@ func (m *memKeys) Live(_, ref string) error {
 	return m.live(ref)
 }
 
-func (m *memKeys) WithLive(_, ref string, fn func() error) error {
-	if ref == "" {
-		return fn()
-	}
+func (m *memKeys) WithLive(_ string, refs []string, fn func() error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := m.live(ref); err != nil {
-		return err
+	for _, ref := range refs {
+		if err := m.live(ref); err != nil {
+			return err
+		}
 	}
 	return fn()
 }
