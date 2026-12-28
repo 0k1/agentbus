@@ -65,7 +65,8 @@ needs:
       Add Workflows, read and write, only if agents may change files in
       .github/workflows. An organization may have to approve the token before
       it works there. A token made before version 11 of this package needs
-      Issues added.
+      Issues added. Then set it here again, the same value too: AgentBus reads
+      what each tool takes as the token is set.
 spec:
   name: github
   title: GitHub

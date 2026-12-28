@@ -1719,6 +1719,26 @@ func stoppedCtx() context.Context {
 	return ctx
 }
 
+// A step whose command an input may leave out, beside what an agent's turn is sent,
+// may start either, so what it asks of the key is not known: no automation that
+// starts by itself is added with one. A command with nothing beside it is one.
+func TestACommandThatMayBeNoneIsNotAdded(t *testing.T) {
+	t.Parallel()
+	x := newAutoEnv(t)
+	bundle(t, x.env, nil)
+	file := func(body string) string {
+		return "package: either\nkind: automation\nversion: 1\ntitle: T\ndescription: D.\ninputs: {type: object, properties: {line: {type: string}}}\nneeds: {agents: [Scout]}\non:\n  schedule: {every: 1h}\nsteps:\n  - id: gate\n    uses: call_api\n    with: {method: POST, path: /api/v0/turns, body: " + body + "}\n"
+	}
+	for _, beside := range []string{`agent: Scout, prompt: go`, `session: s_1, prompt: go`, `session: s_1, model: "{inputs.line}"`} {
+		if code, raw := x.addWith(t, token, file(`{command: "{inputs.line}", `+beside+`}`), nil, false); code/100 == 2 || !strings.Contains(raw, "whether it starts a command or an agent") {
+			t.Errorf("beside %s: %d %s", beside, code, raw)
+		}
+	}
+	if code, raw := x.addWith(t, token, file(`{command: "{inputs.line}"}`), nil, true); code/100 != 2 || !strings.Contains(raw, "runShell") {
+		t.Errorf("with nothing beside it: %d %s", code, raw)
+	}
+}
+
 // A step that runs a command starts by itself as any step does: the add asks the
 // line that its call asks of the same key, whatever tool or form sends it, and shows
 // it in the plan. A key without it adds nothing; one with it starts the command when

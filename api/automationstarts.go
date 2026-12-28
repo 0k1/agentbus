@@ -75,11 +75,13 @@ func (c stepCall) given(s packages.AutomationStep, v any) (text string, fixed bo
 // object is what a line that allows step s's call names: the agent of a turn it
 // starts, or the session, agent, integration or automation its path does. typ is
 // "" for a call that names none. A turn that sends a command names the harness it
-// stands for, as the call itself does (readCommand).
+// stands for, as the call itself does (readCommand). A command that is filled in as
+// the run goes may come out as none, so beside what an agent's turn is sent, or a
+// session whose agent would take it, which of the two it starts is not known.
 func (c stepCall) object(s packages.AutomationStep) (typ, name string, fixed bool) {
 	if c.turns() {
 		if line, known := c.given(s, c.run.Fields["command"]); line != "" || !known {
-			return policy.Agent, harness.Shell, true
+			return policy.Agent, harness.Shell, known || !c.names(s, "agent", "prompt", "model")
 		}
 		name, fixed = c.given(s, c.run.Fields["agent"])
 		return policy.Agent, name, fixed
@@ -95,6 +97,14 @@ func (c stepCall) object(s packages.AutomationStep) (typ, name string, fixed boo
 	}
 	name, fixed = c.given(s, strings.Split(c.run.Path, "/")[i])
 	return typ, name, fixed
+}
+
+// names says step s's call gives one of fields a value, or may.
+func (c stepCall) names(s packages.AutomationStep, fields ...string) bool {
+	return slices.ContainsFunc(fields, func(f string) bool {
+		text, fixed := c.given(s, c.run.Fields[f])
+		return text != "" || !fixed
+	})
 }
 
 // opens says step s's call may open a session with no folder named.
@@ -117,6 +127,8 @@ func checkFixed(s packages.AutomationStep, c stepCall) *packages.Refusal {
 	switch {
 	case typ == "" || typ == policy.Session:
 		return nil
+	case !fixed && name == harness.Shell:
+		return &packages.Refusal{Field: "with", Why: "whether it starts a command or an agent " + chosenByInput}
 	case !fixed:
 		return &packages.Refusal{Field: "with", Why: "the " + strings.ToLower(typ) + " it names " + chosenByInput}
 	case name == "":
