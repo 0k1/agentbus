@@ -112,6 +112,9 @@ func (u *upgrade) run() error {
 	if err := u.noneRuns(db); err != nil {
 		return err
 	}
+	if err := u.untoldUpdates(db); err != nil {
+		return err
+	}
 	if err := u.plan(db); err != nil {
 		return err
 	}
@@ -244,6 +247,38 @@ func (u *upgrade) noneRuns(db *sql.DB) error {
 		return err
 	}
 	return errors.New("work has not ended: " + strings.Join(which, "; ") + ". Start the release you had again, let it end or stop it, stop agentbus, then run this again. Nothing was changed")
+}
+
+// untoldUpdates refuses while the last update of a workspace may have merged the
+// folder into its copy and never said so: its runner was lost, it runs still, or
+// it could not be undone. Before 0.7.6 a copy kept no record of such a merge, so
+// 0.7.6 could take the folder's own changes for a session's work. In the older
+// release another update records the merge, and a discard or a close removes it.
+func (u *upgrade) untoldUpdates(db *sql.DB) error {
+	var which []string
+	err := each(db, func(scan func(...any) error) error {
+		var ws string
+		err := scan(&ws)
+		which = append(which, ws)
+		return err
+	}, `WITH w AS (SELECT rowid AS n, kind, state, reason, result, spec, ended,
+			COALESCE(NULLIF(json_extract(spec, '$.workspace'), ''), session) AS ws
+			FROM jobs WHERE kind IN ('update', 'discard', 'close', 'put_away', 'remove'))
+		SELECT DISTINCT ws FROM w WHERE kind = 'update' AND ws IS NOT NULL
+			AND (state IN (?, ?) OR reason = ?
+				OR (state = ? AND COALESCE(reason, '') NOT IN (?, ?))
+				OR (state = ? AND COALESCE(json_extract(result, '$.refused'), '') LIKE '%the copy could not be reset%'))
+			AND NOT EXISTS (SELECT 1 FROM w l WHERE l.ws = w.ws AND l.n > w.n AND l.ended IS NOT NULL
+				AND ((l.kind IN ('update', 'discard') AND l.state = ?)
+					OR (l.kind IN ('close', 'put_away') AND l.state = ? AND COALESCE(json_extract(l.result, '$.kept'), '') = '')
+					OR (l.kind = 'remove' AND json_extract(l.spec, '$.remove.copy') = 1 AND json_extract(l.result, '$.copy_gone') = 1)))
+		ORDER BY ws`, queue.Taken, queue.Running, queue.ReasonRunnerLost, queue.Failed, queue.ReasonSetup, queue.ReasonRevoked,
+		queue.Failed, queue.Finished, queue.Finished)
+	if err != nil || len(which) == 0 {
+		return err
+	}
+	return errors.New("an update did not finish in these workspaces, so their copies may hold changes of the folder that nothing recorded: " + strings.Join(which, ", ") +
+		". Start the release you had again, update each once more, or discard its changes or close it, stop agentbus, then run this again. Nothing was changed")
 }
 
 // exec is one write.

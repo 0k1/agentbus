@@ -309,6 +309,24 @@ func TestApplyWaitsForAnUpdateNotRecorded(t *testing.T) {
 	}
 }
 
+// With every turn applied, an apply and a preview still say that an update is not
+// recorded, not that there is nothing to apply (Codex, 2026-12-28, P2).
+func TestNothingToApplySaysAnUpdateIsNotRecorded(t *testing.T) {
+	w := newTracked(t, func(folder string) { write(t, filepath.Join(folder, "person.txt"), "p0\n") })
+	w.turn(map[string]string{"a.txt": "session\n"})
+	if _, refused, err := w.apply(""); err != nil || len(refused) > 0 {
+		t.Fatalf("the apply: %v %v", refused, err)
+	}
+	write(t, filepath.Join(w.folder, "person.txt"), "p1\n")
+	w.update(unpublished)
+	if _, _, err := w.apply(""); !errors.Is(err, queue.ErrUpdateUnrecorded) {
+		t.Errorf("an apply: %v, want ErrUpdateUnrecorded", err)
+	}
+	if _, _, _, err := w.q.Preview(queue.DefaultTeam, recordedWS); !errors.Is(err, queue.ErrUpdateUnrecorded) {
+		t.Errorf("a preview: %v, want ErrUpdateUnrecorded", err)
+	}
+}
+
 // An update that took nothing in blocks no apply: one refused before it began, one
 // that only met a conflict, and one the runner was told to stop before it ran.
 func TestUpdateThatTookNothingInBlocksNoApply(t *testing.T) {

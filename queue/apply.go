@@ -35,7 +35,8 @@ var ErrUnrecorded = errors.New("queue: " + UnrecordedWork)
 
 // notReady says why a workspace the record has nothing to apply for may still
 // have changes: ErrTurnNotEnded when a turn job of ws has not ended,
-// ErrUnrecorded when its copy holds work no turn recorded, else nil.
+// ErrUnrecorded when its copy holds work no turn recorded, the reason of
+// mergeWaits when it may hold an update the record does not, else nil.
 // The caller holds applyMu, under which a turn's outcome and its job's end
 // are one step (Outcome), so a turn is either here or in the record.
 func (q *Queue) notReady(team string, ws ids.WorkspaceID) error {
@@ -52,7 +53,7 @@ func (q *Queue) notReady(team string, ws ids.WorkspaceID) error {
 	} else if len(rec.Unrecorded) > 0 {
 		return ErrUnrecorded
 	}
-	return nil
+	return q.mergeWaits(team, ws)
 }
 
 // Applies are the apply jobs of turn, newest first.

@@ -471,6 +471,37 @@ func TestItRefuses(t *testing.T) {
 			t.Errorf("it says %q", said)
 		}
 	})
+	t.Run("an update that did not finish", func(t *testing.T) {
+		add := func(home, id, kind, state, reason, result string) {
+			change(t, home, `INSERT INTO jobs (id, team, request_hash, links, kind, state, reason, result, spec, created, updated, ended)
+				SELECT ?, team, request_hash, links, ?, ?, ?, NULLIF(?, ''), '{"workspace":"ws_untold"}', created, updated, updated FROM jobs LIMIT 1`, id, kind, state, reason, result)
+		}
+		const undone, stuck = `{"refused":"the folder could not be merged into the copy, so nothing was updated"}`,
+			`{"refused":"the folder could not be merged and the copy could not be reset; discard this session's changes before continuing"}`
+		for name, c := range map[string][3]string{
+			"its runner was lost": {"failed", "runner_lost", ""},
+			"it runs":             {"running", "", ""},
+			"it is still in":      {"failed", "setup", stuck},
+		} {
+			home, _ := folder075(t)
+			add(home, "j_first", "update", "finished", "", "{}")
+			add(home, "j_untold", "update", c[0], c[1], c[2])
+			if c[0] == "running" {
+				change(t, home, `UPDATE jobs SET ended = NULL WHERE id = 'j_untold'`)
+			}
+			refused(t, home, "an update did not finish in these workspaces", ": ws_untold. Start the release you had again")
+			add(home, "j_kept", "close", "finished", "", `{"kept":"it holds work"}`)
+			refused(t, home, "ws_untold")
+			if c[0] == "running" {
+				change(t, home, `UPDATE jobs SET ended = updated, state = 'failed', reason = 'runner_lost' WHERE id = 'j_untold'`)
+			}
+			add(home, "j_told", map[string]string{"its runner was lost": "update", "it runs": "discard", "it is still in": "close"}[name], "finished", "", "{}")
+			upgraded(t, home)
+		}
+		home, _ := folder075(t)
+		add(home, "j_undone", "update", "failed", "setup", undone)
+		upgraded(t, home)
+	})
 	t.Run("agentbus runs", func(t *testing.T) {
 		home, _ := folder075(t)
 		lock, err := os.OpenFile(filepath.Join(home, "events.db.lock"), os.O_RDWR|os.O_CREATE, 0o600)
