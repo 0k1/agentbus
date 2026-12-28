@@ -129,6 +129,9 @@ steps:
 			for _, name := range []string{"run_automation", "run_command"} {
 				files["tools/"+name+".yaml"] = string(repoFile(t, "packages/dist/tools/"+name+".yaml"))
 			}
+			for _, f := range []string{"agents/gap_scout.yaml", "agents/steward.yaml", "automations/daily_prs_issues.yaml", "automations/gap_scan.yaml"} {
+				files[f] = string(repoFile(t, "packages/dist/"+f))
+			}
 			for f, text := range c.change {
 				files[f] = text
 			}

@@ -10,3 +10,7 @@ agent designer
 agent opencode
 agent reviewer
 integration github
+agent gap_scout
+agent steward
+automation daily_prs_issues
+automation gap_scan
