@@ -23,8 +23,7 @@ leaves the box: model calls, tools, delivery.
    AgentBus never trusts an agent to keep its own budget. How strongly a limit
    binds depends on the box the agent runs in, and the record says which box it
    was.
-5. **An agent acts with its owner's authority,** narrowed only by limits the
-   owner set.
+5. **An agent acts with its own key,** which holds its maker's lines or fewer.
 31. **Every action acts with the key that did it, and whatever it creates
     belongs to that key.** A person acts with their key, an agent with its own,
     and the rules treat both the same. What is made records its owners once, as
@@ -43,8 +42,8 @@ leaves the box: model calls, tools, delivery.
    the box the agent runs in (principle 4). A call is allowed or refused at
    once: nothing waits for a person. "Ask me first" is a step in the work: an
    agent whose key cannot send ends its turn with the draft, and the person's
-   yes is a new turn, under their own key, to an agent that may send. For code
-   the draft is a pull request. A check is bound to the version of the work it
+   yes is a new turn, asked with their key, to an agent whose key may send. For
+   code the draft is a pull request. A check is bound to the version of the work it
    read.
 8. **Secrets never reach the record.** No credential, header value or token is
    written to an event, a log or a file.
